@@ -34,8 +34,11 @@ the gap `lanslice` fills.
   TV. The remote device needs only a browser.
 - **Native Quick Share receive** — the host advertises itself over mDNS, so an
   Android phone can send files from the system share sheet.
-- **Native Quick Share send** — `lanslice send <files>` with a QR handshake, so
-  the phone does not need to be in "Everyone" mode.
+- **Native Quick Share send** — `lanslice send <files>` lists nearby devices
+  automatically. If none are visible (a phone that is not in "Everyone" mode),
+  it falls back to a Quick Share QR handshake. While a share is running, the
+  browser UI also has a **Send** panel: pick files from the shared folder, pick
+  a nearby device, and send with PIN and progress shown in the page.
 - **One folder only** — the directory you start it in. Path traversal, symlinks,
   special files, and reserved names are refused.
 - **Phone-first UI** — 320 px to desktop, uploads with progress and speed,
@@ -78,7 +81,8 @@ lanslice --url-only --no-quick-share --port 8080 ./inbox
 # no uploads, hidden files visible
 lanslice --read-only --include-hidden .
 
-# send files to an Android device (QR handshake)
+# send files to an Android device: nearby devices are listed first,
+# and a QR code is shown automatically if none are visible
 lanslice send ~/Desktop/report.pdf ~/Desktop/photo.jpg
 
 # non-interactive: pick the first device whose name contains "pixel"
@@ -107,7 +111,25 @@ lanslice send --to pixel --wait 60 ./file.zip
 | --- | --- |
 | `--to <NAME>` | Pick a discovered device by name substring |
 | `--wait <SECONDS>` | Discovery timeout (default 45; `0` waits forever) |
-| `--no-qr` | Do not draw the discovery QR |
+| `--no-qr` | Never show a QR code; only list devices already visible on the LAN |
+| `--verbose` | Engine debug logs |
+
+When nearby devices are visible over mDNS they are listed within a couple of
+seconds; pick one by number or name (interactive), or let `--to` choose. If no
+device appears after 6 seconds and `--no-qr` was not passed, `lanslice` starts a
+QR session and draws a QR code; the phone scans it with its camera or Quick
+Share scanner, which also works when the phone is not set to "Everyone". In an
+interactive terminal, type `r` at the device prompt to show the QR code on
+demand.
+
+### Sending from the web page
+
+When Quick Share is active, the share page shows a **Send** card. Tap the send
+icon next to any file to stage it, choose **Find nearby devices**, pick a
+device, and press **Send**. The page shows the connection PIN (confirm it
+matches the phone), live progress, and a cancel button. Files are read from the
+shared folder only; traversal, symlinks and hidden files follow the same rules
+as downloads.
 
 ## How it works
 
@@ -126,8 +148,10 @@ lanslice send --to pixel --wait 60 ./file.zip
   overwritten: `photo.jpg` becomes `photo (1).jpg`.
 - Quick Share uses [`rqs_lib`](https://github.com/asulwer/rquickshare) for the
   UKEY2 handshake, protobuf messages, mDNS advertisement, and the QR discovery
-  flow. If the engine fails to start, `lanslice` warns and keeps the web server
-  running.
+  flow. The receive loop and the web Send panel share one engine instance, so
+  the host keeps its single Quick Share name and port whether it is receiving
+  from or sending to a phone. If the engine fails to start, `lanslice` warns and
+  keeps the web server running (the Send panel is then hidden).
 - All responses carry `nosniff`, `no-referrer`, `DENY`, `no-store`, and a strict
   `default-src 'self'` CSP. The frontend is vanilla HTML/CSS/JS with no inline
   scripts or styles and no external requests.
@@ -189,6 +213,9 @@ speak Quick Share, and the Quick Share tools are GUI-first and single-platform.
 - HTTP only, token in the URL. Treat the QR code as the password.
 - No resume for interrupted browser uploads; a failed upload is retried from
   scratch.
+- Sending via Quick Share is files-only (no folders) and starts from files
+  already in the shared folder; picking arbitrary files from the host desktop
+  uses `lanslice send <files>` on the CLI instead.
 - The UI is intentionally single-folder. There is no multi-root or user system.
 
 ## Development

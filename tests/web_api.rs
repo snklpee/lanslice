@@ -66,6 +66,7 @@ impl Fixture {
             include_hidden: false,
             max_upload: None,
             quick_share: true,
+            quick: None,
             device_name: "lanslice (Test)".to_string(),
             quiet: true,
         };
@@ -681,4 +682,62 @@ fn fixture_paths_are_inside_tempdir() {
     let fx = Fixture::new();
     assert!(fx.root.starts_with(fx._dir.path().canonicalize().unwrap()));
     assert!(Path::new(&fx.root).join("a.txt").is_file());
+}
+
+#[tokio::test]
+async fn quick_endpoints_report_unavailable_without_engine() {
+    let fx = Fixture::new();
+    let app = fx.app();
+
+    let r = get(&app, &api("quick/state")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let j = r.json();
+    assert_eq!(j["available"], false);
+    assert_eq!(j["discovering"], false);
+    assert!(j["qrUrl"].is_null());
+    assert!(j["devices"].as_array().unwrap().is_empty());
+    assert!(j["transfer"].is_null());
+
+    for path in ["quick/discover", "quick/qr", "quick/stop", "quick/cancel"] {
+        let r = send(&app, Method::POST, &api(path), &[], Body::empty()).await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(r.json()["error"].is_string(), "{path}");
+    }
+    let r = send(
+        &app,
+        Method::POST,
+        &api("quick/send"),
+        &[("content-type", "application/json")],
+        Body::from(r#"{"deviceId":"x","paths":["a.txt"]}"#),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(r.json()["error"].is_string());
+
+    let r = get(&app, &api("quick/qr.svg")).await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Every quick route is still gated by the share token.
+    let r = get(&app, "/s/wrong/api/quick/state").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(
+        &app,
+        Method::POST,
+        "/s/wrong/api/quick/discover",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = send(
+        &app,
+        Method::POST,
+        "/s/wrong/api/quick/send",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"deviceId":"x","paths":["a.txt"]}"#),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = get(&app, "/s/wrong/api/quick/qr.svg").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }

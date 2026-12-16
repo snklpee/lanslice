@@ -2,13 +2,15 @@
 //!
 //! All cryptography, protobuf framing, mDNS, BLE and QR-token matching live in
 //! the pinned `rqs_lib` engine (asulwer/rquickshare). This module is the
-//! terminal front end: receive prompts + progress, and the send flow with QR
-//! discovery.
+//! terminal front end (receive prompts + progress, CLI send flow) and the shared
+//! [`QuickService`] that lets the web UI discover devices and send files using
+//! the same engine instance that receives them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context};
@@ -16,10 +18,11 @@ use rqs_lib::channel::{
     subscribe_progress, ChannelAction, ChannelDirection, ChannelMessage, ProgressGate, TransferType,
 };
 use rqs_lib::{EndpointInfo, OutboundPayload, SendInfo, State, TextPayloadType, Visibility, RQS};
-use tokio::sync::{broadcast, mpsc};
+use serde::Serialize;
+use tokio::sync::{broadcast, mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
-use crate::qr::render_terminal;
+use crate::qr::{render_svg, render_terminal};
 use crate::term::Term;
 use crate::util::{ellipsize, human_size, terminal_safe};
 
@@ -86,10 +89,15 @@ fn prompt_user(prompt: &str) {
 // Receiving
 // ===========================================================================
 
-/// A running Quick Share receiver. Dropping it leaves cleanup to the caller;
-/// call [`QuickReceiver::stop`] on shutdown.
+// ===========================================================================
+// Shared Quick Share service (receive + web send)
+// ===========================================================================
+
+/// A running Quick Share receiver plus the shared service the web UI uses to
+/// discover nearby devices and send files. Dropping it leaves cleanup to the
+/// caller; call [`QuickReceiver::stop`] on shutdown.
 pub struct QuickReceiver {
-    rqs: RQS,
+    service: Arc<QuickService>,
     ui_task: JoinHandle<()>,
 }
 
@@ -106,25 +114,624 @@ impl QuickReceiver {
     ) -> anyhow::Result<Self> {
         let mut rqs = RQS::new(Visibility::Visible, None, Some(share_dir.clone()));
         rqs.set_device_name(Some(device_name));
-        let (_send_tx, _ble_rx) = rqs
+        let (send_tx, _ble_rx) = rqs
             .run()
             .await
             .context("could not start the Quick Share receiver")?;
 
-        let action_tx = rqs.message_sender.clone();
+        let service = QuickService::new(rqs, send_tx);
+        let action_tx = service.msg_tx.clone();
         let state_rx = action_tx.subscribe();
         let ui = ReceiveUi::new(share_dir, auto_accept, interactive, quiet);
         let ui_task = tokio::spawn(async move { ui.run(state_rx, action_tx).await });
 
-        Ok(Self { rqs, ui_task })
+        Ok(Self { service, ui_task })
+    }
+
+    /// Shared handle used by the web API to discover devices and send files.
+    pub fn service(&self) -> Arc<QuickService> {
+        self.service.clone()
     }
 
     /// Stop discovery and the engine with a bounded wait so mDNS/Bluetooth
     /// teardown can never wedge the process.
-    pub async fn stop(mut self) {
+    pub async fn stop(self) {
         self.ui_task.abort();
-        self.rqs.stop_discovery();
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.rqs.stop()).await;
+        self.service.stop_engine().await;
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceView {
+    id: String,
+    name: String,
+    label: String,
+    kind: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferFileView {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferView {
+    id: String,
+    device_name: String,
+    label: String,
+    state: &'static str,
+    done: bool,
+    ok: bool,
+    pin: Option<String>,
+    files: Vec<TransferFileView>,
+    total_bytes: u64,
+    sent_bytes: u64,
+    error: Option<String>,
+}
+
+/// JSON state returned by the `/api/quick/*` endpoints.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickStateView {
+    available: bool,
+    discovering: bool,
+    qr_url: Option<String>,
+    devices: Vec<DeviceView>,
+    transfer: Option<TransferView>,
+}
+
+impl QuickStateView {
+    pub fn unavailable() -> Self {
+        Self {
+            available: false,
+            discovering: false,
+            qr_url: None,
+            devices: Vec::new(),
+            transfer: None,
+        }
+    }
+}
+
+/// Error from starting a web-initiated send; mapped to HTTP status codes.
+#[derive(Debug, Clone)]
+pub enum QuickErr {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    Internal(String),
+}
+
+impl QuickErr {
+    pub fn status(&self) -> u16 {
+        match self {
+            QuickErr::BadRequest(_) => 400,
+            QuickErr::NotFound(_) => 404,
+            QuickErr::Conflict(_) => 409,
+            QuickErr::Internal(_) => 500,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            QuickErr::BadRequest(m)
+            | QuickErr::NotFound(m)
+            | QuickErr::Conflict(m)
+            | QuickErr::Internal(m) => m,
+        }
+    }
+}
+
+/// One file chosen in the web UI to send over Quick Share.
+#[derive(Debug, Clone)]
+pub struct SendFileSpec {
+    pub rel_path: String,
+    pub name: String,
+    pub size: u64,
+    pub abs_path: PathBuf,
+}
+
+#[derive(Clone)]
+struct DeviceEntry {
+    ei: EndpointInfo,
+    view: DeviceView,
+}
+
+struct TransferEntry {
+    view: TransferView,
+}
+
+#[derive(Default)]
+struct QuickUiState {
+    generation: u64,
+    discovering: bool,
+    qr_url: Option<String>,
+    devices: Vec<DeviceEntry>,
+    transfer: Option<TransferEntry>,
+}
+
+/// Owns the single `rqs_lib` engine used by this process. The receive UI and
+/// the web send API share it: one TCP listener, one mDNS advertisement, one
+/// transfer message bus.
+pub struct QuickService {
+    rqs: AsyncMutex<RQS>,
+    send_tx: mpsc::Sender<SendInfo>,
+    msg_tx: broadcast::Sender<ChannelMessage>,
+    state: StdMutex<QuickUiState>,
+}
+
+fn device_view(ei: &EndpointInfo) -> DeviceView {
+    let name = ei
+        .name
+        .as_deref()
+        .map(|n| terminal_safe(n.trim()).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Unknown device".to_string());
+    let kind = if ei.qr_match == Some(true) {
+        "qr"
+    } else if is_ble(ei) {
+        "bluetooth"
+    } else {
+        "lan"
+    };
+    DeviceView {
+        id: ei.id.clone(),
+        name,
+        label: endpoint_label(ei),
+        kind,
+    }
+}
+
+fn finish_transfer(v: &mut TransferView, state: &'static str, ok: bool, error: Option<String>) {
+    v.state = state;
+    v.done = true;
+    v.ok = ok;
+    v.error = error;
+    if state == "finished" {
+        v.sent_bytes = v.total_bytes;
+    }
+}
+
+fn with_transfer<R>(
+    svc: &QuickService,
+    sid: &str,
+    f: impl FnOnce(&mut TransferView) -> R,
+) -> Option<R> {
+    let mut st = svc.state.lock().unwrap_or_else(|e| e.into_inner());
+    let t = st.transfer.as_mut()?;
+    if t.view.id != sid {
+        return None;
+    }
+    Some(f(&mut t.view))
+}
+
+impl QuickService {
+    fn new(rqs: RQS, send_tx: mpsc::Sender<SendInfo>) -> Arc<Self> {
+        let msg_tx = rqs.message_sender.clone();
+        Arc::new(Self {
+            rqs: AsyncMutex::new(rqs),
+            send_tx,
+            msg_tx,
+            state: StdMutex::new(QuickUiState::default()),
+        })
+    }
+
+    pub fn snapshot(&self) -> QuickStateView {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut devices: Vec<DeviceView> = st.devices.iter().map(|d| d.view.clone()).collect();
+        devices.sort_by(|a, b| {
+            let rank = |d: &DeviceView| if d.kind == "bluetooth" { 1 } else { 0 };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+        });
+        QuickStateView {
+            available: true,
+            discovering: st.discovering,
+            qr_url: st.qr_url.clone(),
+            devices,
+            transfer: st.transfer.as_ref().map(|t| t.view.clone()),
+        }
+    }
+
+    /// Start nearby discovery. Plain mDNS discovery lists devices already set
+    /// to be visible; `with_qr` also starts a QR session for hidden phones.
+    /// Restarts discovery when called again, and clears a completed transfer.
+    pub async fn start_discovery(
+        self: &Arc<Self>,
+        with_qr: bool,
+    ) -> Result<QuickStateView, String> {
+        let gen = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.generation = st.generation.wrapping_add(1);
+            st.discovering = true;
+            st.qr_url = None;
+            st.devices.clear();
+            if st.transfer.as_ref().is_some_and(|t| t.view.done) {
+                st.transfer = None;
+            }
+            st.generation
+        };
+
+        let (etx, erx) = broadcast::channel::<EndpointInfo>(64);
+        let started = {
+            let mut rqs = self.rqs.lock().await;
+            rqs.stop_discovery();
+            if with_qr {
+                rqs.discovery_with_qr(etx).map(Some)
+            } else {
+                rqs.discovery(etx).map(|()| None)
+            }
+        };
+        match started {
+            Ok(qr_url) => {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.generation == gen {
+                        st.qr_url = qr_url;
+                    }
+                }
+                let weak = Arc::downgrade(self);
+                tokio::spawn(async move { collect_devices(weak, gen, erx).await });
+                Ok(self.snapshot())
+            }
+            Err(e) => {
+                {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.generation == gen {
+                        st.discovering = false;
+                        st.qr_url = None;
+                        st.devices.clear();
+                    }
+                }
+                Err(format!("Could not start Quick Share discovery: {e}"))
+            }
+        }
+    }
+
+    pub async fn stop_discovery(&self) -> QuickStateView {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.generation = st.generation.wrapping_add(1);
+            st.discovering = false;
+            st.qr_url = None;
+            st.devices.clear();
+        }
+        let mut rqs = self.rqs.lock().await;
+        rqs.stop_discovery();
+        drop(rqs);
+        self.snapshot()
+    }
+
+    /// Render the active QR session as an SVG image.
+    pub fn qr_svg(&self) -> Option<Result<String, String>> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.discovering {
+            return None;
+        }
+        let url = st.qr_url.clone()?;
+        drop(st);
+        Some(render_svg(&url))
+    }
+
+    /// Start sending `files` to a device from the current discovery list.
+    pub async fn send(
+        self: &Arc<Self>,
+        device_id: &str,
+        files: Vec<SendFileSpec>,
+    ) -> Result<QuickStateView, QuickErr> {
+        if files.is_empty() {
+            return Err(QuickErr::BadRequest(
+                "Choose at least one file to send".to_string(),
+            ));
+        }
+
+        let (device, target_name) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.transfer.as_ref().is_some_and(|t| !t.view.done) {
+                return Err(QuickErr::Conflict(
+                    "A Quick Share transfer is already in progress".to_string(),
+                ));
+            }
+            let Some(device) = st.devices.iter().find(|d| d.ei.id == device_id).cloned() else {
+                return Err(QuickErr::NotFound(
+                    "That device is no longer nearby. Find nearby devices again.".to_string(),
+                ));
+            };
+            let target_label = device.view.label.clone();
+            let target_name = device.view.name.clone();
+            let total: u64 = files.iter().map(|f| f.size).sum();
+            let transfer_files: Vec<TransferFileView> = files
+                .iter()
+                .map(|f| TransferFileView {
+                    path: f.rel_path.clone(),
+                    name: f.name.clone(),
+                    size: f.size,
+                })
+                .collect();
+            st.generation = st.generation.wrapping_add(1);
+            st.discovering = false;
+            st.qr_url = None;
+            st.devices.clear();
+            st.transfer = Some(TransferEntry {
+                view: TransferView {
+                    id: device.ei.id.clone(),
+                    device_name: target_name.clone(),
+                    label: target_label.clone(),
+                    state: "connecting",
+                    done: false,
+                    ok: false,
+                    pin: None,
+                    files: transfer_files,
+                    total_bytes: total,
+                    sent_bytes: 0,
+                    error: None,
+                },
+            });
+            (device, target_name)
+        };
+
+        let sid = device.ei.id.clone();
+        let state_rx = self.msg_tx.subscribe();
+        let progress_rx = subscribe_progress();
+
+        {
+            let mut rqs = self.rqs.lock().await;
+            rqs.stop_discovery();
+        }
+
+        let si = SendInfo {
+            id: sid.clone(),
+            name: if target_name.trim().is_empty() {
+                "the phone".to_string()
+            } else {
+                target_name
+            },
+            addr: endpoint_addr(&device.ei),
+            ob: OutboundPayload::Files(
+                files
+                    .iter()
+                    .map(|f| f.abs_path.to_string_lossy().into_owned())
+                    .collect(),
+            ),
+        };
+        if self.send_tx.send(si).await.is_err() {
+            with_transfer(self, &sid, |v| {
+                finish_transfer(
+                    v,
+                    "failed",
+                    false,
+                    Some("Quick Share is not available right now.".to_string()),
+                );
+            });
+            return Err(QuickErr::Internal(
+                "Quick Share is not available right now.".to_string(),
+            ));
+        }
+
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            monitor_send(weak, sid, state_rx, progress_rx).await;
+        });
+        Ok(self.snapshot())
+    }
+
+    /// Ask the engine to cancel the active outbound transfer. A short fallback
+    /// timer marks it cancelled if the phone never answers the cancel request.
+    pub fn cancel(self: &Arc<Self>) -> QuickStateView {
+        let sid = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match st.transfer.as_mut() {
+                Some(t) if !t.view.done && t.view.state != "cancelling" => {
+                    t.view.state = "cancelling";
+                    Some(t.view.id.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(sid) = sid {
+            send_action(&self.msg_tx, &sid, ChannelAction::CancelTransfer);
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                if let Some(svc) = weak.upgrade() {
+                    with_transfer(&svc, &sid, |v| {
+                        if !v.done && v.state == "cancelling" {
+                            finish_transfer(v, "cancelled", false, None);
+                        }
+                    });
+                }
+            });
+        }
+        self.snapshot()
+    }
+
+    pub async fn stop_engine(&self) {
+        let mut rqs = self.rqs.lock().await;
+        rqs.stop_discovery();
+        let _ = tokio::time::timeout(Duration::from_secs(5), rqs.stop()).await;
+    }
+}
+
+async fn collect_devices(
+    weak: Weak<QuickService>,
+    gen: u64,
+    mut erx: broadcast::Receiver<EndpointInfo>,
+) {
+    loop {
+        match erx.recv().await {
+            Ok(ei) => {
+                let Some(svc) = weak.upgrade() else { break };
+                let mut st = svc.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.generation != gen || !st.discovering {
+                    break;
+                }
+                if ei.present == Some(false) {
+                    st.devices.retain(|d| d.ei.id != ei.id);
+                    continue;
+                }
+                if !valid_endpoint(&ei) {
+                    continue;
+                }
+                let view = device_view(&ei);
+                if let Some(existing) = st.devices.iter_mut().find(|d| d.ei.id == ei.id) {
+                    existing.ei = ei;
+                    existing.view = view;
+                } else {
+                    st.devices.push(DeviceEntry { ei, view });
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+async fn monitor_send(
+    weak: Weak<QuickService>,
+    sid: String,
+    mut state_rx: broadcast::Receiver<ChannelMessage>,
+    mut progress_rx: watch::Receiver<HashMap<String, ChannelMessage>>,
+) {
+    let mut gate = ProgressGate::default();
+    let mut last_activity = tokio::time::Instant::now();
+    let inactivity = Duration::from_secs(120);
+
+    loop {
+        let sleep = tokio::time::sleep_until(last_activity + inactivity);
+        tokio::pin!(sleep);
+        tokio::select! {
+            _ = &mut sleep => {
+                if let Some(svc) = weak.upgrade() {
+                    send_action(&svc.msg_tx, &sid, ChannelAction::CancelTransfer);
+                    with_transfer(&svc, &sid, |v| {
+                        if !v.done {
+                            finish_transfer(
+                                v,
+                                "failed",
+                                false,
+                                Some("Timed out waiting for the device. Keep Quick Share open and the phone unlocked, then try again.".to_string()),
+                            );
+                        }
+                    });
+                }
+                break;
+            }
+            msg = state_rx.recv() => {
+                match msg {
+                    Ok(cm) => {
+                        gate.saw_state(&cm);
+                        if cm.id != sid || cm.direction != ChannelDirection::LibToFront {
+                            continue;
+                        }
+                        if cm.rtype.is_some() && cm.rtype != Some(TransferType::Outbound) {
+                            continue;
+                        }
+                        last_activity = tokio::time::Instant::now();
+                        let Some(svc) = weak.upgrade() else { break };
+                        let mut terminal = false;
+                        with_transfer(&svc, &sid, |v| {
+                            if v.done {
+                                terminal = true;
+                                return;
+                            }
+                            if let Some(pin) = cm.meta.as_ref().and_then(|m| m.pin_code.clone()) {
+                                if !pin.trim().is_empty() {
+                                    v.pin = Some(pin);
+                                }
+                            }
+                            match cm.state.clone() {
+                                Some(State::WaitingForUserConsent) => {
+                                    if v.state == "connecting" {
+                                        v.state = "waiting";
+                                    }
+                                }
+                                Some(State::SendingFiles) => {
+                                    if v.state != "cancelling" {
+                                        v.state = "sending";
+                                    }
+                                }
+                                Some(State::Finished) => {
+                                    finish_transfer(v, "finished", true, None);
+                                    terminal = true;
+                                }
+                                Some(State::Rejected) => {
+                                    let msg = format!("{} declined the transfer.", v.device_name);
+                                    finish_transfer(v, "rejected", false, Some(msg));
+                                    terminal = true;
+                                }
+                                Some(State::Cancelled) => {
+                                    finish_transfer(v, "cancelled", false, None);
+                                    terminal = true;
+                                }
+                                Some(State::Disconnected) => {
+                                    finish_transfer(
+                                        v,
+                                        "disconnected",
+                                        false,
+                                        Some("The connection closed before the transfer finished. Keep Quick Share open and the phone unlocked, then try again.".to_string()),
+                                    );
+                                    terminal = true;
+                                }
+                                _ => {}
+                            }
+                        });
+                        if terminal {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        if let Some(svc) = weak.upgrade() {
+                            with_transfer(&svc, &sid, |v| {
+                                if !v.done {
+                                    finish_transfer(
+                                        v,
+                                        "failed",
+                                        false,
+                                        Some("Quick Share stopped unexpectedly.".to_string()),
+                                    );
+                                }
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+            changed = progress_rx.changed() => {
+                if changed.is_err() {
+                    continue;
+                }
+                let board = progress_rx.borrow_and_update().clone();
+                for pm in gate.fresh(&board) {
+                    if pm.id != sid
+                        || (pm.rtype.is_some() && pm.rtype != Some(TransferType::Outbound))
+                    {
+                        continue;
+                    }
+                    let Some(svc) = weak.upgrade() else { break };
+                    let Some(meta) = pm.meta.as_ref() else { continue };
+                    last_activity = tokio::time::Instant::now();
+                    with_transfer(&svc, &sid, |v| {
+                        if v.done {
+                            return;
+                        }
+                        if v.state == "connecting" || v.state == "waiting" {
+                            v.state = "sending";
+                        }
+                        let total = v.total_bytes.max(meta.total_bytes);
+                        if total > 0 {
+                            v.total_bytes = total;
+                        }
+                        v.sent_bytes = meta.ack_bytes.min(v.total_bytes);
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -644,6 +1251,47 @@ fn print_device_list(devices: &[EndpointInfo], term: &Term) {
     }
 }
 
+const SEND_QR_FALLBACK_SECS: u64 = 6;
+const SEND_PROMPT: &str = "    Choose a device [number or name, l = list, r = show QR, q = quit]: ";
+
+fn print_send_qr(term: &Term, url: &str, header: &str, quiet: bool) {
+    if quiet {
+        return;
+    }
+    println!("  {}", term.bold(header));
+    match render_terminal(url) {
+        Ok(qr) => {
+            print!("{qr}");
+            println!();
+        }
+        Err(e) => {
+            println!(
+                "  {} Could not draw the QR code ({e}); use this link:",
+                term.yellow("!")
+            );
+        }
+    }
+    println!("  {}", term.cyan(url));
+    println!();
+    println!(
+        "    {} Scan with your Android camera or Quick Share scanner",
+        term.orange("1.")
+    );
+    println!(
+        "    {} Or open Quick Share → Receive on the phone",
+        term.orange("2.")
+    );
+    println!(
+        "    {} Keep both devices on the same Wi-Fi or phone hotspot",
+        term.orange("3.")
+    );
+    println!(
+        "    {} Tap this device when Android shows the PIN",
+        term.orange("4.")
+    );
+    println!();
+}
+
 async fn sleep_until_option(deadline: Option<Instant>) {
     match deadline {
         Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
@@ -688,11 +1336,6 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
         .context("could not start the Quick Share service")?;
 
     let result: anyhow::Result<()> = async {
-        let (etx, mut erx) = broadcast::channel::<EndpointInfo>(64);
-        let qr_url = rqs
-            .discovery_with_qr(etx)
-            .context("could not start Quick Share discovery")?;
-
         if !req.quiet {
             println!();
             println!(
@@ -708,31 +1351,35 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                 term.bold(&req.device_name)
             );
             println!();
-            println!("  {}", term.bold("Make your phone discoverable:"));
-            println!(
-                "    {} Scan this QR with your Android camera or Quick Share scanner",
-                term.orange("1.")
-            );
-            println!("    {} Or open Quick Share → Receive on the phone", term.orange("2."));
-            println!(
-                "    {} Keep both devices on the same Wi-Fi or phone hotspot",
-                term.orange("3.")
-            );
-            println!("    {} Tap this device when Android shows the PIN", term.orange("4."));
-            println!();
-        }
-        if !req.no_qr {
-            let qr = render_terminal(&qr_url).map_err(anyhow::Error::msg)?;
-            if !req.quiet {
-                print!("{qr}");
+            if req.no_qr {
+                println!("  {}", term.bold("Make your phone discoverable:"));
+                println!(
+                    "    {} Open Quick Share → Receive on the phone",
+                    term.orange("1.")
+                );
+                println!(
+                    "    {} Keep both devices on the same Wi-Fi or phone hotspot",
+                    term.orange("2.")
+                );
+                println!(
+                    "    {} Tap this device when Android shows the PIN",
+                    term.orange("3.")
+                );
+                println!();
+            } else {
+                println!(
+                    "  {} Looking for nearby devices first. If none appear, a QR code will be shown so hidden phones can connect.",
+                    term.dim("…")
+                );
                 println!();
             }
-        } else if !req.quiet {
-            println!("  Quick Share QR link: {qr_url}");
-            println!();
         }
 
-        // --- discovery -----------------------------------------------------
+        // --- discovery: plain mDNS first, QR only as a fallback ------------
+        let (etx, mut erx) = broadcast::channel::<EndpointInfo>(64);
+        rqs.discovery(etx.clone())
+            .context("could not start Quick Share discovery")?;
+
         let mut line_rx = if req.to.is_none() {
             Some(spawn_stdin_lines())
         } else {
@@ -741,10 +1388,20 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
         let mut devices: Vec<EndpointInfo> = Vec::new();
         let mut listed_once = false;
         let mut waiting_prompt_shown = false;
+        let mut qr_attempted = false;
         let deadline = if req.wait_secs == 0 {
             None
         } else {
             Some(Instant::now() + Duration::from_secs(req.wait_secs))
+        };
+        let qr_fallback_at = if req.no_qr {
+            None
+        } else {
+            let at = Instant::now() + Duration::from_secs(SEND_QR_FALLBACK_SECS);
+            Some(match deadline {
+                Some(d) if d < at => d,
+                _ => at,
+            })
         };
 
         let target_filter = req.to.as_deref().map(|s| s.trim().to_string());
@@ -768,7 +1425,35 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                 waiting_prompt_shown = true;
             }
 
+            let qr_at = if qr_attempted { None } else { qr_fallback_at };
             tokio::select! {
+                _ = sleep_until_option(qr_at) => {
+                    qr_attempted = true;
+                    if devices.is_empty() {
+                        rqs.stop_discovery();
+                        match rqs.discovery_with_qr(etx.clone()) {
+                            Ok(url) => {
+                                if !req.quiet {
+                                    println!();
+                                    print_send_qr(
+                                        term,
+                                        &url,
+                                        "No nearby device found yet — scan this QR code with an Android phone:",
+                                        false,
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                if !req.quiet {
+                                    println!(
+                                        "  {} Could not start the QR code fallback ({e}). Still looking for nearby devices.",
+                                        term.yellow("!")
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 _ = sleep_until_option(deadline) => {
                     if !req.quiet {
                         println!();
@@ -782,8 +1467,10 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                         } else {
                             println!("  {} No Android device appeared within {}s.", term.yellow("!"), req.wait_secs);
                         }
-                        println!("    • Scan the QR code above with the phone's camera; it opens Quick Share's receiver");
-                        println!("    • Or open Quick Share → Receive on the Android phone");
+                        if qr_attempted {
+                            println!("    • Scan the QR code above with the phone's camera; it opens Quick Share's receiver");
+                        }
+                        println!("    • Open Quick Share → Receive on the Android phone");
                         println!("    • Make sure both devices are on the same Wi-Fi or phone hotspot");
                         #[cfg(any(target_os = "linux", target_os = "windows"))]
                         println!("    • Bluetooth on this computer helps wake phones that hide from mDNS");
@@ -819,7 +1506,7 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                                         if !listed_once {
                                             listed_once = true;
                                             print_device_list(&devices, term);
-                                            prompt_user("    Choose a device [number or name, l = list, q = quit]: ");
+                                            prompt_user(SEND_PROMPT);
                                         } else {
                                             println!("    {}", term.dim("Type l to list devices again."));
                                         }
@@ -837,7 +1524,7 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                     };
                     let answer = line.trim();
                     if answer.is_empty() {
-                        prompt_user("    Choose a device [number or name, l = list, q = quit]: ");
+                        prompt_user(SEND_PROMPT);
                         continue;
                     }
                     let lower = answer.to_ascii_lowercase();
@@ -851,7 +1538,27 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                         } else {
                             print_device_list(&devices, term);
                         }
-                        prompt_user("    Choose a device [number or name, l = list, q = quit]: ");
+                        prompt_user(SEND_PROMPT);
+                        continue;
+                    }
+                    if matches!(lower.as_str(), "r" | "qr" | "show qr") {
+                        if req.no_qr {
+                            println!("    {} QR codes are disabled (--no-qr).", term.yellow("!"));
+                        } else {
+                            rqs.stop_discovery();
+                            match rqs.discovery_with_qr(etx.clone()) {
+                                Ok(url) => {
+                                    qr_attempted = true;
+                                    println!();
+                                    print_send_qr(term, &url, "Quick Share QR code:", req.quiet);
+                                }
+                                Err(e) => println!(
+                                    "    {} Could not create a QR code: {e}",
+                                    term.yellow("!")
+                                ),
+                            }
+                        }
+                        prompt_user(SEND_PROMPT);
                         continue;
                     }
                     if let Ok(number) = lower.parse::<usize>() {
@@ -859,7 +1566,7 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                             break devices[number - 1].clone();
                         }
                         println!("    {} No device number {number}.", term.yellow("!"));
-                        prompt_user("    Choose a device [number or name, l = list, q = quit]: ");
+                        prompt_user(SEND_PROMPT);
                         continue;
                     }
                     let needle = lower;
@@ -882,7 +1589,7 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
                             );
                         }
                     }
-                    prompt_user("    Choose a device [number or name, l = list, q = quit]: ");
+                    prompt_user(SEND_PROMPT);
                 }
             }
         };
@@ -1130,5 +1837,142 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .starts_with("quick-share-link-"));
+    }
+
+    fn outbound_msg(state: State) -> ChannelMessage {
+        ChannelMessage {
+            id: "192.168.1.5:4000".to_string(),
+            direction: ChannelDirection::LibToFront,
+            rtype: Some(TransferType::Outbound),
+            state: Some(state),
+            ..Default::default()
+        }
+    }
+
+    async fn wait_transfer(
+        svc: &QuickService,
+        check: impl Fn(&TransferView) -> bool,
+    ) -> TransferView {
+        for _ in 0..200 {
+            if let Some(t) = svc.snapshot().transfer {
+                if check(&t) {
+                    return t;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "transfer never reached the expected state; last was {:?}",
+            svc.snapshot().transfer
+        );
+    }
+
+    fn test_service_with_device() -> (Arc<QuickService>, mpsc::Receiver<SendInfo>) {
+        let rqs = RQS::new(Visibility::Invisible, None, None);
+        let (send_tx, send_rx) = mpsc::channel::<SendInfo>(4);
+        let svc = QuickService::new(rqs, send_tx);
+        let device = ep("192.168.1.5:4000", "Pixel 9", "192.168.1.5", "4000", false);
+        {
+            let mut st = svc.state.lock().unwrap();
+            st.discovering = true;
+            st.devices.push(DeviceEntry {
+                view: device_view(&device),
+                ei: device,
+            });
+        }
+        (svc, send_rx)
+    }
+
+    #[tokio::test]
+    async fn service_send_tracks_outbound_transfer_until_finished() {
+        let (svc, mut send_rx) = test_service_with_device();
+        let state = svc.snapshot();
+        assert_eq!(state.devices.len(), 1);
+        assert_eq!(state.devices[0].label, "Pixel 9");
+        assert_eq!(state.devices[0].kind, "lan");
+
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let specs = vec![SendFileSpec {
+            rel_path: "a.txt".into(),
+            name: "a.txt".into(),
+            size: 5,
+            abs_path: path.clone(),
+        }];
+        let state = svc.send("192.168.1.5:4000", specs).await.unwrap();
+        let t = state.transfer.as_ref().unwrap();
+        assert_eq!(t.state, "connecting");
+        assert_eq!(t.total_bytes, 5);
+        assert_eq!(t.files[0].name, "a.txt");
+        assert!(!state.discovering);
+        assert!(state.devices.is_empty());
+
+        let si = send_rx.recv().await.unwrap();
+        assert_eq!(si.id, "192.168.1.5:4000");
+        assert_eq!(si.addr, "192.168.1.5:4000");
+        assert_eq!(si.name, "Pixel 9");
+        match si.ob {
+            OutboundPayload::Files(paths) => {
+                assert_eq!(paths, vec![path.to_string_lossy().into_owned()])
+            }
+            _ => panic!("expected a files payload"),
+        }
+
+        svc.msg_tx.send(outbound_msg(State::SendingFiles)).unwrap();
+        let t = wait_transfer(&svc, |t| t.state == "sending").await;
+        assert!(!t.done);
+
+        svc.msg_tx.send(outbound_msg(State::Finished)).unwrap();
+        let t = wait_transfer(&svc, |t| t.done).await;
+        assert_eq!(t.state, "finished");
+        assert!(t.ok);
+        assert_eq!(t.sent_bytes, 5);
+        assert!(t.error.is_none());
+
+        // Empty file lists are rejected before any device lookup.
+        let err = svc.send("missing", Vec::new()).await.unwrap_err();
+        assert_eq!(err.status(), 400);
+
+        // A completed transfer is cleared when discovery restarts.
+        let stopped = svc.stop_discovery().await;
+        assert!(!stopped.discovering);
+    }
+
+    #[tokio::test]
+    async fn service_send_can_be_cancelled_and_rejects_unknown_devices() {
+        let (svc, _send_rx) = test_service_with_device();
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let spec = || SendFileSpec {
+            rel_path: "a.txt".into(),
+            name: "a.txt".into(),
+            size: 5,
+            abs_path: path.clone(),
+        };
+
+        let err = svc.send("nope", vec![spec()]).await.unwrap_err();
+        assert_eq!(err.status(), 404);
+
+        let state = svc.send("192.168.1.5:4000", vec![spec()]).await.unwrap();
+        assert!(state.transfer.is_some());
+
+        let mut actions = svc.msg_tx.subscribe();
+        let state = svc.cancel();
+        assert_eq!(state.transfer.unwrap().state, "cancelling");
+        let action = loop {
+            let cm = actions.recv().await.unwrap();
+            if cm.action.is_some() {
+                break cm;
+            }
+        };
+        assert_eq!(action.action, Some(ChannelAction::CancelTransfer));
+
+        svc.msg_tx.send(outbound_msg(State::Cancelled)).unwrap();
+        let t = wait_transfer(&svc, |t| t.done).await;
+        assert_eq!(t.state, "cancelled");
+        assert!(!t.ok);
+        assert!(t.error.is_none());
     }
 }

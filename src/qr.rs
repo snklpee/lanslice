@@ -1,9 +1,10 @@
-//! Terminal QR rendering.
+//! QR rendering (ANSI half-blocks for terminals, inline SVG for the web UI).
 //!
-//! Uses half-block characters with explicit 256-colour foreground/background
-//! so the code is dark-on-white regardless of the terminal's own theme, and
-//! roughly square in a typical monospace cell.
+//! The terminal path uses half-block characters with explicit 256-colour
+//! foreground/background so the code is dark-on-white regardless of the
+//! terminal's own theme, and roughly square in a typical monospace cell.
 
+use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 
 const DARK: &str = "\x1b[38;5;16m";
@@ -54,6 +55,20 @@ pub fn render_terminal(data: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Render `data` as a standalone SVG image (no scripts, no external refs) for
+/// the web UI's `<img>` tag.
+pub fn render_svg(data: &str) -> Result<String, String> {
+    let code = QrCode::with_error_correction_level(data.as_bytes(), EcLevel::M)
+        .map_err(|e| format!("could not create QR code: {e}"))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(260, 260)
+        .quiet_zone(true)
+        .dark_color(svg::Color("#14100c"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
 /// Build a Quick Share QR URL for starting discovery from a phone. The URL is
 /// produced by the protocol engine; this helper just makes tests/readability
 /// easier.
@@ -88,5 +103,17 @@ mod tests {
         let widest = out.lines().map(|l| l.chars().count()).max().unwrap();
         // Reasonable width for an 80-column terminal even with long QR URLs.
         assert!(widest <= 80, "QR line too wide: {widest}");
+    }
+
+    #[test]
+    fn svg_qr_is_standalone_and_sized() {
+        let url = format!("https://quickshare.google/qrcode#key={}", "A".repeat(47));
+        let svg = render_svg(&url).unwrap();
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.contains("viewBox="));
+        assert!(svg.contains("<path fill=\"#14100c\""));
+        assert!(!svg.contains("<script"));
+        assert!(!svg.contains("href="));
     }
 }

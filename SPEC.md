@@ -52,8 +52,14 @@ Send options (initial):
 - `--to <NAME>` choose a discovered device by case-insensitive name substring (non-interactive)
 - `--name <NAME>` device name shown to the phone
 - `--wait <SECONDS>` discovery timeout (default 45; 0 = wait forever)
-- `--no-qr` do not draw the Quick Share discovery QR
+- `--no-qr` never show a QR code; list only devices already visible on the LAN
 - `--verbose`
+
+Send discovery: start plain mDNS discovery (`rqs.discovery`) and list nearby
+devices as they appear. If no device is visible after 6 seconds and `--no-qr`
+was not given, restart discovery with `discovery_with_qr`, draw the QR code and
+continue listing devices (including the phone that scans it). Interactive mode
+also accepts `r` at the prompt to show the QR code on demand.
 
 ## Web API contract (v1)
 
@@ -93,6 +99,16 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
   - Streams file; always `Content-Disposition: attachment`; supports single `Range` requests.
   - Invalid/forbidden path → 400/403/404 JSON `{"error":"..."}`.
 - Errors are JSON `{"error":"human-readable message"}` with the appropriate status.
+- Quick Share send API (same token gate; all mutation routes return the state object):
+  - `GET /s/{token}/api/quick/state` → `{"available":bool,"discovering":bool,"qrUrl":string|null,"devices":[{"id","name","label","kind":"lan"|"qr"|"bluetooth"}],"transfer":null|{...}}`. Without an engine, `available:false` with empty lists and `200`.
+  - `POST /s/{token}/api/quick/discover` → start plain mDNS discovery (clears a completed transfer, keeps an active one). `503` if no engine.
+  - `POST /s/{token}/api/quick/qr` → restart discovery with a QR session; `qrUrl` is populated.
+  - `GET /s/{token}/api/quick/qr.svg` → standalone SVG for the active `qrUrl` (`image/svg+xml`), `404` when no QR is active, `503` without an engine.
+  - `POST /s/{token}/api/quick/stop` → stop discovery and clear devices/QR.
+  - `POST /s/{token}/api/quick/send` body `{"deviceId":"...","paths":["docs/a.pdf","b.txt"]}` → validate paths (`parse_rel` + `resolve_file`, files only, ≤200 files, no duplicate basenames), then start an outbound transfer to a device from the current discovery list. `400/403/404/409` JSON errors (404 = device no longer listed, 409 = transfer already active), `503` without engine.
+  - `POST /s/{token}/api/quick/cancel` → request cancellation of the active transfer (`state:"cancelling"` with a 6 s fallback to `cancelled`).
+  - Transfer shape: `{"id","deviceName","label","state":"connecting"|"waiting"|"sending"|"cancelling"|"finished"|"rejected"|"cancelled"|"disconnected"|"failed","done":bool,"ok":bool,"pin":string|null,"files":[{"path","name","size"}],"totalBytes","sentBytes","error":string|null}`. A 120 s inactivity timeout cancels and fails the transfer.
+  - The web send API reuses the same `rqs_lib` engine instance as the receive loop (one TCP listener and mDNS advertisement per process); it is absent when `--read-only`, `--no-quick-share`, `--url-only`, or when the engine failed to start.
 
 All responses get: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `X-Frame-Options: DENY`, `Cache-Control: no-store`, CSP
@@ -125,6 +141,11 @@ All responses get: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-refer
   `api/download?path=...`, download icon, type-colored SVG icon, size + modified metadata).
   Browser back/forward works. Do not use `innerHTML` with server strings; build DOM safely.
 - Footer: "Direct over your local network · No cloud, no account".
+- Send card (only when `info.quickShare`): per-file send button stages files
+  from the shared folder; "Find nearby devices" discovers LAN devices or shows
+  the server-rendered QR (`api/quick/qr.svg`); device list with selection; send
+  action with PIN callout, progress, cancel and result states; polls
+  `api/quick/state` while discovering or transferring.
 - `index.html` references `assets/app.css`, `assets/app.js`, `assets/favicon.svg` relatively.
 - JS must parse with JavaScriptCore (`jsc`) and run in Safari/Chrome/Firefox current versions.
 

@@ -29,7 +29,7 @@ hostname = "0.4"
 if-addrs = "0.15"
 mime_guess = "2.0"
 percent-encoding = "2.3"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.43", features = [

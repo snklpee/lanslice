@@ -3,6 +3,7 @@
 use std::io::{IsTerminal as _, Write as _};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
@@ -13,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 use crate::cli::{resolve_device_name, Cli, Command, SendArgs};
 use crate::net::{self, Selection};
 use crate::qr::render_terminal;
-use crate::quick::{self, QuickReceiver, SendRequest};
+use crate::quick::{self, QuickReceiver, QuickService, SendRequest};
 use crate::term::Term;
 use crate::util::{human_size, random_token};
 use crate::web::{self, AppState, WebConfig};
@@ -135,6 +136,7 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
 
     // --- start the Android Quick Share receiver -----------------------------
     let mut quick_receiver: Option<QuickReceiver> = None;
+    let mut quick_service: Option<Arc<QuickService>> = None;
     if enable_quick {
         match QuickReceiver::start(
             root.clone(),
@@ -145,7 +147,10 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
         )
         .await
         {
-            Ok(q) => quick_receiver = Some(q),
+            Ok(q) => {
+                quick_service = Some(q.service());
+                quick_receiver = Some(q);
+            }
             Err(e) => {
                 eprintln!(
                     "  ! Quick Share could not start: {e:#}\n    Browser/QR sharing will continue."
@@ -164,6 +169,7 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
         include_hidden: cli.include_hidden,
         max_upload: cli.max_upload,
         quick_share: quick_ready,
+        quick: quick_service,
         device_name: device_name.clone(),
         quiet: url_only,
     });

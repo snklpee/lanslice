@@ -7,6 +7,7 @@
 
 mod path;
 
+use std::collections::HashSet;
 use std::io::{self, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -30,6 +31,7 @@ use tokio_util::io::ReaderStream;
 
 pub use path::{Entry, FsError, Listing};
 
+use crate::quick::{QuickErr, QuickService, QuickStateView, SendFileSpec};
 use crate::util::human_size;
 use path::{
     create_temp_upload, ensure_upload_dir, list_dir, parse_rel, rel_string, resolve_dir,
@@ -55,7 +57,7 @@ const RFC5987_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// Configuration for one web share.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WebConfig {
     pub root: PathBuf,
     pub token: String,
@@ -64,6 +66,8 @@ pub struct WebConfig {
     pub include_hidden: bool,
     pub max_upload: Option<u64>,
     pub quick_share: bool,
+    /// Quick Share engine shared with the receive loop; enables the web send API.
+    pub quick: Option<Arc<QuickService>>,
     pub device_name: String,
     /// Suppress transfer log lines (used by `--url-only`).
     pub quiet: bool,
@@ -77,6 +81,7 @@ struct Inner {
     include_hidden: bool,
     max_upload: Option<u64>,
     quick_share: bool,
+    quick: Option<Arc<QuickService>>,
     device_name: String,
     quiet: bool,
 }
@@ -98,6 +103,7 @@ impl AppState {
                 include_hidden: cfg.include_hidden,
                 max_upload: cfg.max_upload,
                 quick_share: cfg.quick_share,
+                quick: cfg.quick,
                 device_name: cfg.device_name,
                 quiet: cfg.quiet,
             }),
@@ -127,6 +133,13 @@ pub fn router(state: AppState) -> Router {
             put(api_upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/s/{token}/api/download", get(api_download))
+        .route("/s/{token}/api/quick/state", get(api_quick_state))
+        .route("/s/{token}/api/quick/discover", post(api_quick_discover))
+        .route("/s/{token}/api/quick/qr", post(api_quick_qr))
+        .route("/s/{token}/api/quick/qr.svg", get(api_quick_qr_svg))
+        .route("/s/{token}/api/quick/stop", post(api_quick_stop))
+        .route("/s/{token}/api/quick/send", post(api_quick_send))
+        .route("/s/{token}/api/quick/cancel", post(api_quick_cancel))
         .fallback(fallback_not_found)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -578,6 +591,167 @@ fn write_fs_error(e: io::Error) -> FsError {
         }
         io::ErrorKind::NotFound => FsError::NotFound("Folder not found".to_owned()),
         _ => FsError::Internal("Could not write to the shared folder".to_owned()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// API: Quick Share discovery + send (web UI)
+// ---------------------------------------------------------------------------
+
+const MAX_QUICK_SEND_FILES: usize = 200;
+
+fn quick_unavailable() -> Response {
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Quick Share is not available in this share",
+    )
+}
+
+async fn api_quick_state(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    match st.inner.quick.as_ref() {
+        Some(quick) => Json(quick.snapshot()).into_response(),
+        None => Json(QuickStateView::unavailable()).into_response(),
+    }
+}
+
+async fn api_quick_discover(
+    UrlPath(token): UrlPath<String>,
+    State(st): State<AppState>,
+) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    match quick.start_discovery(false).await {
+        Ok(state) => Json(state).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_quick_qr(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    match quick.start_discovery(true).await {
+        Ok(state) => Json(state).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_quick_stop(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    Json(quick.stop_discovery().await).into_response()
+}
+
+async fn api_quick_cancel(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    Json(quick.cancel()).into_response()
+}
+
+async fn api_quick_qr_svg(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    match quick.qr_svg() {
+        None => json_error(StatusCode::NOT_FOUND, "No Quick Share QR code is active"),
+        Some(Ok(svg)) => static_response("image/svg+xml; charset=utf-8", Body::from(svg)),
+        Some(Err(e)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuickSendRequest {
+    device_id: String,
+    paths: Vec<String>,
+}
+
+async fn api_quick_send(
+    UrlPath(token): UrlPath<String>,
+    State(st): State<AppState>,
+    Json(req): Json<QuickSendRequest>,
+) -> Response {
+    if !token_ok(&token, &st.inner.token) {
+        return not_found();
+    }
+    let Some(quick) = st.inner.quick.as_ref() else {
+        return quick_unavailable();
+    };
+    if req.paths.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Choose at least one file to send");
+    }
+    if req.paths.len() > MAX_QUICK_SEND_FILES {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            format!("Too many files for one Quick Share transfer (maximum {MAX_QUICK_SEND_FILES})"),
+        );
+    }
+    if req.device_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Choose a nearby device first");
+    }
+
+    let mut specs: Vec<SendFileSpec> = Vec::with_capacity(req.paths.len());
+    let mut seen_names: HashSet<String> = HashSet::new();
+    for raw in &req.paths {
+        let segs = match parse_rel(raw, st.inner.include_hidden) {
+            Ok(s) => s,
+            Err(e) => return fs_error(e),
+        };
+        let Some(name) = segs.last().cloned() else {
+            return json_error(StatusCode::BAD_REQUEST, "A file path is required");
+        };
+        let path = match resolve_file(&st.inner.root, &segs).await {
+            Ok(p) => p,
+            Err(e) => return fs_error(e),
+        };
+        let size = match tokio::fs::metadata(&path).await {
+            Ok(md) if md.is_file() => md.len(),
+            Ok(_) => return json_error(StatusCode::NOT_FOUND, "File not found"),
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read file"),
+        };
+        if !seen_names.insert(name.to_lowercase()) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Two selected files are both named '{name}'. Rename one or send them separately."
+                ),
+            );
+        }
+        specs.push(SendFileSpec {
+            rel_path: rel_string(&segs),
+            name,
+            size,
+            abs_path: path,
+        });
+    }
+
+    match quick.send(&req.device_id, specs).await {
+        Ok(state) => Json(state).into_response(),
+        Err(QuickErr::BadRequest(m)) => json_error(StatusCode::BAD_REQUEST, m),
+        Err(QuickErr::NotFound(m)) => json_error(StatusCode::NOT_FOUND, m),
+        Err(QuickErr::Conflict(m)) => json_error(StatusCode::CONFLICT, m),
+        Err(QuickErr::Internal(m)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, m),
     }
 }
 
