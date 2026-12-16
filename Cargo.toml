@@ -1,0 +1,61 @@
+[package]
+name = "lanslice"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Share a folder with every nearby screen: QR/browser transfers for any device plus native Android Quick Share."
+license = "GPL-3.0-only"
+repository = "https://github.com/lanslice/lanslice"
+readme = "README.md"
+keywords = ["quickshare", "file-sharing", "lan", "qr-code", "airdrop"]
+categories = ["command-line-utilities", "network-programming"]
+
+[lib]
+name = "lanslice"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lanslice"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+axum = "0.8"
+base64 = "0.23"
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
+getrandom = "0.4"
+hostname = "0.4"
+if-addrs = "0.15"
+mime_guess = "2.0"
+percent-encoding = "2.3"
+qrcode = { version = "0.14", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "signal",
+    "fs",
+    "io-util",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Quick Share protocol engine (UKEY2, protobuf, mDNS, QR handshake, BLE on
+# Linux/Windows). Pinned to a reviewed commit. GPL-3.0; see THIRD_PARTY.md.
+rqs_lib = { git = "https://github.com/asulwer/rquickshare.git", rev = "8746139580ce46376f6dc635fc2737c4569653bf" }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+opt-level = 3
+strip = true

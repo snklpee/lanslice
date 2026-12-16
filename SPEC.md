@@ -1,0 +1,158 @@
+# lanslice — product and build spec
+
+> Working name: **lanslice**. Status: implementation spec, 2026-12-16.
+
+## Goal
+
+One command shares a folder with every nearby screen:
+
+- **Any device with a browser** (Android, iOS, iPadOS, Windows, Linux, macOS) scans a QR code,
+  opens a token-protected page, browses the shared folder, downloads files, and uploads
+  files/folders back.
+- **Android with built-in Quick Share** sees the host as a Quick Share device and can send
+  files into the same folder from the native share sheet. `lanslice send <files...>` sends files
+  from the host to an Android device, using Quick Share's QR handshake to make the phone
+  discoverable even when it is not in "Everyone" mode.
+- **No cloud, no account, no internet required.** Works on a normal LAN, a phone hotspot, or
+  any local network where devices can reach each other.
+
+## Platform targets
+
+- **Immediate:** macOS (Apple Silicon first), native single binary, CLI only.
+- **Architecture:** cross-platform Rust (`web` server is OS-independent; Quick Share engine is
+  `asulwer/rquickshare`'s `rqs_lib`, which has Windows/Linux/macOS support). CI builds for
+  macOS, Linux and Windows; Windows/Linux are best-effort until tested.
+- **Licence:** GPL-3.0 (required by the Quick Share engine dependency). Upstream credits in
+  `THIRD_PARTY.md`.
+
+## CLI surface
+
+```
+lanslice [OPTIONS] [DIR]                 # receive: web + QR + Quick Share (default DIR: cwd)
+lanslice send [OPTIONS] <FILE>...        # send files to an Android Quick Share device
+```
+
+Receive options (initial):
+
+- `--name <NAME>` Quick Share device name (default: `lanslice (<hostname>)`)
+- `--yes` auto-accept Quick Share transfers (otherwise prompt in terminal)
+- `--read-only` disable browser uploads
+- `--include-hidden` expose dotfiles (default: hidden dotfiles and symlinks are never served)
+- `--max-upload <SIZE>` per-file browser upload limit (e.g. `500MB`, `4GiB`; default unlimited)
+- `--port <PORT>` web port (default: random free port; Quick Share uses its own random port)
+- `--host <IPV4>` override the IP advertised in the QR URL
+- `--no-quick-share` browser/QR only
+- `--no-qr` do not draw the terminal QR code
+- `--url-only` print only the browser URL (for scripts)
+- `--verbose` engine debug logs
+- `--version`, `--help`
+
+Send options (initial):
+
+- `--to <NAME>` choose a discovered device by case-insensitive name substring (non-interactive)
+- `--name <NAME>` device name shown to the phone
+- `--wait <SECONDS>` discovery timeout (default 45; 0 = wait forever)
+- `--no-qr` do not draw the Quick Share discovery QR
+- `--verbose`
+
+## Web API contract (v1)
+
+All routes are under `/s/{token}` where `token` is 22 base64url chars from 16 random bytes.
+Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/`.
+
+- `GET /s/{token}/` → `web/index.html` (CSP: self only, no inline scripts/styles, no external URLs)
+- `GET /s/{token}/assets/{asset}` → `app.css`, `app.js`, `favicon.svg`
+- `GET /s/{token}/assets/fonts/{font}` → embedded local font files
+- `GET /s/{token}/api/info` →
+  ```json
+  {"version":"0.1.0","folder":"camera-roll","readOnly":false,"maxUpload":null,
+   "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
+  ```
+- `GET /s/{token}/api/list?path=<relative dir>` →
+  ```json
+  {"path":"photos/2026","folder":"camera-roll",
+   "entries":[{"name":"Trip","kind":"dir","size":0,"modified":1765000000000},
+              {"name":"IMG_0001.jpg","kind":"file","size":2456789,"modified":1765000000000}],
+   "fileCount":1,"dirCount":1,"totalSize":2456789,"truncated":false}
+  ```
+  - `path` is `""` for root; segments separated by `/`; no leading slash.
+  - Dirs first, then files; case-insensitive name order. `modified` is epoch ms or `null`.
+  - Only regular files and dirs in the shared tree. No dotfiles unless `includeHidden` (reserved
+    `.lanslice-*` names are never exposed), no symlinks, no special files. Listing caps at
+    5000 entries and sets `truncated` if more existed.
+  - Counts/totalSize describe the immediate entries returned (after cap).
+- `PUT /s/{token}/api/upload?path=<relative target path>` →
+  - Body is the raw file bytes (not multipart); `Content-Length` optional; streamed to disk.
+  - Parent directories are created under the shared root. Files are never overwritten: an
+    existing name becomes `name (1).ext`, `name (2).ext`, …
+  - Success `201`: `{"path":"photos/IMG (1).jpg","name":"IMG (1).jpg","size":123,"renamed":true}`
+  - `403` read-only, `413` max upload exceeded, `400` invalid path/name.
+  - Invalid names/segments (empty, `.`, `..`, backslash, control chars, hidden when disallowed,
+    reserved `.lanslice-*`, Windows-reserved names on Windows) are rejected.
+- `GET /s/{token}/api/download?path=<relative file path>` →
+  - Streams file; always `Content-Disposition: attachment`; supports single `Range` requests.
+  - Invalid/forbidden path → 400/403/404 JSON `{"error":"..."}`.
+- Errors are JSON `{"error":"human-readable message"}` with the appropriate status.
+
+All responses get: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, `Cache-Control: no-store`, CSP
+`default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+
+## Files and ownership
+
+- `src/` — Rust backend/CLI (lead).
+- `web/` — static frontend: `index.html`, `assets/app.css`, `assets/app.js`, `assets/favicon.svg`,
+  `assets/fonts/*` (frontend worker). Embedded into the binary with `include_str!`/`include_bytes!`.
+- `tests/` — Rust unit/integration tests.
+- `SPEC.md`, `README.md`, workflows, packaging.
+
+## Frontend requirements (web/)
+
+- Vanilla HTML/CSS/JS, zero external requests, no inline styles/scripts, works offline.
+- Phone-first responsive at 320px → tablet → desktop; all touch targets ≥44px; no horizontal
+  page scroll. Desktop uses two columns (browse + upload), mobile puts upload first.
+- Brand **lanslice**: warm cream background, ink text, signal-orange accent, local Manrope +
+  JetBrains Mono fonts (in `web/assets/fonts/`), subtle grid/beam motif, rounded cards, strong
+  typographic hierarchy. Distinctive and polished, not a generic admin dashboard.
+- Header (brand + "Local network only" pill); hero showing shared folder name, counts/size,
+  Quick Share-ready badge when `info.quickShare`; read-only notice when applicable.
+- Upload card: drop zone + "Add files" + "Add folder", uploads target the currently open folder
+  (snapshot at queue time), full folder structure preserved, hidden/reserved files skipped,
+  sequential uploads via XHR with progress/speed, cancel/remove, size-limit pre-check,
+  rename notices, clear completed, aria-live announcements.
+- Browse card: breadcrumbs, refresh, local name filter, loading skeleton, error+retry, empty
+  state, no-match state, folder rows (tap to open, pushState ?path=), file rows (download via
+  `api/download?path=...`, download icon, type-colored SVG icon, size + modified metadata).
+  Browser back/forward works. Do not use `innerHTML` with server strings; build DOM safely.
+- Footer: "Direct over your local network · No cloud, no account".
+- `index.html` references `assets/app.css`, `assets/app.js`, `assets/favicon.svg` relatively.
+- JS must parse with JavaScriptCore (`jsc`) and run in Safari/Chrome/Firefox current versions.
+
+## Quick Share integration contract (lead)
+
+Using pinned git dependency `rqs_lib` from `asulwer/rquickshare` rev
+`8746139580ce46376f6dc635fc2737c4569653bf` (GPL-3.0):
+
+- Receive: `RQS::new(Visible, qs_port, Some(share_dir))`, `set_device_name`, `run()`, subscribe
+  `message_sender`; on `WaitingForUserConsent` prompt (or accept with `--yes`) and send
+  `ChannelMessage { id, action: AcceptTransfer/RejectTransfer }`; print PIN/files; save text/URL
+  payloads as timestamped `.txt` files in the shared folder at `Finished`; progress via
+  `channel::subscribe_progress` + `ProgressGate`.
+- Send: `run()`, `discovery_with_qr(tx)` → URL rendered as terminal QR; collect `EndpointInfo`
+  events, choose target, send `SendInfo { id, name, addr: ip:port (or ble:<addr>), ob:
+  OutboundPayload::Files(abs paths) }`; print PIN; follow progress/states to a final state.
+- If Quick Share fails to start in receive mode, warn and keep the web/QR server running.
+- Bound `rqs.stop()` with a timeout on exit to avoid wedging.
+
+## Verification
+
+- `cargo fmt --check`, `cargo clippy`, `cargo test` (unit + integration with a live local server:
+  token gating, path traversal/symlink denial, list, upload incl. rename/limit/read-only, download
+  incl. Range, headers, static assets).
+- Real CLI smoke test: start `lanslice --yes` on this Mac; verify mDNS advert via `dns-sd -B`,
+  HTTP via the advertised LAN IP (not only localhost), QR renders, upload/download work,
+  process exits cleanly with Ctrl+C.
+- Browser E2E with preview tools at iPhone + desktop viewports: load, navigate, search, upload
+  (file + folder), download, read-only, error states; screenshots inspected.
+- Research summary + comparison table in README with dates and honest limits (no Android device
+  available here; Quick Share interop needs a real-phone test).
