@@ -1,0 +1,767 @@
+//! Session transfer metrics shared by browser and Quick Share transfers.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+const HISTORY_CAP: usize = 50;
+const SERIES_SECONDS: usize = 60;
+const SPEED_WINDOW_SECS: f64 = 3.0;
+const MAX_SPEED_SAMPLES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferKind {
+    BrowserUpload,
+    BrowserDownload,
+    QuickSend,
+    QuickReceive,
+}
+
+impl TransferKind {
+    const ALL: [TransferKind; 4] = [
+        TransferKind::BrowserUpload,
+        TransferKind::BrowserDownload,
+        TransferKind::QuickSend,
+        TransferKind::QuickReceive,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TransferKind::BrowserUpload => "Browser upload",
+            TransferKind::BrowserDownload => "Browser download",
+            TransferKind::QuickSend => "Quick send",
+            TransferKind::QuickReceive => "Quick receive",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            TransferKind::BrowserUpload => 0,
+            TransferKind::BrowserDownload => 1,
+            TransferKind::QuickSend => 2,
+            TransferKind::QuickReceive => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectionStats {
+    pub kind: TransferKind,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTransferView {
+    pub id: String,
+    pub kind: TransferKind,
+    pub name: String,
+    pub files: u64,
+    pub done_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: f64,
+    pub eta_secs: Option<f64>,
+    pub percent: Option<f64>,
+    pub elapsed_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntryView {
+    pub id: String,
+    pub kind: TransferKind,
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub duration_secs: f64,
+    pub speed_bps: f64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsSnapshot {
+    pub elapsed_secs: f64,
+    pub total_files: u64,
+    pub total_bytes: u64,
+    pub files_per_sec: f64,
+    pub current_bps: f64,
+    pub average_bps: f64,
+    pub peak_bps: f64,
+    pub directions: Vec<DirectionStats>,
+    pub active: Vec<ActiveTransferView>,
+    pub history: Vec<HistoryEntryView>,
+    pub series: Vec<f64>,
+}
+
+impl StatsSnapshot {
+    pub fn overall_eta_secs(&self) -> Option<f64> {
+        let mut has_total = false;
+        let mut remaining = 0.0;
+        for transfer in &self.active {
+            if let Some(total) = transfer.total_bytes {
+                has_total = true;
+                remaining += total.saturating_sub(transfer.done_bytes) as f64;
+            }
+        }
+        if has_total && self.current_bps > 0.0 {
+            Some(remaining / self.current_bps)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DirectionCounts {
+    files: u64,
+    bytes: u64,
+}
+
+struct ActiveTransfer {
+    id: String,
+    kind: TransferKind,
+    name: String,
+    files: u64,
+    done_bytes: u64,
+    total_bytes: Option<u64>,
+    began: Instant,
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl ActiveTransfer {
+    fn record_sample(&mut self, now: Instant) {
+        let window = Duration::from_secs_f64(SPEED_WINDOW_SECS);
+        while self.samples.len() >= 2 {
+            let too_old = now.saturating_duration_since(self.samples[0].0) > window;
+            if too_old {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.samples.len() >= MAX_SPEED_SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, self.done_bytes));
+    }
+
+    fn speed_at(&self, now: Instant) -> f64 {
+        if self.samples.len() >= 2 {
+            let window = Duration::from_secs_f64(SPEED_WINDOW_SECS);
+            let mut anchor = self.samples[0];
+            if let Some(cutoff) = now.checked_sub(window) {
+                for &(t, d) in &self.samples {
+                    if t <= cutoff {
+                        anchor = (t, d);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let dt = now.saturating_duration_since(anchor.0).as_secs_f64();
+            if dt > 0.0 {
+                let delta = self.done_bytes.saturating_sub(anchor.1);
+                if let Some(speed) = (delta > 0).then_some(delta as f64 / dt) {
+                    return speed;
+                }
+            }
+        }
+        let elapsed = now.saturating_duration_since(self.began).as_secs_f64();
+        if elapsed > 0.0 {
+            self.done_bytes as f64 / elapsed
+        } else if self.done_bytes > 0 {
+            self.done_bytes as f64
+        } else {
+            0.0
+        }
+    }
+}
+
+struct Inner {
+    start: Instant,
+    total_files: u64,
+    total_bytes: u64,
+    directions: [DirectionCounts; 4],
+    active: Vec<ActiveTransfer>,
+    history: VecDeque<HistoryEntryView>,
+    buckets: VecDeque<u64>,
+    bucket_sec: u64,
+    peak_bucket: u64,
+}
+
+impl Inner {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            total_files: 0,
+            total_bytes: 0,
+            directions: [DirectionCounts::default(); 4],
+            active: Vec::new(),
+            history: VecDeque::new(),
+            buckets: VecDeque::from(vec![0u64; SERIES_SECONDS]),
+            bucket_sec: 0,
+            peak_bucket: 0,
+        }
+    }
+
+    fn advance_buckets(&mut self, now: Instant) {
+        let sec = now.saturating_duration_since(self.start).as_secs();
+        if sec <= self.bucket_sec {
+            return;
+        }
+        let diff = sec - self.bucket_sec;
+        if diff as usize >= SERIES_SECONDS {
+            self.buckets.clear();
+            self.buckets.extend(std::iter::repeat_n(0u64, SERIES_SECONDS));
+        } else {
+            for _ in 0..diff {
+                self.buckets.push_back(0);
+                if self.buckets.len() > SERIES_SECONDS {
+                    self.buckets.pop_front();
+                }
+            }
+        }
+        self.bucket_sec = sec;
+    }
+
+    fn record_bucket_bytes(&mut self, now: Instant, delta: u64) {
+        self.advance_buckets(now);
+        if let Some(current) = self.buckets.back_mut() {
+            *current = current.saturating_add(delta);
+            let current = *current;
+            self.peak_bucket = self.peak_bucket.max(current);
+        }
+    }
+}
+
+pub struct Stats {
+    inner: Mutex<Inner>,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Stats {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner::new()),
+        }
+    }
+
+    pub fn snapshot(&self) -> StatsSnapshot {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        inner.advance_buckets(now);
+
+        let elapsed_secs = now.saturating_duration_since(inner.start).as_secs_f64();
+        let rate_denom = if elapsed_secs > 0.0 {
+            elapsed_secs
+        } else {
+            f64::EPSILON
+        };
+
+        let directions = TransferKind::ALL
+            .iter()
+            .map(|&kind| {
+                let counts = inner.directions[kind.index()];
+                DirectionStats {
+                    kind,
+                    files: counts.files,
+                    bytes: counts.bytes,
+                }
+            })
+            .collect();
+
+        let mut current_bps = 0.0;
+        let active: Vec<ActiveTransferView> = inner
+            .active
+            .iter()
+            .map(|a| {
+                let speed_bps = a.speed_at(now);
+                current_bps += speed_bps;
+                let elapsed = now.saturating_duration_since(a.began).as_secs_f64();
+                let (eta_secs, percent) = match a.total_bytes {
+                    Some(total) => {
+                        let percent = if total > 0 {
+                            Some(a.done_bytes as f64 / total as f64 * 100.0)
+                        } else {
+                            Some(100.0)
+                        };
+                        let eta = if speed_bps > 0.0 {
+                            Some(total.saturating_sub(a.done_bytes) as f64 / speed_bps)
+                        } else {
+                            None
+                        };
+                        (eta, percent)
+                    }
+                    None => (None, None),
+                };
+                ActiveTransferView {
+                    id: a.id.clone(),
+                    kind: a.kind,
+                    name: a.name.clone(),
+                    files: a.files,
+                    done_bytes: a.done_bytes,
+                    total_bytes: a.total_bytes,
+                    speed_bps,
+                    eta_secs,
+                    percent,
+                    elapsed_secs: elapsed,
+                }
+            })
+            .collect();
+
+        let history = inner.history.iter().cloned().collect();
+        let series = inner.buckets.iter().map(|&b| b as f64).collect();
+
+        StatsSnapshot {
+            elapsed_secs,
+            total_files: inner.total_files,
+            total_bytes: inner.total_bytes,
+            files_per_sec: inner.total_files as f64 / rate_denom,
+            current_bps,
+            average_bps: inner.total_bytes as f64 / rate_denom,
+            peak_bps: inner.peak_bucket as f64,
+            directions,
+            active,
+            history,
+            series,
+        }
+    }
+
+    pub fn reset(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *inner = Inner::new();
+    }
+
+    pub fn begin(
+        &self,
+        id: impl Into<String>,
+        kind: TransferKind,
+        name: impl Into<String>,
+        files: u64,
+        total_bytes: Option<u64>,
+    ) {
+        let id = id.into();
+        let name = name.into();
+        let now = Instant::now();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let transfer = ActiveTransfer {
+            id: id.clone(),
+            kind,
+            name,
+            files,
+            done_bytes: 0,
+            total_bytes,
+            began: now,
+            samples: VecDeque::new(),
+        };
+        if let Some(existing) = inner.active.iter_mut().find(|a| a.id == id) {
+            *existing = transfer;
+        } else {
+            inner.active.push(transfer);
+        }
+    }
+
+    pub fn add_bytes(&self, id: &str, delta: u64) {
+        if delta == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let kind = inner.active[idx].kind;
+        inner.record_bucket_bytes(now, delta);
+        inner.total_bytes = inner.total_bytes.saturating_add(delta);
+        inner.directions[kind.index()].bytes =
+            inner.directions[kind.index()].bytes.saturating_add(delta);
+        let active = &mut inner.active[idx];
+        active.done_bytes = active.done_bytes.saturating_add(delta);
+        active.record_sample(now);
+    }
+
+    pub fn set_done(&self, id: &str, done_bytes: u64) {
+        let now = Instant::now();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let old = inner.active[idx].done_bytes;
+        let kind = inner.active[idx].kind;
+        if done_bytes > old {
+            let delta = done_bytes - old;
+            inner.record_bucket_bytes(now, delta);
+            inner.total_bytes = inner.total_bytes.saturating_add(delta);
+            inner.directions[kind.index()].bytes =
+                inner.directions[kind.index()].bytes.saturating_add(delta);
+        }
+        let active = &mut inner.active[idx];
+        active.done_bytes = done_bytes;
+        active.record_sample(now);
+    }
+
+    pub fn finish(&self, id: &str, ok: bool) {
+        let now = Instant::now();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let transfer = inner.active.remove(idx);
+        let duration_secs = now.saturating_duration_since(transfer.began).as_secs_f64();
+        let speed_denom = if duration_secs > 0.0 {
+            duration_secs
+        } else {
+            f64::EPSILON
+        };
+        let speed_bps = if transfer.done_bytes > 0 {
+            transfer.done_bytes as f64 / speed_denom
+        } else {
+            0.0
+        };
+        if ok {
+            inner.total_files = inner.total_files.saturating_add(transfer.files);
+            let direction = &mut inner.directions[transfer.kind.index()];
+            direction.files = direction.files.saturating_add(transfer.files);
+        }
+        inner.history.push_front(HistoryEntryView {
+            id: transfer.id,
+            kind: transfer.kind,
+            name: transfer.name,
+            files: transfer.files,
+            bytes: transfer.done_bytes,
+            duration_secs,
+            speed_bps,
+            ok,
+        });
+        while inner.history.len() > HISTORY_CAP {
+            inner.history.pop_back();
+        }
+    }
+}
+
+/// Keeps a transfer alive in [`Stats`] and records failure if it is dropped
+/// before being explicitly finished.
+pub(crate) struct TransferGuard {
+    stats: Option<Arc<Stats>>,
+    id: String,
+    finished: bool,
+}
+
+impl TransferGuard {
+    pub(crate) fn begin(
+        stats: Option<Arc<Stats>>,
+        id: String,
+        kind: TransferKind,
+        name: impl Into<String>,
+        files: u64,
+        total_bytes: Option<u64>,
+    ) -> Self {
+        if let Some(stats) = &stats {
+            stats.begin(id.clone(), kind, name, files, total_bytes);
+        }
+        Self {
+            stats,
+            id,
+            finished: false,
+        }
+    }
+
+    pub(crate) fn add_bytes(&self, delta: u64) {
+        if let Some(stats) = &self.stats {
+            stats.add_bytes(&self.id, delta);
+        }
+    }
+
+    pub(crate) fn finish(&mut self, ok: bool) {
+        if self.finished {
+            return;
+        }
+        if let Some(stats) = &self.stats {
+            stats.finish(&self.id, ok);
+        }
+        self.finished = true;
+    }
+}
+
+impl Drop for TransferGuard {
+    fn drop(&mut self) {
+        self.finish(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f64, b: f64) {
+        let scale = a.abs().max(b.abs()).max(1.0);
+        assert!(
+            (a - b).abs() <= scale * 1e-9,
+            "expected {a} to be approximately {b}"
+        );
+    }
+
+    #[test]
+    fn labels_are_human_readable() {
+        assert_eq!(TransferKind::BrowserUpload.label(), "Browser upload");
+        assert_eq!(TransferKind::BrowserDownload.label(), "Browser download");
+        assert_eq!(TransferKind::QuickSend.label(), "Quick send");
+        assert_eq!(TransferKind::QuickReceive.label(), "Quick receive");
+    }
+
+    #[test]
+    fn transfer_lifecycle_moves_from_active_to_history() {
+        let stats = Stats::new();
+        stats.begin("t1", TransferKind::BrowserUpload, "photo.jpg", 1, Some(100));
+        let mid = stats.snapshot();
+        assert_eq!(mid.active.len(), 1);
+        let active = &mid.active[0];
+        assert_eq!(active.id, "t1");
+        assert_eq!(active.kind, TransferKind::BrowserUpload);
+        assert_eq!(active.name, "photo.jpg");
+        assert_eq!(active.files, 1);
+        assert_eq!(active.done_bytes, 0);
+        assert_eq!(active.total_bytes, Some(100));
+        assert_eq!(active.percent, Some(0.0));
+        assert!(active.eta_secs.is_none());
+        assert!(mid.history.is_empty());
+        assert_eq!(mid.total_bytes, 0);
+        assert_eq!(mid.total_files, 0);
+
+        stats.add_bytes("t1", 40);
+        let mid = stats.snapshot();
+        assert_eq!(mid.total_bytes, 40);
+        assert_eq!(mid.active[0].done_bytes, 40);
+        assert_eq!(mid.active[0].percent, Some(40.0));
+        assert_eq!(mid.total_files, 0);
+
+        stats.finish("t1", true);
+        let done = stats.snapshot();
+        assert!(done.active.is_empty());
+        assert_eq!(done.total_bytes, 40);
+        assert_eq!(done.total_files, 1);
+        assert_eq!(done.history.len(), 1);
+        let entry = &done.history[0];
+        assert_eq!(entry.id, "t1");
+        assert_eq!(entry.kind, TransferKind::BrowserUpload);
+        assert_eq!(entry.name, "photo.jpg");
+        assert_eq!(entry.files, 1);
+        assert_eq!(entry.bytes, 40);
+        assert!(entry.ok);
+        assert!(entry.duration_secs >= 0.0);
+        assert!(entry.speed_bps > 0.0);
+    }
+
+    #[test]
+    fn failed_finish_counts_bytes_but_not_files() {
+        let stats = Stats::new();
+        stats.begin("u1", TransferKind::BrowserUpload, "a.bin", 1, None);
+        stats.add_bytes("u1", 25);
+        stats.finish("u1", false);
+        stats.begin("u2", TransferKind::QuickReceive, "two", 3, None);
+        stats.add_bytes("u2", 10);
+        stats.finish("u2", true);
+
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_bytes, 35);
+        assert_eq!(snap.total_files, 3);
+        assert_eq!(snap.history.len(), 2);
+        assert_eq!(snap.history[0].id, "u2");
+        assert!(snap.history[0].ok);
+        assert_eq!(snap.history[1].id, "u1");
+        assert!(!snap.history[1].ok);
+        assert_eq!(snap.history[1].bytes, 25);
+
+        let upload = &snap.directions[0];
+        assert_eq!(upload.bytes, 25);
+        assert_eq!(upload.files, 0);
+        let receive = &snap.directions[3];
+        assert_eq!(receive.bytes, 10);
+        assert_eq!(receive.files, 3);
+    }
+
+    #[test]
+    fn finish_is_idempotent_and_unknown_ids_are_noops() {
+        let stats = Stats::new();
+        stats.finish("missing", true);
+        stats.add_bytes("missing", 100);
+        stats.set_done("missing", 100);
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_bytes, 0);
+        assert_eq!(snap.total_files, 0);
+        assert!(snap.active.is_empty());
+        assert!(snap.history.is_empty());
+
+        stats.begin("t", TransferKind::QuickSend, "file", 2, Some(10));
+        stats.add_bytes("t", 10);
+        stats.finish("t", true);
+        stats.finish("t", true);
+        stats.finish("t", false);
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 2);
+        assert_eq!(snap.total_bytes, 10);
+        assert_eq!(snap.history.len(), 1);
+        assert!(snap.history[0].ok);
+        assert_eq!(snap.directions[2].files, 2);
+        assert_eq!(snap.directions[2].bytes, 10);
+    }
+
+    #[test]
+    fn directions_always_appear_in_fixed_order() {
+        let stats = Stats::new();
+        let snap = stats.snapshot();
+        let kinds: Vec<TransferKind> = snap.directions.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TransferKind::BrowserUpload,
+                TransferKind::BrowserDownload,
+                TransferKind::QuickSend,
+                TransferKind::QuickReceive,
+            ]
+        );
+        assert!(snap
+            .directions
+            .iter()
+            .all(|d| d.files == 0 && d.bytes == 0));
+
+        let cases = [
+            ("a", TransferKind::BrowserUpload, 1, 3),
+            ("b", TransferKind::BrowserDownload, 2, 5),
+            ("c", TransferKind::QuickSend, 3, 7),
+            ("d", TransferKind::QuickReceive, 4, 11),
+        ];
+        for (id, kind, files, bytes) in cases {
+            stats.begin(id, kind, id, files, None);
+            stats.add_bytes(id, bytes);
+            stats.finish(id, true);
+        }
+        let snap = stats.snapshot();
+        for (i, (_, _, files, bytes)) in cases.iter().enumerate() {
+            assert_eq!(snap.directions[i].files, *files);
+            assert_eq!(snap.directions[i].bytes, *bytes);
+        }
+        assert_eq!(snap.total_files, 10);
+        assert_eq!(snap.total_bytes, 26);
+    }
+
+    #[test]
+    fn rates_and_series_are_positive_during_activity() {
+        let stats = Stats::new();
+        stats.begin("t", TransferKind::BrowserDownload, "big.bin", 1, Some(1024));
+        stats.add_bytes("t", 512);
+        let snap = stats.snapshot();
+        assert!(snap.current_bps > 0.0, "current_bps was {}", snap.current_bps);
+        assert!(snap.average_bps > 0.0, "average_bps was {}", snap.average_bps);
+        assert!(snap.peak_bps >= 512.0, "peak_bps was {}", snap.peak_bps);
+        assert_eq!(snap.series.len(), 60);
+        assert_eq!(*snap.series.last().unwrap(), 512.0);
+    }
+
+    #[test]
+    fn overall_eta_sums_known_remaining_bytes() {
+        let stats = Stats::new();
+        assert!(stats.snapshot().overall_eta_secs().is_none());
+
+        stats.begin("a", TransferKind::BrowserUpload, "a", 1, Some(1000));
+        stats.add_bytes("a", 100);
+        let snap = stats.snapshot();
+        approx(
+            snap.overall_eta_secs().expect("eta should be available"),
+            900.0 / snap.current_bps,
+        );
+
+        stats.begin("b", TransferKind::BrowserDownload, "b", 1, Some(500));
+        stats.add_bytes("b", 100);
+        let snap = stats.snapshot();
+        let expected = (900.0 + 400.0) / snap.current_bps;
+        let eta = snap.overall_eta_secs().expect("eta should be available");
+        approx(eta, expected);
+
+        // Unknown-size transfers do not contribute remaining bytes but still
+        // count toward current_bps.
+        stats.begin("c", TransferKind::QuickSend, "c", 1, None);
+        stats.add_bytes("c", 50);
+        let snap = stats.snapshot();
+        approx(
+            snap.overall_eta_secs().expect("eta should be available"),
+            1300.0 / snap.current_bps,
+        );
+
+        // No active transfer with a known total means no ETA.
+        stats.finish("a", true);
+        stats.finish("b", true);
+        assert!(stats.snapshot().overall_eta_secs().is_none());
+    }
+
+    #[test]
+    fn set_done_tracks_delta_once() {
+        let stats = Stats::new();
+        stats.begin("t", TransferKind::QuickReceive, "f", 1, Some(100));
+        stats.set_done("t", 30);
+        stats.set_done("t", 30);
+        stats.set_done("t", 80);
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_bytes, 80);
+        assert_eq!(snap.active[0].done_bytes, 80);
+        assert_eq!(snap.directions[3].bytes, 80);
+        assert_eq!(snap.peak_bps, 80.0);
+    }
+
+    #[test]
+    fn reset_clears_all_state_and_restarts_clock() {
+        let stats = Stats::new();
+        stats.begin("t", TransferKind::BrowserUpload, "a", 1, Some(10));
+        stats.add_bytes("t", 10);
+        stats.finish("t", true);
+        stats.begin("u", TransferKind::QuickSend, "b", 1, None);
+        stats.add_bytes("u", 4);
+        stats.reset();
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 0);
+        assert_eq!(snap.total_bytes, 0);
+        assert_eq!(snap.files_per_sec, 0.0);
+        assert_eq!(snap.current_bps, 0.0);
+        assert_eq!(snap.average_bps, 0.0);
+        assert_eq!(snap.peak_bps, 0.0);
+        assert_eq!(snap.directions.len(), 4);
+        assert!(snap
+            .directions
+            .iter()
+            .all(|d| d.files == 0 && d.bytes == 0));
+        assert!(snap.active.is_empty());
+        assert!(snap.history.is_empty());
+        assert_eq!(snap.series.len(), 60);
+        assert!(snap.series.iter().all(|&v| v == 0.0));
+        assert!(snap.elapsed_secs >= 0.0 && snap.elapsed_secs < 1.0);
+    }
+}

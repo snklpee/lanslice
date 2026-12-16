@@ -172,6 +172,7 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
         quick: quick_service,
         device_name: device_name.clone(),
         quiet: url_only,
+        stats: None,
     });
     let app = web::router(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();

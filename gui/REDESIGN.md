@@ -1,0 +1,204 @@
+# lanslice Rune GUI redesign — UX and copy spec
+
+Implementation contract for the Rune GUI: screen structure, states, exact copy, shortcuts, and snapshot scenes. Use the existing Manrope/JetBrains Mono pairing and warm cream/ink/orange palette.
+
+## 1. Screen map and header
+
+- **Window:** 1080×820 default, 900×640 minimum. Main content max-width 980, horizontal padding 28, 16 gap. No footer, hero card, feature bullets, version chip, or "Local network only" chip.
+- **macOS chrome inset:** root applies top inset 32 on macOS (0 elsewhere); header applies leading padding 88 on macOS (28 elsewhere). Nothing interactive or branded may sit behind the traffic lights.
+- **Header (56 high):**
+  - Left: logo mark + `lanslice` wordmark only.
+  - Centre: tab list `Send files` (default), `Share link`, `Activity`. Active tab uses orange underline and ink text.
+  - Right: status chip, settings gear icon (36×36), guide `?` icon (36×36). Icon buttons are focusable with accessible labels.
+- **Status chip priority:** `Sharing` (green, link active) → `Sending` (orange, Quick Share transfer active without a link) → `Quick Share on` (amber, send-only engine active without a link) → `Idle` (gray, no engine).
+- **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
+- **Overlays:** Settings sheet and Onboarding overlay cover the header and content with an ink 40% scrim; focus is trapped until closed.
+
+## 2. Send files tab
+
+File-first: pick arbitrary files from anywhere, then discover a device or show a QR code. No shared folder or active link is required.
+
+### Layout
+
+- **Empty:** centred dropzone (max-width 720, min-height 320, dashed border): `Drop files to send`; body `Drop files anywhere on this tab, or choose them from Finder.`; primary button `Add files…`. No device card until at least one file exists.
+- **Dragging over the tab:** dim tab scrim with centred `Drop files to add`. Drop anywhere on the tab.
+- **Staged (two columns, 1.05fr / 0.95fr):**
+  - Left card `Files`: summary `{n} files · {size}` (singular `1 file`), secondary `Add files…`, scrollable rows (type badge, filename, size, remove `×`), max 200 rows.
+  - Right card `Nearby devices` with the states below.
+  - Bottom action bar: left summary `{n} files · {size}`; right primary `Send {n} files ({size})` (`Send 1 file ({size})`), disabled until a device is selected.
+- **Picker/drop rules:** `Add files…` opens a multi-select file picker; repeated picks append files from any folders. Deduplicate by canonical path. Folder items are rejected:
+  - Only folders dropped: `Folders can't be sent. Choose individual files.`
+  - Mixed drop: add valid files and show `Folders can't be sent. Added {n} file instead.` / `Added {n} files instead.`
+  - Over 200 files: `You can send up to 200 files at once.`
+  - Duplicate basenames: `Two files are both named "{name}". Rename one or send them separately.`
+  - Notices sit under the Files header, dismiss after 4 s, and use `role="status"` (errors `role="alert"`).
+
+### Nearby devices states
+
+- **Idle:** heading `Nearby devices`; body `Find Android devices on your local network, or show a QR code.`; buttons `Find nearby devices` (secondary) and `Show QR code` (ghost).
+- **Discovering:** spinner row `Looking for nearby devices…` + `Stop` (ghost); `Show QR code` remains available. Device rows appear live below as they are found.
+- **Devices found, discovery stopped:** radio list (`role="radio"`, single-select) with device name + kind chip `LAN`, `QR`, or `Bluetooth`; selected row has orange border and filled radio. Buttons `Find nearby devices` and `Show QR code`.
+- **No results after stopping:** `No devices found.`; body `Make sure Quick Share is on for the phone, then try again.`; buttons `Find nearby devices` and `Show QR code`.
+- **QR shown:** QR panel above/below the list: 122 QR image, heading `Scan to connect your phone`, body `Use the Android camera or Quick Share scanner.`, button `New QR code`. The initial trigger button is `Show QR code`; the QR panel button label is always `New QR code`.
+- **Quick Share off:** replace controls with notice and `Open Settings` button.
+  - Read-only: `Quick Share is off while Read-only is on.`
+  - Disabled: `Quick Share is off. Turn it on in Settings to send to Android devices.`
+- **Engine lifecycle:** `Find nearby devices`, `Show QR code`, or `Send` automatically starts the send-only engine when no link share is running; it never accepts incoming files. It stops when the staged list is cleared (`Send more`, `Done`, removing the last file). Starting a link share replaces it and cancels any active send transfer with `Transfer cancelled because link sharing started.`
+
+### Sending and result states
+
+- While a transfer is active, the right card is replaced by the transfer panel; staged rows are locked (`Add files…` disabled, remove buttons disabled) and the bottom action bar is hidden.
+- **Transfer panel:** device name, status chip, state line, optional PIN block, progress bar and stats, file rows, `Cancel` button. Chips: `Connecting`, `Waiting for PIN`, `Sending`, `Cancelling`, `Sent`, `Not sent` (rejected/disconnected/failed), `Cancelled`. State lines:
+  - `connecting`: `Connecting…`
+  - `waiting`: `Waiting for confirmation…`; PIN block shows label `PIN`, six digits, caption `Confirm this matches the PIN on your phone.`
+  - `sending`: `Sending…`; progress line `{sent} of {total} · {pct}%`; live line `{speed} · ETA {eta}`; button `Cancel`.
+  - `cancelling`: `Cancelling…`; button disabled.
+  - `finished`: chip `Sent`; notice `Sent {n} files to {device}.` (`1 file`); button `Send more` clears files, clears transfer, returns to empty state.
+  - `rejected`: `The phone declined the transfer.`
+  - `cancelled`: `Transfer cancelled.`
+  - `disconnected`: `The connection closed before the transfer finished.`
+  - `failed`: backend error text if present, otherwise `The transfer failed.`
+  - Failure/cancel results show buttons `Try again` (restore staging with the same files and selected device if still listed) and `Done` (clear and return to empty state).
+
+## 3. Share link tab
+
+The only place for browser/QR folder sharing. The folder comes from Settings or onboarding; there is no folder picker here and no Start button elsewhere.
+
+- **Idle:** one folder card: label `Folder`, folder name, display path (`~` shortened), ghost `Change in Settings`; body `Start to show a QR code and link for this folder.`; primary `Start sharing` (busy `Starting…`). If no folder is configured, show `No folder selected` / `Choose a folder in Settings.` and primary `Open Settings` instead of Start.
+- **Starting:** folder card with disabled `Starting…`; status line `Opening your link…`. Failure shows the backend message in an inline alert and returns to idle.
+- **Active:** header status `Sharing`; folder card shows active folder, name/path, chip `Sharing`, and primary `Stop sharing` (busy `Stopping…`). Controls for settings changes remain in Settings and apply next start.
+- **Active body:**
+  - **QR card (left):** 188 QR image, heading `Scan to open`, body `Scan with any phone camera to browse, download and upload.`; URL in a monospace field; buttons `Copy link` (primary) and `Open in browser` (secondary). Copy success shows inline `Link copied` for 2 s (announced in a live region).
+  - **Link status card (right):** rows `via {iface} · {ip} · port {port}` (omit `via …` when loopback); chip `Browser + Quick Share` or `Browser only`; `Read-only` amber chip when applicable. Quick Share copy:
+    - Ready: `Quick Share receive is on while this link is running. Incoming transfers are accepted automatically and saved to this folder.`
+    - Read-only: `Quick Share is off while Read-only is on. Browser uploads are off too.`
+    - Disabled: `Quick Share is off. Browser and QR sharing only.`
+    - Loopback warning: `No LAN address found. This link only works on this computer.` Render `quick_warning` verbatim when present.
+  - **Files card (full width):** heading `Folder contents`; right side count chip `{n} items`, ghost `Reveal`, ghost `Refresh folder list`. Rows use type badge, name, metadata (`Folder · {date}` or `{size} · {date}`). Auto-refresh continues while sharing; `Refresh folder list` forces an immediate rescan.
+    - Empty: `This folder is empty.` / `Files uploaded from a phone or received with Quick Share will appear here.`
+    - Error: `Cannot read this folder: {e}` in an alert.
+
+## 4. Settings sheet
+
+Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. They apply the next time you start sharing.` While sharing, also show chip `Applies next start`.
+
+**Section `Share link`**
+
+- `Shared folder`: folder badge, name/path, secondary `Choose folder…` (native folder picker, title `Choose a folder to share`).
+- `Port` placeholder `Auto`, tooltip `Leave blank for a random free port`; `Upload limit per file` placeholder `Unlimited`, tooltip `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.`; helper `Blank port picks a free port; blank limit means unlimited.`
+- Toggle `Include hidden files` — `Share dotfiles and hidden folders.`
+- Toggle `Read-only` — `Turn off browser uploads and Quick Share.`
+
+**Section `Quick Share`**
+
+- Toggle `Quick Share` — `Receive from and send to nearby Android devices.` When Read-only is on, show it disabled/off with subtitle `Off while Read-only is on.` (retain the saved preference).
+- `Device name` placeholder `lanslice (your-hostname)`. Tooltip: `Name shown to nearby Android devices`.
+- Copy: `Quick Share receive works while a share link is running. Incoming transfers are accepted automatically.`
+
+**Footer:** primary `Done`. Validation errors (`Port must be a number from 0 to 65535`, `Upload limit: {e}`, `Choose a folder to share first`) appear on Start sharing, not as sheet-field errors. Field edits save immediately.
+
+## 5. Onboarding overlay
+
+Centred card 560 wide with scrim. First launch shows it when `GuiSettings.onboarded` is `false`; `onboarded: bool` defaults to `false` and is persisted in the settings JSON. Replay from `?` always starts at Step 1 and does not clear the flag.
+
+- **Progress:** left text `Step {n} of 4`; four dots (done ink, current orange, upcoming outline). Expose `Step {n} of 4` as the progress label.
+- **Step 1 — `Send files`:** `Drop files anywhere on the Send files tab, or choose them from Finder. Then pick a nearby Android device and send.`
+- **Step 2 — `Share a link`:** `Choose a folder to share over your local network. Anyone on your network can scan the QR code to upload or download.` Include label `Folder to share`, current folder name/path, and button `Choose folder…`; choosing saves the folder immediately and applies next start.
+- **Step 3 — `Receive from Android`:** `Quick Share receive works while a share link is running. Incoming transfers are accepted automatically and saved to your shared folder.`
+- **Step 4 — `Track every transfer`:** `Open Activity for live speed, ETA, and transfer history. Press ? anytime to replay this guide.`
+- **Buttons:** footer left `Skip` (steps 1–3 only); right `Back` (steps 2–4) and `Next` (steps 1–3). Step 4 primary is `Get started` on first run and `Done` when replaying.
+- **Dismissal:** `Skip`, `Esc`, or completing sets `onboarded = true` and closes. `Esc` behaves exactly like `Skip`; `Back` does not dismiss. Overlay blocks page shortcuts and header clicks.
+
+## 6. Activity tab
+
+Analytics for the in-memory session since app launch or last reset. Stats come from real transfer events; sample throughput every 500 ms, chart into 1-second buckets, keep the newest 60 buckets and newest 50 history rows. Nothing is persisted across launches.
+
+- **Empty state (no completed/active transfer and no samples):** centred card `No activity yet`; body `Send files or start a share link to see live stats here.`; `Reset stats` disabled.
+- **Toolbar:** muted `This session`; right danger button `Reset stats`. First click changes it in place to `Confirm reset`; second click clears stats, history, chart, peak, and timing. Four seconds, `Esc`, or leaving the tab cancels the confirm. Reset does not cancel active transfers; measurement restarts from zero.
+- **Live card:** label `Active transfer speed`; value `{speed}/s` or `0 B/s`; right `ETA {eta}` (`—` when speed is 0 or nothing is active); subtext `{n} active transfer · {direction} · {peer}` or `No active transfers`. Speed = bytes moved in the trailing 2 s ÷ 2 s across all active directions. ETA = remaining active bytes ÷ current aggregate speed; format `<60s` as `{n}s`, otherwise `{m}m {s}s`.
+- **Metric cards (shown once the session has any activity; `Files per second` only at ≥ 10 completed files):**
+
+| Label | Value example | Show when | Tooltip / formula |
+| --- | --- | --- | --- |
+| `Files` | `12` / `completed` | always | `Completed files since launch or last reset.` |
+| `Transferred` | `248.6 MB` / `completed` | always | `Total size of completed files since launch or last reset.` |
+| `Average speed` | `13.8 MB/s` / `while transferring` | always | `Completed bytes divided by active transfer time. Idle time is excluded.` |
+| `Peak observed speed` | `22.4 MB/s` / `1 s sustained` | always | `Highest 1-second sustained speed measured this session. This is observed throughput, not your link capacity.` |
+| `Files per second` | `0.67 files/s` / `{n} files` | completed files ≥ 10 | `Completed files divided by active transfer time. Shown after 10 completed files.` |
+| `Active transfers` | `1` / `Quick Share send · Pixel 9` | always | `Transfers moving right now, across all directions.` |
+
+  Active transfer time is the sum of 500 ms samples where at least one transfer is moving bytes. Failed and cancelled files are excluded from completed counts and bytes.
+- **By direction card:** heading `By direction`; four rows with label, count/bytes, and a thin share-of-bytes bar: `Browser upload`, `Browser download`, `Quick Share send`, `Quick Share receive`. Tooltips: `Files uploaded from a browser into the shared folder.`, `Files downloaded from the shared folder in a browser.`, `Files sent from this Mac to an Android device.`, `Files received from an Android device while link sharing is active.`
+- **Speed chart card:** heading `Speed`; 60 vertical bars, oldest left/newest right, orange; caption `Last 60 seconds · combined speed · peak {rate}/s` (or `Last 60 seconds · waiting for activity`). Tooltip: `Combined bytes per second across all directions. Each bar is one second.` Show the peak value at the top-left of the plot; no other axis labels.
+- **History card:** heading `History`; rows newest first. Main line `{Direction} · {peer}`, subline `{n} files · {size} · {duration}`, trailing chip and time `{HH:MM}`. Status chips: `Uploaded`, `Downloaded`, `Sent`, `Received`, `Failed`, `Cancelled`. Browser rows are one per file with client IP as peer; Quick Share rows are one per transfer with device name as peer. Empty history copy: `No transfers yet.` / `Completed and failed transfers will show up here.`
+
+## 7. Tooltips and shortcuts
+
+All control tooltips use Rune `.help("<text>")`; build them through one helper — `help(tip, Some(key))` yields `{tip} ({key})` — so tooltip copy and dispatched shortcuts cannot drift. Keycaps are Unicode glyphs as shown and are never added to visible button labels (except the inline `?` and `⌘?` in onboarding copy). Tooltips show on hover and keyboard focus.
+
+| Control | Tooltip copy | Shortcut | Where shown |
+| --- | --- | --- | --- |
+| Settings gear | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| Guide `?` | `Quick guide (⌘?)` | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
+| `Port` field | `Leave blank for a random free port` | — | Settings |
+| `Upload limit per file` field | `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.` | — | Settings |
+| `Device name` field | `Name shown to nearby Android devices` | — | Settings |
+| `Add files…` | `Add files (⌘O)` | `⌘O` | Send files: dropzone and Files card |
+| `Find nearby devices` | `Find nearby devices (⌘D)` | `⌘D` | Send files: devices card |
+| `Show QR code` / `New QR code` | `Show QR code` / `New QR code` | — | Send files: devices card / QR panel |
+| `Send {n} files ({size})` | Enabled: `Send to {device} (⌘↩)`; disabled: `Choose a device to send` | `⌘↩` | Send files: bottom action bar |
+| `Start sharing` | `Start sharing (⌘↩)` | `⌘↩` | Share link: idle folder card |
+| `Stop sharing` | `Stop sharing (⌘↩)` | `⌘↩` | Share link: active folder card |
+| `Copy link` | `Copy link (⌘C)` | `⌘C` | Share link: active QR card |
+| `Open in browser` | `Open in browser` | — | Share link: active QR card |
+| `Change in Settings` | `Open Settings to change the shared folder` | — | Share link: active/idle folder card |
+| `Refresh folder list` | `Refresh folder list (⌘R)` | `⌘R` | Share link: active Files card |
+| `Reveal` | `Reveal in Finder` (macOS) / `Reveal folder` | — | Share link: active Files card |
+| `Reset stats` | `Clear session stats and history`; confirm: `Click again to clear stats and history` | — | Activity toolbar |
+| Close settings `×` | `Close settings (Esc)` | `Esc` | Settings sheet header |
+| `Skip` | `Skip guide (Esc)` | `Esc` | Onboarding steps 1–3 |
+| `Choose folder…` | `Choose a folder to share` | — | Settings, onboarding step 2 |
+| `Open Settings` (Quick Share off notice) | `Open Settings (⌘,)` | `⌘,` | Send files: devices card |
+| `Stop` (discovery) | `Stop looking for devices` | — | Send files: discovering row |
+| `Cancel` / `Cancelling…` | `Cancel transfer` | — | Send files: transfer panel |
+| Remove `×` | `Remove {name}` | — | Send files: file rows |
+
+**Shortcut resolution rules**
+
+- `⌘,` opens Settings; `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
+- While Settings or Onboarding is open, only `Esc`, dialog buttons, and standard Enter/click activation work; page shortcuts are suppressed.
+- `⌘↩` activates the visible primary action: **Send** on Send files only when a valid selection exists (≥1 staged file, a selected device, no active/pending transfer); otherwise **Start sharing / Stop sharing** on Share link. It is a no-op when that primary is disabled (including Send files without a valid selection) or on Activity; it never triggers a hidden action from another tab.
+- `⌘O` works only on Send files when not transferring and below 200 files. `⌘D` works only on Send files when ≥1 file exists, Quick Share is available, and no transfer is active; it starts the send-only engine if needed.
+- `⌘C` copies the link only on Share link while active and when no text field has focus; otherwise native text copy/selection applies. `⌘R` forces a folder-list refresh only on Share link while active. Other tabs treat these as no-ops.
+- On non-macOS builds, use `Ctrl` in tooltip text and key matching with the same scoping rules.
+
+## 8. Accessibility
+
+- Tabs use `tablist`/`tab` with selected state and arrow-key switching. Icon buttons expose `Settings` / `Quick guide` labels plus tooltip descriptions.
+- Settings and Onboarding use modal dialog semantics (`role="dialog"`, label), move focus to the first control, trap Tab/Shift+Tab, mark background inert, and restore focus to the trigger on close. Onboarding's progress carries the text `Step {n} of 4`.
+- Dropzone is a focusable control: Enter/Space opens the file picker; drag-and-drop is never the only way to add files. File rows expose `Remove {name}` labels.
+- Device rows are a `radiogroup` with arrow-key movement and Space/Enter selection. Toggles use `role="switch"` with `checked` and the subtitle as description; text fields keep visible labels, not placeholders alone.
+- Notices use `role="status"` (errors `role="alert"`). Copy confirmation, drop rejections, transfer status, and PIN appearance are announced; continuously updating speed/ETA is not a live region (avoid screen-reader chatter).
+- Transfer progress uses `role="progressbar"` with min/max/now and text `{pct}%`; the chart exposes `role="img"` with label `Combined transfer speed over the last 60 seconds, peak {rate}/s` and never relies on color alone. Direction rows pair a color dot with a text label.
+- Icon targets are at least 36×36; focus rings are 2 px ink/orange; orange text on cream uses the dark orange variant. Disabled controls are not focusable.
+
+## 9. Copy style rules
+
+- No paragraphs, no feature tours, and no bulleted tips on main screens. Guidance lives only in the four onboarding steps.
+- Every body sentence is short and friendly; max two sentences per body, empty state, notice, or tooltip. One sentence is preferred.
+- Sentence case for headings, buttons, toggles, and chips; `Quick Share` is always capitalised. Tabs are exactly `Send files`, `Share link`, `Activity`.
+- Buttons are verb-first and have no trailing period. Busy labels end with `…`; disabled buttons keep their normal label unless the table above says otherwise.
+- Use straight apostrophes (`'`), ellipsis (`…`), and spaced middle dots (` · `) for metadata. Use `files`, `folder`, `Android phone/device`, and `local network`; avoid protocol and engine jargon.
+- Errors state what happened and what to do next without blame or exclamation marks. Pluralise explicitly (`1 file` / `{n} files`, `1 item` / `{n} items`).
+- Use existing `human_size` formatting for bytes and rates (`{size}`, `{size}/s`). Rates in stats examples: `18.2 MB/s`, `0 B/s`; ETA: `1s`, `1m 20s`, or `—`.
+
+## 10. Headless snapshot scenes
+
+`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all six.
+
+- **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on; no share, no send engine, no overlay; header `Idle`.
+- **`send`:** `Send files` tab with staged `invoice-2026-12.pdf` (254,812 B) and `archive.zip` (18,642,944 B); devices `Pixel 9` (`LAN`, selected) and `Pixel 7a` (`QR`); discovery stopped, send-only engine active, no transfer; `Send 2 files (18.9 MB)` enabled; header `Quick Share on`.
+- **`sharing`:** `Share link` tab active with demo folder `~/Downloads` (`Downloads`), URL `http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/`, IP `192.168.1.24`, iface `en0`, port `45120`, `quick_ready = true`, Read-only off, browser QR settled, copy status empty, and the six demo folder items (4 files, 2 folders); header `Sharing`.
+- **`activity`:** `Activity` tab with populated analytics: 12 completed files, 248.6 MB, active Quick Share send to `Pixel 9` at `18.2 MB/s` with ETA `1s`, active transfer time 18.0 s, average `13.8 MB/s`, peak observed `22.4 MB/s`, files/sec `0.67 files/s` (12 ≥ 10), 1 active transfer; directions Browser upload 5 / 82.4 MB, Browser download 2 / 34.1 MB, Quick Share send 3 / 96.0 MB, Quick Share receive 2 / 36.1 MB; 60 deterministic chart bars peaking at 22.4 MB/s; 9 history rows matching the direction totals (5 Browser upload, 2 Browser download, 1 Quick Share send · Pixel 9, 1 Quick Share receive · Pixel 7a), newest first; active link share behind it, header `Sharing`.
+- **`onboarding`:** onboarding overlay at Step 1 (`Send files`) over the empty `Send files` tab; `onboarded = false`; no share; header and tabs dimmed/inert behind scrim.
+- **`settings`:** Settings sheet open over the `sharing` scene; `onboarded = true`; default settings fields as in `idle`; sheet shows the `Applies next start` chip; header/status dimmed behind scrim.

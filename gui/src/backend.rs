@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use lanslice::quick::{QuickService, SendFileSpec};
-use lanslice::session::{start_share, ShareHandle, ShareInfo, ShareSettings};
+use lanslice::quick::{QuickSender, QuickService, SendFileSpec};
+use lanslice::session::{start_share_with_stats, ShareHandle, ShareInfo, ShareSettings};
+use lanslice::stats::Stats;
 use rune::Waker;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -17,6 +18,7 @@ pub enum Command {
     Stop,
     QuickDiscover {
         with_qr: bool,
+        device_name: Option<String>,
     },
     QuickStop,
     QuickCancel,
@@ -24,17 +26,25 @@ pub enum Command {
         device_id: String,
         paths: Vec<PathBuf>,
     },
+    ResetStats,
 }
 
 pub enum Event {
     Started {
         info: Box<ShareInfo>,
         quick: Option<Arc<QuickService>>,
+        stats: Arc<Stats>,
     },
     StartFailed(String),
     Stopped,
+    /// Emitted when a send-only Quick Share sender is started or replaced.
+    QuickReady {
+        quick: Arc<QuickService>,
+        stats: Arc<Stats>,
+    },
     /// Result of a Quick Share action; `Ok(())` means the action was accepted.
     QuickResult(Result<(), String>),
+    StatsReset,
 }
 
 pub struct Backend {
@@ -75,14 +85,21 @@ pub fn spawn(waker: Waker) -> Backend {
                 thread_waker();
             };
             rt.block_on(async move {
+                let stats = Arc::new(Stats::new());
                 let mut handle: Option<ShareHandle> = None;
+                let mut send_only: Option<QuickSender> = None;
+                let mut send_only_name: Option<String> = None;
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
                         Command::Start(settings) => {
                             if let Some(old) = handle.take() {
                                 old.stop().await;
                             }
-                            match start_share(settings).await {
+                            if let Some(old) = send_only.take() {
+                                old.stop().await;
+                            }
+                            send_only_name = None;
+                            match start_share_with_stats(settings, Some(stats.clone())).await {
                                 Ok(new_handle) => {
                                     let info = new_handle.info().clone();
                                     let quick = new_handle.quick();
@@ -90,6 +107,7 @@ pub fn spawn(waker: Waker) -> Backend {
                                     emit(Event::Started {
                                         info: Box::new(info),
                                         quick,
+                                        stats: stats.clone(),
                                     });
                                 }
                                 Err(e) => emit(Event::StartFailed(format!("{e:#}"))),
@@ -101,56 +119,113 @@ pub fn spawn(waker: Waker) -> Backend {
                             }
                             emit(Event::Stopped);
                         }
-                        Command::QuickDiscover { with_qr } => {
-                            let Some(quick) = handle.as_ref().and_then(|h| h.quick()) else {
-                                emit(Event::QuickResult(Err(
-                                    "Quick Share is not available in this share".to_string(),
-                                )));
-                                continue;
+                        Command::QuickDiscover {
+                            with_qr,
+                            device_name,
+                        } => {
+                            let service = if let Some(svc) =
+                                handle.as_ref().and_then(|h| h.quick())
+                            {
+                                svc
+                            } else {
+                                let reuse =
+                                    send_only.is_some() && send_only_name == device_name;
+                                if !reuse {
+                                    if let Some(old) = send_only.take() {
+                                        old.stop().await;
+                                    }
+                                    send_only_name = None;
+                                    match QuickSender::start(
+                                        device_name.clone(),
+                                        Some(stats.clone()),
+                                    )
+                                    .await
+                                    {
+                                        Ok(q) => {
+                                            let svc = q.service();
+                                            send_only = Some(q);
+                                            send_only_name = device_name.clone();
+                                            emit(Event::QuickReady {
+                                                quick: svc.clone(),
+                                                stats: stats.clone(),
+                                            });
+                                            svc
+                                        }
+                                        Err(e) => {
+                                            emit(Event::QuickResult(Err(format!(
+                                                "Could not start Quick Share: {e:#}"
+                                            ))));
+                                            continue;
+                                        }
+                                    }
+                                } else if let Some(q) = send_only.as_ref() {
+                                    q.service()
+                                } else {
+                                    continue;
+                                }
                             };
-                            let result = quick.start_discovery(with_qr).await.map(|_| ());
+                            let result = service.start_discovery(with_qr).await.map(|_| ());
                             emit(Event::QuickResult(result));
                         }
                         Command::QuickStop => {
-                            let Some(quick) = handle.as_ref().and_then(|h| h.quick()) else {
-                                emit(Event::QuickResult(Err(
+                            let service = handle
+                                .as_ref()
+                                .and_then(|h| h.quick())
+                                .or_else(|| send_only.as_ref().map(|q| q.service()));
+                            match service {
+                                Some(service) => {
+                                    let _ = service.stop_discovery().await;
+                                    emit(Event::QuickResult(Ok(())));
+                                }
+                                None => emit(Event::QuickResult(Err(
                                     "Quick Share is not available in this share".to_string(),
-                                )));
-                                continue;
-                            };
-                            let _ = quick.stop_discovery().await;
-                            emit(Event::QuickResult(Ok(())));
+                                ))),
+                            }
                         }
                         Command::QuickCancel => {
-                            if let Some(quick) = handle.as_ref().and_then(|h| h.quick()) {
-                                let _ = quick.cancel();
+                            if let Some(service) = handle
+                                .as_ref()
+                                .and_then(|h| h.quick())
+                                .or_else(|| send_only.as_ref().map(|q| q.service()))
+                            {
+                                let _ = service.cancel();
                             }
                             emit(Event::QuickResult(Ok(())));
                         }
                         Command::QuickSend { device_id, paths } => {
-                            let Some(quick) = handle.as_ref().and_then(|h| h.quick()) else {
+                            let service = handle
+                                .as_ref()
+                                .and_then(|h| h.quick())
+                                .or_else(|| send_only.as_ref().map(|q| q.service()));
+                            let Some(service) = service else {
                                 emit(Event::QuickResult(Err(
-                                    "Quick Share is not available in this share".to_string(),
+                                    "Find nearby devices first.".to_string(),
                                 )));
                                 continue;
                             };
                             let specs_result =
                                 tokio::task::spawn_blocking(move || build_specs(paths)).await;
                             let result = match specs_result {
-                                Ok(Ok(specs)) => quick
-                                    .send(&device_id, specs)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| e.message().to_string()),
+                                Ok(Ok(specs)) => match service.send(&device_id, specs).await {
+                                    Ok(_) => Ok(()),
+                                    Err(e) => Err(e.message().to_string()),
+                                },
                                 Ok(Err(e)) => Err(e),
                                 Err(_) => Err("Could not inspect the selected files.".to_string()),
                             };
                             emit(Event::QuickResult(result));
                         }
+                        Command::ResetStats => {
+                            stats.reset();
+                            emit(Event::StatsReset);
+                        }
                     }
                 }
                 // The UI dropped its command sender (app closing): clean up.
                 if let Some(old) = handle.take() {
+                    old.stop().await;
+                }
+                if let Some(old) = send_only.take() {
                     old.stop().await;
                 }
             });
@@ -261,22 +336,46 @@ mod tests {
             .events
             .recv_timeout(Duration::from_secs(10))
             .expect("backend should report Started");
-        match started {
-            Event::Started { info, quick } => {
+        let stats = match started {
+            Event::Started { info, quick, stats } => {
                 assert!(info.url.contains("/s/"));
                 assert!(info.qr_svg.contains("<svg"));
                 assert!(info.read_only);
                 assert!(!info.quick_ready);
                 assert!(info.quick_warning.is_none());
                 assert!(quick.is_none());
+                let snap = stats.snapshot();
+                assert_eq!(snap.total_files, 0);
+                assert_eq!(snap.total_bytes, 0);
+                assert!(snap.active.is_empty());
+                assert!(snap.history.is_empty());
+                stats
             }
             _ => panic!("expected Started event"),
-        }
+        };
 
-        // Quick actions without an engine return a friendly error instead of hanging.
-        backend.send(Command::QuickDiscover { with_qr: false });
+        backend.send(Command::ResetStats);
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Event::StatsReset => {}
+            _ => panic!("expected StatsReset event"),
+        }
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 0);
+        assert_eq!(snap.total_bytes, 0);
+        assert!(snap.active.is_empty());
+        assert!(snap.history.is_empty());
+
+        // Quick send without a service returns a friendly error instead of hanging.
+        backend.send(Command::QuickSend {
+            device_id: "missing".into(),
+            paths: vec![dir.path().join("shared.txt")],
+        });
         match backend.events.recv_timeout(Duration::from_secs(5)).unwrap() {
-            Event::QuickResult(Err(msg)) => assert!(msg.contains("not available")),
+            Event::QuickResult(Err(msg)) => assert!(msg.contains("Find nearby devices")),
             _ => panic!("expected a QuickResult error"),
         }
 

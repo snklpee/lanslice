@@ -2,11 +2,13 @@
 //! Axum router (no network port needed).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use lanslice::stats::{Stats, TransferKind};
 use lanslice::web::{router, AppState, WebConfig};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -69,6 +71,7 @@ impl Fixture {
             quick: None,
             device_name: "lanslice (Test)".to_string(),
             quiet: true,
+            stats: None,
         };
         tweak(&mut cfg);
         router(AppState::new(cfg))
@@ -682,6 +685,88 @@ fn fixture_paths_are_inside_tempdir() {
     let fx = Fixture::new();
     assert!(fx.root.starts_with(fx._dir.path().canonicalize().unwrap()));
     assert!(Path::new(&fx.root).join("a.txt").is_file());
+}
+
+#[tokio::test]
+async fn browser_transfers_are_recorded_in_stats() {
+    let fx = Fixture::new();
+    let stats = Arc::new(Stats::new());
+    let shared = stats.clone();
+    let app = fx.app_with(move |c| c.stats = Some(shared));
+
+    let r = put(&app, &api("upload?path=stats/hello.txt"), &[], "hello stats").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.json()["size"], 11);
+
+    let r = get(&app, &api("download?path=a.txt")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, b"hello world");
+
+    let r = send(
+        &app,
+        Method::GET,
+        &api("download?path=a.txt"),
+        &[("range", "bytes=0-4")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.body, b"hello");
+
+    // Zero-byte transfers still count as one successful file.
+    let r = put(&app, &api("upload?path=empty-stats.bin"), &[], "").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    let r = get(&app, &api("download?path=docs/empty.txt")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.is_empty());
+
+    // Requests rejected before transfer begin record nothing.
+    let r = put(&app, &api("upload?path=docs/"), &[], "x").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = get(&app, &api("download?path=missing.txt")).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let snap = stats.snapshot();
+    assert!(snap.active.is_empty(), "active: {:?}", snap.active);
+    assert_eq!(snap.total_files, 5);
+    assert_eq!(snap.total_bytes, 27);
+    assert_eq!(snap.directions.len(), 4);
+    assert_eq!(snap.directions[0].kind, TransferKind::BrowserUpload);
+    assert_eq!(snap.directions[0].files, 2);
+    assert_eq!(snap.directions[0].bytes, 11);
+    assert_eq!(snap.directions[1].kind, TransferKind::BrowserDownload);
+    assert_eq!(snap.directions[1].files, 3);
+    assert_eq!(snap.directions[1].bytes, 16);
+    assert_eq!(snap.directions[2].files, 0);
+    assert_eq!(snap.directions[2].bytes, 0);
+    assert_eq!(snap.directions[3].files, 0);
+    assert_eq!(snap.directions[3].bytes, 0);
+
+    assert_eq!(snap.history.len(), 5);
+    assert_eq!(snap.history[0].kind, TransferKind::BrowserDownload);
+    assert_eq!(snap.history[0].name, "empty.txt");
+    assert_eq!(snap.history[0].files, 1);
+    assert_eq!(snap.history[0].bytes, 0);
+    assert!(snap.history[0].ok);
+    assert_eq!(snap.history[1].kind, TransferKind::BrowserUpload);
+    assert_eq!(snap.history[1].name, "empty-stats.bin");
+    assert_eq!(snap.history[1].bytes, 0);
+    assert!(snap.history[1].ok);
+    assert_eq!(snap.history[2].kind, TransferKind::BrowserDownload);
+    assert_eq!(snap.history[2].name, "a.txt");
+    assert_eq!(snap.history[2].bytes, 5);
+    assert_eq!(snap.history[3].kind, TransferKind::BrowserDownload);
+    assert_eq!(snap.history[3].bytes, 11);
+    assert_eq!(snap.history[4].kind, TransferKind::BrowserUpload);
+    assert_eq!(snap.history[4].name, "hello.txt");
+    assert_eq!(snap.history[4].files, 1);
+    assert_eq!(snap.history[4].bytes, 11);
+    assert!(snap.history.iter().all(|e| e.ok));
+    let mut ids: Vec<&str> = snap.history.iter().map(|e| e.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 5, "history ids should be unique");
+    assert_eq!(snap.series.len(), 60);
 }
 
 #[tokio::test]

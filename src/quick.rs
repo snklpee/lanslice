@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 use crate::qr::{render_svg, render_terminal};
+use crate::stats::{Stats, TransferKind};
 use crate::term::Term;
 use crate::util::{ellipsize, human_size, terminal_safe};
 
@@ -112,6 +113,27 @@ impl QuickReceiver {
         interactive: bool,
         quiet: bool,
     ) -> anyhow::Result<Self> {
+        Self::start_with_stats(
+            share_dir,
+            device_name,
+            auto_accept,
+            interactive,
+            quiet,
+            None,
+        )
+        .await
+    }
+
+    /// Like [`QuickReceiver::start`], optionally recording transferred files
+    /// and bytes into shared session [`Stats`].
+    pub async fn start_with_stats(
+        share_dir: PathBuf,
+        device_name: String,
+        auto_accept: bool,
+        interactive: bool,
+        quiet: bool,
+        stats: Option<Arc<Stats>>,
+    ) -> anyhow::Result<Self> {
         let mut rqs = RQS::new(Visibility::Visible, None, Some(share_dir.clone()));
         rqs.set_device_name(Some(device_name));
         let (send_tx, _ble_rx) = match rqs.run().await {
@@ -125,10 +147,10 @@ impl QuickReceiver {
             }
         };
 
-        let service = QuickService::new(rqs, send_tx);
+        let service = QuickService::new(rqs, send_tx, stats.clone());
         let action_tx = service.msg_tx.clone();
         let state_rx = action_tx.subscribe();
-        let ui = ReceiveUi::new(share_dir, auto_accept, interactive, quiet);
+        let ui = ReceiveUi::new(share_dir, auto_accept, interactive, quiet, stats);
         let ui_task = tokio::spawn(async move { ui.run(state_rx, action_tx).await });
 
         Ok(Self { service, ui_task })
@@ -143,6 +165,44 @@ impl QuickReceiver {
     /// teardown can never wedge the process.
     pub async fn stop(self) {
         self.ui_task.abort();
+        self.service.stop_engine().await;
+    }
+}
+
+/// Standalone send-only Quick Share service: invisible advertisement, no web
+/// server, and no inbound receive UI. Used by callers that only need to discover
+/// and send.
+pub struct QuickSender {
+    service: Arc<QuickService>,
+}
+
+impl QuickSender {
+    /// Invisible Quick Share service for outbound sends only (no mDNS
+    /// advertisement, no web server, no inbound UI).
+    pub async fn start(
+        device_name: Option<String>,
+        stats: Option<Arc<Stats>>,
+    ) -> anyhow::Result<Self> {
+        let name = crate::cli::resolve_device_name(&device_name).map_err(anyhow::Error::msg)?;
+        let mut rqs = RQS::new(Visibility::Invisible, None, None);
+        rqs.set_device_name(Some(name));
+        let (send_tx, _ble_rx) = match rqs.run().await {
+            Ok(v) => v,
+            Err(e) => {
+                rqs.stop_discovery();
+                let _ = tokio::time::timeout(Duration::from_secs(5), rqs.stop()).await;
+                return Err(e).context("could not start the Quick Share sender");
+            }
+        };
+        let service = QuickService::new(rqs, send_tx, stats);
+        Ok(Self { service })
+    }
+
+    pub fn service(&self) -> Arc<QuickService> {
+        self.service.clone()
+    }
+
+    pub async fn stop(self) {
         self.service.stop_engine().await;
     }
 }
@@ -268,6 +328,7 @@ pub struct QuickService {
     send_tx: mpsc::Sender<SendInfo>,
     msg_tx: broadcast::Sender<ChannelMessage>,
     state: StdMutex<QuickUiState>,
+    stats: Option<Arc<Stats>>,
 }
 
 fn device_view(ei: &EndpointInfo) -> DeviceView {
@@ -316,13 +377,18 @@ fn with_transfer<R>(
 }
 
 impl QuickService {
-    fn new(rqs: RQS, send_tx: mpsc::Sender<SendInfo>) -> Arc<Self> {
+    fn new(
+        rqs: RQS,
+        send_tx: mpsc::Sender<SendInfo>,
+        stats: Option<Arc<Stats>>,
+    ) -> Arc<Self> {
         let msg_tx = rqs.message_sender.clone();
         Arc::new(Self {
             rqs: AsyncMutex::new(rqs),
             send_tx,
             msg_tx,
             state: StdMutex::new(QuickUiState::default()),
+            stats,
         })
     }
 
@@ -436,6 +502,8 @@ impl QuickService {
             ));
         }
 
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        let file_count = files.len() as u64;
         let (device, target_name) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.transfer.as_ref().is_some_and(|t| !t.view.done) {
@@ -450,7 +518,6 @@ impl QuickService {
             };
             let target_label = device.view.label.clone();
             let target_name = device.view.name.clone();
-            let total: u64 = files.iter().map(|f| f.size).sum();
             let transfer_files: Vec<TransferFileView> = files
                 .iter()
                 .map(|f| TransferFileView {
@@ -482,6 +549,15 @@ impl QuickService {
         };
 
         let sid = device.ei.id.clone();
+        if let Some(stats) = &self.stats {
+            stats.begin(
+                &sid,
+                TransferKind::QuickSend,
+                target_name.clone(),
+                file_count,
+                Some(total),
+            );
+        }
         let state_rx = self.msg_tx.subscribe();
         let progress_rx = subscribe_progress();
 
@@ -500,6 +576,9 @@ impl QuickService {
                     Some("Quick Share did not respond. Try again in a moment.".to_string()),
                 );
             });
+            if let Some(stats) = &self.stats {
+                stats.finish(&sid, false);
+            }
             return Err(QuickErr::Internal(
                 "Quick Share did not respond. Try again in a moment.".to_string(),
             ));
@@ -530,6 +609,9 @@ impl QuickService {
                     Some("Quick Share is not available right now.".to_string()),
                 );
             });
+            if let Some(stats) = &self.stats {
+                stats.finish(&sid, false);
+            }
             return Err(QuickErr::Internal(
                 "Quick Share is not available right now.".to_string(),
             ));
@@ -561,11 +643,18 @@ impl QuickService {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(6)).await;
                 if let Some(svc) = weak.upgrade() {
+                    let mut finished = false;
                     with_transfer(&svc, &sid, |v| {
                         if !v.done && v.state == "cancelling" {
                             finish_transfer(v, "cancelled", false, None);
+                            finished = true;
                         }
                     });
+                    if finished {
+                        if let Some(stats) = &svc.stats {
+                            stats.finish(&sid, false);
+                        }
+                    }
                 }
             });
         }
@@ -640,6 +729,9 @@ async fn monitor_send(
                             );
                         }
                     });
+                    if let Some(stats) = &svc.stats {
+                        stats.finish(&sid, false);
+                    }
                 }
                 break;
             }
@@ -656,6 +748,7 @@ async fn monitor_send(
                         last_activity = tokio::time::Instant::now();
                         let Some(svc) = weak.upgrade() else { break };
                         let mut terminal = false;
+                        let mut terminal_ok = false;
                         with_transfer(&svc, &sid, |v| {
                             if v.done {
                                 terminal = true;
@@ -680,6 +773,7 @@ async fn monitor_send(
                                 Some(State::Finished) => {
                                     finish_transfer(v, "finished", true, None);
                                     terminal = true;
+                                    terminal_ok = true;
                                 }
                                 Some(State::Rejected) => {
                                     let msg = format!("{} declined the transfer.", v.device_name);
@@ -703,6 +797,9 @@ async fn monitor_send(
                             }
                         });
                         if terminal {
+                            if let Some(stats) = &svc.stats {
+                                stats.finish(&sid, terminal_ok);
+                            }
                             break;
                         }
                     }
@@ -720,6 +817,9 @@ async fn monitor_send(
                                     );
                                 }
                             });
+                            if let Some(stats) = &svc.stats {
+                                stats.finish(&sid, false);
+                            }
                         }
                         break;
                     }
@@ -735,6 +835,9 @@ async fn monitor_send(
                                     );
                                 }
                             });
+                            if let Some(stats) = &svc.stats {
+                                stats.finish(&sid, false);
+                            }
                         }
                         break;
                     }
@@ -754,9 +857,9 @@ async fn monitor_send(
                     let Some(svc) = weak.upgrade() else { break };
                     let Some(meta) = pm.meta.as_ref() else { continue };
                     last_activity = tokio::time::Instant::now();
-                    with_transfer(&svc, &sid, |v| {
+                    let sent = with_transfer(&svc, &sid, |v| {
                         if v.done {
-                            return;
+                            return None;
                         }
                         if v.state == "connecting" || v.state == "waiting" {
                             v.state = "sending";
@@ -766,7 +869,12 @@ async fn monitor_send(
                             v.total_bytes = total;
                         }
                         v.sent_bytes = meta.ack_bytes.min(v.total_bytes);
-                    });
+                        Some(meta.ack_bytes.min(v.total_bytes))
+                    })
+                    .flatten();
+                    if let (Some(sent), Some(stats)) = (sent, &svc.stats) {
+                        stats.set_done(&sid, sent);
+                    }
                 }
             }
         }
@@ -785,10 +893,18 @@ struct ReceiveUi {
     terminal: HashSet<String>,
     announced: HashSet<String>,
     milestones: HashMap<String, u8>,
+    stats: Option<Arc<Stats>>,
+    started: HashSet<String>,
 }
 
 impl ReceiveUi {
-    fn new(out_dir: PathBuf, auto_accept: bool, interactive: bool, quiet: bool) -> Self {
+    fn new(
+        out_dir: PathBuf,
+        auto_accept: bool,
+        interactive: bool,
+        quiet: bool,
+        stats: Option<Arc<Stats>>,
+    ) -> Self {
         Self {
             term: Term::stdout(),
             quiet,
@@ -805,6 +921,47 @@ impl ReceiveUi {
             terminal: HashSet::new(),
             announced: HashSet::new(),
             milestones: HashMap::new(),
+            stats,
+            started: HashSet::new(),
+        }
+    }
+
+    fn begin_receive(&mut self, cm: &ChannelMessage) {
+        if self.started.contains(&cm.id) {
+            return;
+        }
+        let Some(meta) = cm.meta.as_ref() else {
+            return;
+        };
+        let Some(stats) = &self.stats else {
+            return;
+        };
+        let files = meta
+            .files
+            .as_ref()
+            .map(|f| f.len() as u64)
+            .filter(|n| *n > 0)
+            .unwrap_or(1);
+        let total = if meta.total_bytes > 0 {
+            Some(meta.total_bytes)
+        } else {
+            None
+        };
+        stats.begin(
+            &cm.id,
+            TransferKind::QuickReceive,
+            source_name(cm),
+            files,
+            total,
+        );
+        self.started.insert(cm.id.clone());
+    }
+
+    fn finish_receive(&mut self, id: &str, ok: bool) {
+        if self.started.remove(id) {
+            if let Some(stats) = &self.stats {
+                stats.finish(id, ok);
+            }
         }
     }
 
@@ -861,6 +1018,7 @@ impl ReceiveUi {
             self.terminal.remove(&id);
             self.announced.remove(&id);
             self.milestones.remove(&id);
+            self.begin_receive(&cm);
             self.last_state.insert(id.clone(), state.clone());
             if self.auto_accept {
                 self.print_incoming(&cm, true);
@@ -878,6 +1036,7 @@ impl ReceiveUi {
 
         match state {
             State::ReceivingFiles => {
+                self.begin_receive(&cm);
                 if self.announced.insert(id.clone()) && !self.quiet {
                     let t = &self.term;
                     let n = cm
@@ -901,11 +1060,13 @@ impl ReceiveUi {
             State::Finished => {
                 self.terminal.insert(id.clone());
                 self.milestones.remove(&id);
+                self.finish_receive(&id, true);
                 self.last_state.insert(id.clone(), state);
                 self.print_finished(&cm);
             }
             State::Rejected => {
                 self.terminal.insert(id.clone());
+                self.finish_receive(&id, false);
                 if !self.quiet {
                     let t = &self.term;
                     println!(
@@ -917,6 +1078,7 @@ impl ReceiveUi {
             }
             State::Cancelled => {
                 self.terminal.insert(id.clone());
+                self.finish_receive(&id, false);
                 if !self.quiet {
                     let t = &self.term;
                     println!(
@@ -932,6 +1094,7 @@ impl ReceiveUi {
                     Some(State::ReceivingFiles) | Some(State::WaitingForUserConsent)
                 );
                 self.terminal.insert(id.clone());
+                self.finish_receive(&id, false);
                 if was_active && !self.quiet {
                     let t = &self.term;
                     println!(
@@ -948,11 +1111,16 @@ impl ReceiveUi {
     }
 
     fn on_progress(&mut self, cm: &ChannelMessage) {
-        if cm.rtype != Some(TransferType::Inbound) || self.quiet {
+        if cm.rtype != Some(TransferType::Inbound) {
             return;
         }
         let Some(meta) = cm.meta.as_ref() else { return };
-        if meta.total_bytes == 0 {
+        if self.started.contains(&cm.id) {
+            if let Some(stats) = &self.stats {
+                stats.set_done(&cm.id, meta.ack_bytes);
+            }
+        }
+        if self.quiet || meta.total_bytes == 0 {
             return;
         }
         let ack = meta.ack_bytes.min(meta.total_bytes);
@@ -1906,9 +2074,15 @@ mod tests {
     }
 
     fn test_service_with_device() -> (Arc<QuickService>, mpsc::Receiver<SendInfo>) {
+        test_service_with_device_and_stats(None)
+    }
+
+    fn test_service_with_device_and_stats(
+        stats: Option<Arc<Stats>>,
+    ) -> (Arc<QuickService>, mpsc::Receiver<SendInfo>) {
         let rqs = RQS::new(Visibility::Invisible, None, None);
         let (send_tx, send_rx) = mpsc::channel::<SendInfo>(4);
-        let svc = QuickService::new(rqs, send_tx);
+        let svc = QuickService::new(rqs, send_tx, stats);
         let device = ep("192.168.1.5:4000", "Pixel 9", "192.168.1.5", "4000", false);
         {
             let mut st = svc.state.lock().unwrap();
@@ -1919,6 +2093,15 @@ mod tests {
             });
         }
         (svc, send_rx)
+    }
+
+    fn direction_files(snap: &crate::stats::StatsSnapshot, kind: TransferKind) -> (u64, u64) {
+        let d = snap
+            .directions
+            .iter()
+            .find(|d| d.kind == kind)
+            .expect("direction present");
+        (d.files, d.bytes)
     }
 
     #[tokio::test]
@@ -2012,5 +2195,71 @@ mod tests {
         assert_eq!(t.state, "cancelled");
         assert!(!t.ok);
         assert!(t.error.is_none());
+    }
+    #[tokio::test]
+    async fn service_send_records_quick_send_stats_on_success() {
+        let stats = Arc::new(Stats::new());
+        let (svc, mut send_rx) = test_service_with_device_and_stats(Some(stats.clone()));
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let specs = vec![SendFileSpec {
+            rel_path: "a.txt".into(),
+            name: "a.txt".into(),
+            size: 5,
+            abs_path: path.clone(),
+        }];
+        svc.send("192.168.1.5:4000", specs).await.unwrap();
+        let _ = send_rx.recv().await.unwrap();
+
+        let active = stats.snapshot();
+        assert_eq!(active.active.len(), 1);
+        assert_eq!(active.active[0].kind, TransferKind::QuickSend);
+        assert_eq!(active.active[0].files, 1);
+        assert_eq!(active.active[0].total_bytes, Some(5));
+
+        svc.msg_tx.send(outbound_msg(State::Finished)).unwrap();
+        let t = wait_transfer(&svc, |t| t.done).await;
+        assert_eq!(t.state, "finished");
+        assert!(t.ok);
+
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 1);
+        assert_eq!(direction_files(&snap, TransferKind::QuickSend), (1, 0));
+        assert_eq!(snap.history.len(), 1);
+        let h = &snap.history[0];
+        assert_eq!(h.kind, TransferKind::QuickSend);
+        assert!(h.ok);
+        assert_eq!(h.files, 1);
+        assert!(snap.active.is_empty());
+    }
+
+    #[tokio::test]
+    async fn service_send_records_failure_stats_on_cancel() {
+        let stats = Arc::new(Stats::new());
+        let (svc, mut send_rx) = test_service_with_device_and_stats(Some(stats.clone()));
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let specs = vec![SendFileSpec {
+            rel_path: "a.txt".into(),
+            name: "a.txt".into(),
+            size: 5,
+            abs_path: path.clone(),
+        }];
+        svc.send("192.168.1.5:4000", specs).await.unwrap();
+        let _ = send_rx.recv().await.unwrap();
+        svc.cancel();
+        svc.msg_tx.send(outbound_msg(State::Cancelled)).unwrap();
+        let t = wait_transfer(&svc, |t| t.done).await;
+        assert_eq!(t.state, "cancelled");
+
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 0);
+        assert_eq!(direction_files(&snap, TransferKind::QuickSend), (0, 0));
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].kind, TransferKind::QuickSend);
+        assert!(!snap.history[0].ok);
+        assert!(snap.active.is_empty());
     }
 }

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lanslice::session::{list_folder, start_share, ShareHandle, ShareInfo, ShareSettings};
+use lanslice::stats::TransferKind;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -513,4 +514,52 @@ async fn list_folder_orders_filters_and_surfaces_errors() {
     // Missing folder and non-folder paths are errors.
     assert!(list_folder(&fx.root.join("missing"), false).is_err());
     assert!(list_folder(&fx.root.join("a.txt"), false).is_err());
+}
+
+#[tokio::test]
+async fn share_records_browser_upload_and_download_stats() {
+    let fx = Fixture::new();
+    let handle = start_ok(fx.settings()).await;
+    let info = handle.info().clone();
+    let (_, port, token) = parse_share_url(&info);
+
+    let payload = b"stats payload bytes".to_vec();
+    let r = http_put(
+        port,
+        &format!("/s/{token}/api/upload?path=stats.txt"),
+        &payload,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.text());
+
+    let r = http_get(port, &format!("/s/{token}/api/download?path=stats.txt")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, payload);
+
+    let snap = handle.stats().snapshot();
+    assert_eq!(snap.total_files, 2);
+    assert_eq!(snap.total_bytes, 2 * payload.len() as u64);
+    for (kind, _) in [
+        (TransferKind::BrowserUpload, ()),
+        (TransferKind::BrowserDownload, ()),
+    ] {
+        let d = snap
+            .directions
+            .iter()
+            .find(|d| d.kind == kind)
+            .expect("direction present");
+        assert_eq!(d.files, 1, "direction {kind:?}");
+        assert_eq!(d.bytes, payload.len() as u64, "direction {kind:?}");
+    }
+    assert_eq!(snap.history.len(), 2);
+    assert!(snap
+        .history
+        .iter()
+        .any(|h| h.kind == TransferKind::BrowserUpload && h.ok && h.files == 1));
+    assert!(snap
+        .history
+        .iter()
+        .any(|h| h.kind == TransferKind::BrowserDownload && h.ok && h.files == 1));
+
+    handle.stop().await;
 }

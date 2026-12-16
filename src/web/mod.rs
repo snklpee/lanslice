@@ -10,6 +10,7 @@ mod path;
 use std::collections::HashSet;
 use std::io::{self, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -23,6 +24,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,7 @@ use tokio_util::io::ReaderStream;
 pub use path::{validate_segment, Entry, FsError, Listing, MAX_LIST_ENTRIES};
 
 use crate::quick::{QuickErr, QuickService, QuickStateView, SendFileSpec};
+use crate::stats::{Stats, TransferGuard, TransferKind};
 use crate::util::human_size;
 use path::{
     create_temp_upload, ensure_upload_dir, list_dir, parse_rel, rel_string, resolve_dir,
@@ -48,6 +51,15 @@ const FONT_MONO: &[u8] = include_bytes!("../../web/assets/fonts/jetbrains-mono-l
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const STREAM_CHUNK: usize = 64 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_transfer_id(prefix: &str) -> String {
+    format!(
+        "{prefix}-{}",
+        NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed)
+    )
+}
 /// RFC 5987 `attr-char`: keep unreserved punctuation readable, percent-encode
 /// everything else (including UTF-8 bytes) in `filename*=UTF-8''…`.
 const RFC5987_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -71,6 +83,8 @@ pub struct WebConfig {
     pub device_name: String,
     /// Suppress transfer log lines (used by `--url-only`).
     pub quiet: bool,
+    /// Session metrics collector; `None` disables instrumentation.
+    pub stats: Option<Arc<Stats>>,
 }
 
 struct Inner {
@@ -84,6 +98,7 @@ struct Inner {
     quick: Option<Arc<QuickService>>,
     device_name: String,
     quiet: bool,
+    stats: Option<Arc<Stats>>,
 }
 
 /// Shared handler state. Cheap to clone.
@@ -106,6 +121,7 @@ impl AppState {
                 quick: cfg.quick,
                 device_name: cfg.device_name,
                 quiet: cfg.quiet,
+                stats: cfg.stats,
             }),
         }
     }
@@ -383,12 +399,12 @@ async fn api_upload(
 
     // XHR/curl normally send Content-Length, which lets us reject oversized
     // files before reading or writing any bytes.
+    let declared_len = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
     if let Some(max) = st.inner.max_upload {
-        let declared = headers
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok());
-        if declared.is_some_and(|n| n > max) {
+        if declared_len.is_some_and(|n| n > max) {
             return json_error(StatusCode::PAYLOAD_TOO_LARGE, limit_message(max));
         }
     }
@@ -409,6 +425,14 @@ async fn api_upload(
         Ok(f) => f,
         Err(e) => return json_error(write_error_status(&e), write_error_message(&e)),
     };
+    let mut stats_guard = TransferGuard::begin(
+        st.inner.stats.clone(),
+        next_transfer_id("up"),
+        TransferKind::BrowserUpload,
+        name.clone(),
+        1,
+        declared_len,
+    );
 
     let mut stream = body.into_data_stream();
     let mut written: u64 = 0;
@@ -437,6 +461,7 @@ async fn api_upload(
             }
         }
         written = new_total;
+        stats_guard.add_bytes(chunk.len() as u64);
         if let Err(e) = file.write_all(&chunk).await {
             drop(file);
             return json_error(write_error_status(&e), write_error_message(&e));
@@ -453,6 +478,7 @@ async fn api_upload(
         Err(e) => return fs_error(e),
     };
     guard.disarm();
+    stats_guard.finish(true);
 
     let saved_path = if dirs.is_empty() {
         saved_name.clone()
@@ -916,15 +942,55 @@ async fn api_download(
     };
 
     let body_len = if len == 0 { 0 } else { end - start + 1 };
-    let body = if byte_range_is_partial(status) {
-        if let Err(e) = file.seek(SeekFrom::Start(start)).await {
-            let _ = e;
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read File");
-        }
-        let limited = file.take(body_len);
-        Body::from_stream(ReaderStream::with_capacity(limited, STREAM_CHUNK))
+    let mut stats_guard = TransferGuard::begin(
+        st.inner.stats.clone(),
+        next_transfer_id("dl"),
+        TransferKind::BrowserDownload,
+        name.clone(),
+        1,
+        Some(body_len),
+    );
+    let body = if body_len == 0 {
+        stats_guard.finish(true);
+        Body::empty()
     } else {
-        Body::from_stream(ReaderStream::with_capacity(file, STREAM_CHUNK))
+        let inner: BoxStream<'static, io::Result<Bytes>> = if byte_range_is_partial(status) {
+            if let Err(e) = file.seek(SeekFrom::Start(start)).await {
+                let _ = e;
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read File");
+            }
+            let limited = file.take(body_len);
+            Box::pin(ReaderStream::with_capacity(limited, STREAM_CHUNK))
+        } else {
+            Box::pin(ReaderStream::with_capacity(file, STREAM_CHUNK))
+        };
+        let stream = futures_util::stream::unfold(
+            (inner, stats_guard, 0u64),
+            move |(mut inner, mut guard, sent)| async move {
+                match inner.next().await {
+                    Some(Ok(chunk)) => {
+                        let n = chunk.len() as u64;
+                        guard.add_bytes(n);
+                        let sent = sent + n;
+                        if sent >= body_len {
+                            guard.finish(true);
+                        }
+                        Some((Ok(chunk), (inner, guard, sent)))
+                    }
+                    Some(Err(e)) => {
+                        guard.finish(false);
+                        Some((Err(e), (inner, guard, sent)))
+                    }
+                    None => {
+                        if sent >= body_len {
+                            guard.finish(true);
+                        }
+                        None
+                    }
+                }
+            },
+        );
+        Body::from_stream(stream)
     };
 
     let content_type = mime_guess::from_path(&path)

@@ -18,6 +18,7 @@ use crate::cli::resolve_device_name;
 use crate::net;
 use crate::qr::render_svg;
 use crate::quick::{QuickReceiver, QuickService};
+use crate::stats::Stats;
 use crate::util::random_token;
 use crate::web::{self, AppState, WebConfig};
 
@@ -60,6 +61,7 @@ pub struct ShareInfo {
 pub struct ShareHandle {
     info: ShareInfo,
     quick: Option<Arc<QuickService>>,
+    stats: Arc<Stats>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server: Option<JoinHandle<()>>,
     quick_receiver: Option<QuickReceiver>,
@@ -73,6 +75,11 @@ impl ShareHandle {
     /// Shared Quick Share engine, when Quick Share is enabled and started.
     pub fn quick(&self) -> Option<Arc<QuickService>> {
         self.quick.clone()
+    }
+
+    /// Shared transfer statistics for this session.
+    pub fn stats(&self) -> Arc<Stats> {
+        self.stats.clone()
     }
 
     /// Kindly stop the HTTP server (with a short grace period for in-flight
@@ -97,6 +104,16 @@ impl ShareHandle {
 
 /// Validate `dir` and start sharing it. Must be called inside a Tokio runtime.
 pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle> {
+    start_share_with_stats(settings, None).await
+}
+
+/// Like [`start_share`], recording transfers into `stats` (or a fresh tracker
+/// when `None`).
+pub async fn start_share_with_stats(
+    settings: ShareSettings,
+    stats: Option<Arc<Stats>>,
+) -> anyhow::Result<ShareHandle> {
+    let stats = stats.unwrap_or_else(|| Arc::new(Stats::new()));
     let root = match std::fs::canonicalize(&settings.dir) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -143,7 +160,7 @@ pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle>
     let mut quick_service: Option<Arc<QuickService>> = None;
     let want_quick = settings.quick_share && !settings.read_only;
     if want_quick {
-        match QuickReceiver::start(
+        match QuickReceiver::start_with_stats(
             root.clone(),
             device_name.clone(),
             // The GUI has no terminal prompt; incoming transfers are accepted
@@ -151,6 +168,7 @@ pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle>
             true,
             false,
             true,
+            Some(stats.clone()),
         )
         .await
         {
@@ -178,6 +196,7 @@ pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle>
         quick: quick_service.clone(),
         device_name: device_name.clone(),
         quiet: true,
+        stats: Some(stats.clone()),
     });
     let app = web::router(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -227,6 +246,7 @@ pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle>
     Ok(ShareHandle {
         info,
         quick: quick_service,
+        stats,
         shutdown_tx: Some(shutdown_tx),
         server: Some(server),
         quick_receiver,
