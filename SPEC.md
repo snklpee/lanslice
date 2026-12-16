@@ -208,8 +208,11 @@ definitions):
   all six plus tall variants and a Settings `device-name` smoke script.
   Snapshot checks and visual inspection pass on macOS.
 - Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
-  `rune bundle`); notes in `gui/PACKAGING.md`, `gui/icon.icns` generated from
-  `web/assets/favicon.svg`.
+  `rune bundle`); notes in `gui/PACKAGING.md`. Identifier `dev.lanslice.gui`,
+  `gui/icon.icns` generated from the padded SVG artifact `gui/icon.svg` by
+  `gui/scripts/render-svg.swift`; Info.plist includes local-network and
+  Bluetooth usage descriptions. The GUI header renders
+  `web/assets/favicon.svg` directly so it matches the web mark and app icon.
 - Future OS sharing entry points (Finder/Explorer context menu with two
   actions) are specified in `ROADMAP.md`.
 - Honest limits: real-device Quick Share transfer is unverified on hardware;

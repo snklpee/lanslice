@@ -7,7 +7,7 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 - **Window:** 1080×820 default, 900×640 minimum. Main content max-width 980, horizontal padding 28, 16 gap. No footer, hero card, feature bullets, version chip, or "Local network only" chip.
 - **Integrated titlebar:** the header starts at y=0 and is the first child of the root (no top padding above it), so the entire top band drags the window — including the empty space beside the traffic lights, not just the brand/tab line. It is 44 high (matches `Titlebar::new(44.0)`) and vertically centres every control on the native macOS traffic lights. Leading padding is the chrome inset + 14 (24 elsewhere); trailing padding is the chrome inset + 12 (24 elsewhere). Nothing interactive or branded may sit behind the traffic lights.
 - **Header (44 high):**
-  - Left: compact logo mark (24×24) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs.
+  - Left: compact logo mark (24×24, the canonical `web/assets/favicon.svg` rendered as an image, keyed `brand-logo`) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs. It must match the web brand and the Dock/Cmd+Tab icon; no hand-drawn approximation.
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
   - Right: status chip and guide `?` icon (36×36, focusable with accessible label). On macOS, **Settings…** (`⌘,`) is a native item in the application menu (after About) and there is **no gear in the header**; non-macOS builds keep a 36×36 settings gear in the header.
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.

@@ -28,6 +28,7 @@ use backend::{Backend, Command, Event};
 use settings::{display_path, GuiSettings};
 
 const WAKE_POLL: WakeKey = WakeKey::new(1);
+const LOGO_SVG: &[u8] = include_bytes!("../../web/assets/favicon.svg");
 const NOTICE_SECS: u64 = 4;
 const COPY_SECS: u64 = 2;
 const RESET_CONFIRM_SECS: u64 = 4;
@@ -130,6 +131,8 @@ pub struct State {
     pub quick_state: QuickStateView,
     pub stats: Option<Arc<Stats>>,
     pub stats_snapshot: StatsSnapshot,
+    pub logo_image: Option<Image>,
+    pub logo_settled: bool,
     pub qr_image: Option<Image>,
     pub qr_settled: bool,
     pub quick_qr_url: Option<String>,
@@ -200,6 +203,8 @@ impl Default for State {
             quick_state: QuickStateView::unavailable(),
             stats: None,
             stats_snapshot: StatsSnapshot::default(),
+            logo_image: None,
+            logo_settled: false,
             qr_image: None,
             qr_settled: false,
             quick_qr_url: None,
@@ -1368,6 +1373,24 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         s.current_settings().save();
     }
 
+    // Render the canonical SVG logo in the header so the in-app mark, web
+    // favicon and Dock/Cmd+Tab icon are the same artwork.
+    if s.logo_image.is_none() {
+        if let Some(cache) = &s.cache {
+            s.logo_image = Some(cache.load(LOGO_SVG.to_vec()));
+            s.logo_settled = false;
+            changed = true;
+        }
+    }
+    if !s.logo_settled {
+        if let Some(img) = &s.logo_image {
+            if img.size().is_some() || img.error().is_some() {
+                s.logo_settled = true;
+                changed = true;
+            }
+        }
+    }
+
     // Decode the browser-share QR from the SVG the session produced.
     if let Some(info) = s.sharing.clone() {
         if s.qr_image.is_none() {
@@ -1797,6 +1820,8 @@ fn scene_idle(s: &mut State) {
     s.quick_state = QuickStateView::unavailable();
     s.stats = None;
     s.stats_snapshot = StatsSnapshot::default();
+    s.logo_image = None;
+    s.logo_settled = false;
     s.qr_image = None;
     s.qr_settled = false;
     s.quick_qr_url = None;
@@ -2125,6 +2150,26 @@ mod tests {
         assert!(s.send_notice.is_none());
         assert!(s.copy_status.is_none());
         assert!(!s.reset_confirm);
+    }
+
+    #[test]
+    fn app_icon_uses_the_same_logo_geometry_as_the_web_brand() {
+        let favicon = include_str!("../../web/assets/favicon.svg");
+        let icon = include_str!("../icon.svg");
+        let shared_shapes = [
+            r##"<rect width="64" height="64" rx="16" fill="#1c1814"/>"##,
+            r##"<circle cx="32" cy="32" r="19" fill="none" stroke="#f7efe2" stroke-opacity=".28" stroke-width="2.6"/>"##,
+            r##"<path d="M32 32V13a19 19 0 0 1 14.55 6.79z" fill="#ff5a1f"/>"##,
+            r##"<path d="M32 32l14.55-12.21A19 19 0 0 1 50.07 26.13z" fill="#ff8a55"/>"##,
+            r##"<circle cx="32" cy="32" r="4.6" fill="#f7efe2"/>"##,
+            r##"<circle cx="46.55" cy="19.79" r="2.4" fill="#f7efe2"/>"##,
+        ];
+        for shape in shared_shapes {
+            assert!(favicon.contains(shape), "favicon is missing {shape}");
+            assert!(icon.contains(shape), "app icon is missing {shape}");
+        }
+        assert!(icon.contains(r#"viewBox="0 0 1024 1024""#));
+        assert!(icon.contains(r#"transform="translate(96 96) scale(13)""#));
     }
 
     #[cfg(target_os = "macos")]

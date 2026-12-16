@@ -10,9 +10,9 @@ bash gui/scripts/bundle-macos.sh --no-open  # build only
 bash gui/scripts/bundle-macos.sh --debug    # unoptimized debug build
 ```
 
-The script builds `lanslice-gui` (release by default), renders
-`web/assets/favicon.svg` into `gui/icon.icns` if it is missing (the generated
-icns is checked in), writes the bundle, ad-hoc signs it with
+The script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
+into `gui/icon.icns` when the icns is missing or older than the SVG (the
+generated icns is checked in), writes the bundle, ad-hoc signs it with
 `codesign --force --deep --sign -`, registers it with LaunchServices, and
 opens `dist/Lanslice.app` unless `--no-open` is passed. Requires `protoc` in
 `PATH` (or `/opt/homebrew/bin/protoc`) for the pinned `rqs_lib` build.
@@ -53,6 +53,11 @@ dist/Lanslice.app/Contents/
   prompt (mDNS via `rqs_lib`/`mdns-sd`). `NSBonjourServices`
   (`_FC9F5ED42C8A._tcp`) is not needed: `mdns-sd` uses raw multicast, not
   Bonjour APIs.
+- `NSBluetoothAlwaysUsageDescription` and
+  `NSBluetoothPeripheralUsageDescription`: required because `rqs_lib`'s BLE
+  listener scans for nearby Quick Share phones on macOS. Missing these keys
+  makes macOS terminate the app with `SIGABRT` (`TCC` privacy violation) the
+  moment sharing starts; both are needed for current and older macOS.
 - `NSHumanReadableCopyright`
 
 For distribution, sign with a `Developer ID Application` identity using
@@ -61,14 +66,21 @@ are not automated yet; the local script only does ad-hoc signing, so another
 Mac will need right-click → Open (or `xattr -dr com.apple.quarantine`) unless a
 notarized release bundle is produced.
 
-## 3. Icon
+## 3. Logo and icon
 
-- Source artwork: `web/assets/favicon.svg` (dark rounded square, cream disk,
-  orange centre).
-- Checked-in bundle icon: `gui/icon.icns` (75 KB, generated from the SVG at
-  1024 px through `qlmanage`, `sips`, and `iconutil`).
-- Regenerate if the SVG changes: delete `gui/icon.icns` and run
-  `bash gui/scripts/bundle-macos.sh --no-open`; the script rebuilds it.
+- Canonical logo: `web/assets/favicon.svg` (dark rounded square, cream ring,
+  orange wedge and dots). The web brand, the GUI header (`brand-logo`) and the
+  app icon all use this same geometry.
+- App-icon artifact: `gui/icon.svg` (the logo with macOS Dock padding on a
+  transparent 1024×1024 canvas).
+- Checked-in bundle icon: `gui/icon.icns` (~164 KB), generated from
+  `gui/icon.svg` by `gui/scripts/render-svg.swift` through AppKit (transparent
+  background, full-size) plus `sips` and `iconutil`. Do **not** use `qlmanage`
+  to rasterize the SVG: it renders the mark at 64 px on an opaque white canvas,
+  which produces a tiny white icon in the Dock.
+- Regenerate if the SVG changes: delete `gui/icon.icns` or let the bundle
+  script notice `gui/icon.svg` is newer, then run
+  `bash gui/scripts/bundle-macos.sh --no-open`.
 
 ## 4. Verify
 
@@ -92,5 +104,8 @@ under About; the header shows only the status chip and guide `?`.
 - Finder / Explorer context-menu integration (see `../ROADMAP.md`) requires a
   real signed Finder/Share extension or Windows/Linux shell extension and is
   not part of this bundle yet.
-- Local-network permission prompts and real-phone Quick Share transfers have
-  not been verified end-to-end on this machine.
+- Local-network/Bluetooth permission prompts and real-phone Quick Share
+  transfers have not been verified end-to-end on this machine. If the host is
+  not visible on Android after starting a share, allow **Lanslice** under
+  System Settings → Privacy & Security → Local Network and Bluetooth, then
+  restart the share.

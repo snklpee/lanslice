@@ -50,17 +50,19 @@ if [[ ! -x "$BIN" ]]; then
 fi
 
 ICON="gui/icon.icns"
-if [[ ! -f "$ICON" ]]; then
-  echo "Generating gui/icon.icns from web/assets/favicon.svg…"
+ICON_SVG="gui/icon.svg"
+if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
+  echo "Generating gui/icon.icns from $ICON_SVG..."
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/lanslice-icon.XXXXXX")"
   trap 'rm -rf "$TMP"' EXIT
-  cp web/assets/favicon.svg "$TMP/favicon.svg"
-  qlmanage -t -s 1024 -o "$TMP" "$TMP/favicon.svg" >/dev/null 2>&1
+  # qlmanage renders SVG on an opaque white 64px-padded canvas; render through
+  # AppKit instead so the icon is full-size and transparent outside the mark.
+  swift gui/scripts/render-svg.swift "$ICON_SVG" "$TMP/icon-1024.png" 1024
   mkdir -p "$TMP/Lanslice.iconset"
   for s in 16 32 128 256 512; do
-    sips -z "$s" "$s" "$TMP/favicon.svg.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z "$s" "$s" "$TMP/icon-1024.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}.png" >/dev/null
     d=$((s * 2))
-    sips -z "$d" "$d" "$TMP/favicon.svg.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}@2x.png" >/dev/null
+    sips -z "$d" "$d" "$TMP/icon-1024.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$TMP/Lanslice.iconset" -o "$ICON"
 fi
@@ -103,6 +105,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Lanslice uses Bluetooth to find nearby Android devices for Quick Share.</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>Lanslice uses Bluetooth to find nearby Android devices for Quick Share.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>

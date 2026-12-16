@@ -32,7 +32,6 @@ struct Palette {
     card: Color,
     card_border: Color,
     ink: Color,
-    cream: Color,
     text: Color,
     muted: Color,
     orange: Color,
@@ -60,7 +59,6 @@ fn palette() -> Palette {
         card: Color::srgb(0xFBF6EC),
         card_border: Color::srgb(0xE0D3BE),
         ink: Color::srgb(0x1D1712),
-        cream: Color::srgb(0xF8F1E4),
         text: Color::srgb(0x201913),
         muted: Color::srgb(0x706356),
         orange: Color::srgb(0xFF5A2B),
@@ -589,24 +587,34 @@ fn short_date(ms: u64) -> String {
     format!("{} {}, {}", MONTHS[(m - 1) as usize], d, year)
 }
 
-fn brand(t: &Palette) -> El {
+fn brand(s: &State, t: &Palette) -> El {
+    let mark = match &s.logo_image {
+        Some(img) if img.size().is_some() => el()
+            .key("brand-logo")
+            .size(24.0, 24.0)
+            .pixels(img.pixels())
+            .a11y_hidden(),
+        // Only a first-frame/failed-decode fallback; the settled header uses
+        // the canonical SVG pixels above.
+        _ => el()
+            .key("brand-logo")
+            .size(24.0, 24.0)
+            .radius(7.0)
+            .fill(t.ink)
+            .center()
+            .a11y_hidden()
+            .child(
+                el().size(13.0, 13.0)
+                    .radius(7.0)
+                    .border(1.6, Color::srgb(0xF7EFE2))
+                    .center()
+                    .child(el().size(4.5, 4.5).radius(2.25).fill(t.orange)),
+            ),
+    };
     row()
         .gap(9.0)
         .items_center()
-        .child(
-            el().size(24.0, 24.0)
-                .radius(7.0)
-                .fill(t.ink)
-                .center()
-                .a11y_hidden()
-                .child(
-                    el().size(13.0, 13.0)
-                        .radius(7.0)
-                        .border(1.6, t.cream)
-                        .center()
-                        .child(el().size(4.5, 4.5).radius(2.25).fill(t.orange)),
-                ),
-        )
+        .child(mark)
         .child(text("lanslice").font(sans(17.0, 800.0)).color(t.text))
 }
 
@@ -763,7 +771,7 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
         .gap(10.0)
         .window_drag()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.6))
-        .child(row().grow(1.0).min_w(0.0).items_center().child(brand(t)))
+        .child(row().grow(1.0).min_w(0.0).items_center().child(brand(s, t)))
         .child(tabs(s, t))
         .child(actions)
 }

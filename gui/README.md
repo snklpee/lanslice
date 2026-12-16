@@ -27,6 +27,14 @@ slow, but release is still the fastest.
 
 The GUI is currently verified on macOS only. Linux and Windows are untested.
 
+The bundle includes `NSLocalNetworkUsageDescription` and
+`NSBluetoothAlwaysUsageDescription`/`NSBluetoothPeripheralUsageDescription`,
+so macOS prompts for Local Network and Bluetooth access the first time sharing
+or Quick Share discovery uses them. Missing Bluetooth keys cause an immediate
+TCC crash when starting a share; if the host is still not visible on Android,
+allow Lanslice in System Settings → Privacy & Security → Local Network and
+Bluetooth and start the share again.
+
 ## Using it
 
 The 44 px header is the integrated titlebar: it starts at the top edge, is

@@ -174,7 +174,9 @@ What it does:
 
 Build and open the macOS app (requires `protoc` in `PATH`; the first build
 needs network access to fetch the pinned Rune git dependency). The bundle uses
-the real Lanslice icon and name in the Dock, Cmd+Tab and window switcher:
+the real Lanslice icon and name in the Dock, Cmd+Tab and window switcher (the
+same `web/assets/favicon.svg` mark rendered in the GUI header, with the padded
+macOS version in [`gui/icon.svg`](gui/icon.svg)):
 
 ```sh
 bash gui/scripts/bundle-macos.sh
@@ -245,8 +247,11 @@ This is a sharing tool for networks you trust, and it is honest about that:
 | Windows | Yes | Expected (`rqs_lib`, BLE) | Expected | No |
 | Android / iOS / iPadOS | Client only | — | — | Needs a browser |
 
-macOS 15+ asks for **Local Network** permission the first time it advertises or
-listens. Allow it, or discovery will silently fail.
+macOS asks for **Local Network** permission the first time it advertises or
+listens, and for **Bluetooth** access when the Quick Share BLE listener starts.
+Allow both, or discovery/receiving will fail. Settings live under System
+Settings → Privacy & Security → Local Network and Bluetooth; restart the share
+after changing them.
 
 ## Prior art, checked 2026-12-16
 

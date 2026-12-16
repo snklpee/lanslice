@@ -15,3 +15,5 @@ copyright = "lanslice contributors"
 
 [bundle.usage]
 NSLocalNetworkUsageDescription = "Lanslice shares folders and discovers nearby Quick Share devices on your local network."
+NSBluetoothAlwaysUsageDescription = "Lanslice uses Bluetooth to find nearby Android devices for Quick Share."
+NSBluetoothPeripheralUsageDescription = "Lanslice uses Bluetooth to find nearby Android devices for Quick Share."
