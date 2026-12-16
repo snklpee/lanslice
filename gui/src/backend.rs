@@ -26,6 +26,7 @@ pub enum Command {
         device_id: String,
         paths: Vec<PathBuf>,
     },
+    StopSendOnly,
     ResetStats,
 }
 
@@ -42,6 +43,8 @@ pub enum Event {
         quick: Arc<QuickService>,
         stats: Arc<Stats>,
     },
+    /// A send-only engine was stopped (staging cleared / Done).
+    QuickStopped,
     /// Result of a Quick Share action; `Ok(())` means the action was accepted.
     QuickResult(Result<(), String>),
     StatsReset,
@@ -123,13 +126,19 @@ pub fn spawn(waker: Waker) -> Backend {
                             with_qr,
                             device_name,
                         } => {
-                            let service = if let Some(svc) =
-                                handle.as_ref().and_then(|h| h.quick())
-                            {
-                                svc
+                            let service = if let Some(h) = handle.as_ref() {
+                                match h.quick() {
+                                    Some(svc) => svc,
+                                    None => {
+                                        emit(Event::QuickResult(Err(
+                                            "Quick Share is not available while this link share is running."
+                                                .to_string(),
+                                        )));
+                                        continue;
+                                    }
+                                }
                             } else {
-                                let reuse =
-                                    send_only.is_some() && send_only_name == device_name;
+                                let reuse = send_only.is_some() && send_only_name == device_name;
                                 if !reuse {
                                     if let Some(old) = send_only.take() {
                                         old.stop().await;
@@ -199,7 +208,7 @@ pub fn spawn(waker: Waker) -> Backend {
                                 .or_else(|| send_only.as_ref().map(|q| q.service()));
                             let Some(service) = service else {
                                 emit(Event::QuickResult(Err(
-                                    "Find nearby devices first.".to_string(),
+                                    "Find nearby devices first.".to_string()
                                 )));
                                 continue;
                             };
@@ -214,6 +223,13 @@ pub fn spawn(waker: Waker) -> Backend {
                                 Err(_) => Err("Could not inspect the selected files.".to_string()),
                             };
                             emit(Event::QuickResult(result));
+                        }
+                        Command::StopSendOnly => {
+                            if let Some(old) = send_only.take() {
+                                old.stop().await;
+                            }
+                            send_only_name = None;
+                            emit(Event::QuickStopped);
                         }
                         Command::ResetStats => {
                             stats.reset();

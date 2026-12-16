@@ -19,21 +19,142 @@ The GUI is currently verified on macOS only. Linux and Windows are untested.
 
 ## Using it
 
-- **Settings** — pick the folder to share with the native folder dialog, and
-  configure Quick Share device name, web port, per-file upload limit, read-only,
-  include hidden files, and the Quick Share toggle. Changes apply the next time
-  you press Start.
-- **Start / Stop sharing** — while sharing, the window shows the QR code and
-  URL with **Copy link** and **Open in browser**, plus a live listing of the
-  shared folder with **Reveal** and **Refresh** actions.
-- **Quick Share send** — discover nearby devices or show a QR code, choose a
-  device, stage files, and watch the transfer PIN and progress (with cancel).
-- **Read-only** disables uploads and Quick Share. Incoming Quick Share
-  transfers are auto-accepted by the GUI.
+The window has a 56 px header with the `lanslice` wordmark, three tabs —
+**Send files** (default), **Share link**, and **Activity** — and, on the right, a
+status chip plus **Settings** gear and guide `?` buttons. The status chip shows
+`Sharing`, `Sending`, `Quick Share on`, or `Idle`. There is no permanent
+settings card or hero; the active tab owns the window, and Settings and the
+guide open as modal overlays over a scrim.
+
+### Send files
+
+File-first Quick Share: pick arbitrary files from anywhere on disk, then find a
+phone or show a QR code. No shared folder or running share link is required.
+
+- **Empty state:** drop files anywhere on the tab or press **Add files…** (or
+  ⌘O). You can drop or pick files from different folders and repeat either
+  action; files are deduplicated by canonical path, folders are rejected, and a
+  batch is capped at 200 files. Duplicate basenames are refused with an inline
+  notice.
+- **Staged state:** a **Files** card lists the staged files (type badge, name,
+  size, remove `×`) beside a **Nearby devices** card. The bottom action bar
+  shows the selection summary and **Send n files (size)** until a device is
+  selected.
+- **Nearby devices:** press **Find nearby devices** to discover Android devices
+  on the local network, or **Show QR code** and scan it with the Android camera
+  or Quick Share scanner. Select a device from the radio list, then send.
+- **Transfer:** the right card becomes the transfer panel with device name,
+  status chip, state line, transfer PIN when confirmation is needed, progress
+  bar and stats, per-file rows, and **Cancel**. **Send more** clears the staged
+  files after a successful send; failures and cancellations offer **Try again**
+  or **Done**.
+- **Engine lifecycle:** starting to find devices, showing a QR code, or sending
+  automatically starts a send-only `QuickSender` engine when no link share is
+  running. It never accepts incoming files and stops when the staged list is
+  cleared. Starting a link share replaces it and cancels any active send
+  transfer.
+- **Quick Share off:** if Quick Share is disabled, or Read-only is on, the
+  devices card explains why and offers **Open Settings** instead of device
+  controls.
+
+### Share link
+
+The only place to share a folder with browsers and accept Quick Share receives.
+The shared folder is chosen in Settings or during onboarding; this tab has no
+folder picker and no Start button lives anywhere else.
+
+- **Idle:** shows the configured folder name and `~`-shortened path with
+  **Change in Settings**, and **Start sharing** (⌘↩). With no folder configured
+  it offers **Open Settings** instead.
+- **Active:** the folder card shows the active folder, a `Sharing` chip, and
+  **Stop sharing**. A QR card shows the scan-to-open QR code, URL field, **Copy
+  link** (⌘C), and **Open in browser**; a link status card shows interface/IP,
+  port, browser/Quick Share mode, read-only state, and warnings such as
+  loopback-only links. A full-width **Folder contents** card lists the shared
+  folder with **Reveal** and **Refresh folder list** (⌘R) and auto-refreshes
+  while sharing.
+- Incoming Quick Share transfers are accepted automatically and saved to the
+  shared folder while a link is running. Read-only turns off both browser
+  uploads and Quick Share.
+
+### Activity
+
+In-memory analytics for transfers since app launch or the last reset. Nothing
+is persisted across launches.
+
+- **Live card:** combined active transfer speed over each transfer's trailing
+  2 s window (zero when stalled), aggregate ETA when speed and remaining bytes
+  are known, and the number/direction/peer of active transfers.
+- **Metric cards:** completed files, transferred bytes, average speed and
+  files per second (over active transfer time; idle excluded), and **Peak
+  observed speed** — the highest aligned 1-second bucket (including active and
+  failed traffic; observed throughput, not link capacity). **Files per second**
+  appears after at least 10 completed files; **Active transfers** shows the
+  current count. Completed totals count only successful finishes; failed and
+  cancelled rows still show bytes moved in history.
+- **By direction:** browser upload, browser download, Quick Share send, and
+  Quick Share receive with counts, bytes, and share-of-bytes bars.
+- **Speed chart:** the newest 60 one-second buckets of combined speed, with the
+  session peak rate shown above the plot.
+- **History:** the newest 50 completed, failed, or cancelled transfers; browser
+  rows are per file (named by filename) and Quick Share rows per transfer
+  (named by device), with direction, file count/size/duration, status chip, and
+  local time.
+- **Reset stats** asks for in-place **Confirm reset** before clearing stats,
+  history, chart, peak, and timing. Reset never cancels active transfers;
+  in-flight rows stay visible and only post-reset bytes count.
+
+### Guided onboarding
+
+First launch shows a four-step guided overlay (`Send files`, `Share a link`,
+`Receive from Android`, `Track every transfer`) with step dots, Back/Next,
+Skip, and a final **Get started**. Step 2 lets you choose the shared folder
+immediately. Completing or skipping sets `onboarded = true` in the settings
+file. Replay the guide at any time from the header `?` button or ⌘?; replay
+always starts at step 1 and shows **Done** on the final step.
+
+### Settings sheet
+
+The header gear (⌘,) opens a centred modal sheet with auto-saving fields and a
+**Done** footer. Changes apply the next time sharing starts; while sharing, the
+sheet shows an `Applies next start` chip. Sections:
+
+- **Share link:** shared folder (native **Choose folder…** picker), port
+  (blank = random free port), upload limit per file (blank = unlimited),
+  include hidden files, and Read-only (turns off browser uploads and Quick
+  Share).
+- **Quick Share:** Quick Share toggle (disabled while Read-only is on, keeping
+  the saved preference) and device name.
+
+Validation errors (bad port, invalid upload limit, missing folder) are shown
+when you press **Start sharing**, not as sheet-field errors.
+
+### Tooltips and shortcuts
+
+Every control tooltip is paired with its dispatched shortcut using Rune's
+`.help(...)`, and tooltips appear on hover and keyboard focus. On non-macOS
+builds, use `Ctrl` in place of `⌘`.
+
+| Action | Shortcut | Where |
+| --- | --- | --- |
+| Open Settings | `⌘,` | Header, all tabs |
+| Open the guide | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
+| Add files | `⌘O` | Send files, when not transferring and below 200 files |
+| Find nearby devices | `⌘D` | Send files, with staged files and Quick Share available |
+| Primary action (Send, or Start/Stop sharing) | `⌘↩` | Send files (with a valid device selection) or Share link |
+| Copy link | `⌘C` | Share link while active, when no text field has focus |
+| Refresh folder list | `⌘R` | Share link while active |
+| Close Settings / dismiss guide / cancel a pending reset | `Esc` | Settings, onboarding, Activity reset confirm |
+
+Page shortcuts are suppressed while Settings or onboarding is open; `⌘↩` never
+triggers a hidden action from another tab. Tabs, dialogs, device and file rows,
+and the dropzone are keyboard-accessible with arrow-key and Enter/Space
+handling.
 
 ## Settings file
 
-Preferences are saved to the platform config path and reloaded on launch:
+Preferences, including the `onboarded` flag, are saved automatically to the
+platform config path and reloaded on launch:
 
 | Platform | Path |
 | --- | --- |
@@ -43,15 +164,27 @@ Preferences are saved to the platform config path and reloaded on launch:
 
 ## Headless snapshots
 
-Render deterministic UI scenes to a PNG for visual checks, or run the bundled
-verification script:
+Render deterministic UI scenes to a PNG (and optional accessibility tree) with
+no real dialogs, network, or timers, or run the bundled verification script.
+The six scenes are listed by `--list-scenes` in this order:
+
+- `idle` — empty **Send files** tab, idle header
+- `send` — **Send files** with staged files, discovered devices, Quick Share engine active
+- `sharing` — active **Share link** tab with QR code, URL, and folder contents
+- `activity` — populated **Activity** analytics, chart, and history
+- `onboarding` — first-run onboarding at step 1
+- `settings` — Settings sheet open over the sharing scene
 
 ```sh
-cargo run -p lanslice-gui -- --snap out.png --scene idle
-cargo run -p lanslice-gui -- --snap out.png --scene sharing
-cargo run -p lanslice-gui -- --snap out.png --scene send
+cargo run -p lanslice-gui -- --list-scenes
+cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
 bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 ```
+
+`verify.sh` renders PNG and tree output for all six scenes at the default
+size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, and `settings`,
+and runs `gui/scripts/smoke.json` (focuses the `device-name` field) against the
+`settings` scene. All six scenes render and were inspected during the redesign.
 
 Packaging notes for a macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md).
 
@@ -59,7 +192,10 @@ Packaging notes for a macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md)
 
 - Real-device Quick Share transfers (send or receive) from the GUI are not yet
   verified on hardware with a physical Android phone.
-- The GUI is unverified on Linux and Windows.
+- The GUI is verified on macOS only; Linux and Windows are untested.
+- Headless snapshots render deterministic scenes in memory and do not exercise
+  a real window, native file/folder dialogs, drag-and-drop from Finder, or live
+  network activity.
 - Release packaging does not yet build a macOS `.app` bundle; `release.yml`
   still ships only the CLI binaries. A signed/notarised bundle can be added as
   a follow-up step once the GUI is hardware-tested.

@@ -1,15 +1,15 @@
 //! lanslice desktop control panel, built with Rune.
 //!
 //! The window is a thin, native front end over the same share session the CLI
-//! uses: choose a folder, tune the share options, start/stop, scan the QR, and
-//! send files to nearby Android devices with Quick Share.
+//! uses: send files to nearby Android devices, share a folder with a QR code
+//! and link, and track transfer activity.
 
 mod backend;
 mod settings;
 mod ui;
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -17,16 +17,52 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lanslice::qr::render_svg;
-use lanslice::quick::{QuickService, QuickStateView};
+use lanslice::quick::{DeviceView, QuickService, QuickStateView, TransferView};
 use lanslice::session::{list_folder, FolderItem, ShareInfo};
-use rune::{AppSpec, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
+use lanslice::stats::{
+    ActiveTransferView, DirectionStats, HistoryEntryView, Stats, StatsSnapshot, TransferKind,
+};
+use rune::{AppSpec, Chord, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 
 use backend::{Backend, Command, Event};
 use settings::{display_path, GuiSettings};
 
 const WAKE_POLL: WakeKey = WakeKey::new(1);
+const NOTICE_SECS: u64 = 4;
+const COPY_SECS: u64 = 2;
+const RESET_CONFIRM_SECS: u64 = 4;
+const MAX_SEND_FILES: usize = 200;
+const POLL_MS: u64 = 350;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Send,
+    ShareLink,
+    Activity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl Notice {
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+        }
+    }
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
     pub text: String,
     pub is_error: bool,
@@ -70,6 +106,13 @@ struct FolderScan {
 }
 
 pub struct State {
+    pub tab: Tab,
+    pub settings_open: bool,
+    /// Current onboarding step (`Some(0..=3)`), or `None` when closed.
+    pub onboarding: Option<usize>,
+    pub onboarding_replay: bool,
+    pub reset_confirm: bool,
+
     // Settings being edited
     pub folder: String,
     pub device_input: TextEdit,
@@ -78,15 +121,15 @@ pub struct State {
     pub read_only: bool,
     pub include_hidden: bool,
     pub quick_share: bool,
+    pub onboarded: bool,
     pub dirty: bool,
 
     // Live share
     pub sharing: Option<ShareInfo>,
     pub quick: Option<Arc<QuickService>>,
     pub quick_state: QuickStateView,
-    pub quick_fp: u64,
-    pub backend: Option<Backend>,
-    pub cache: Option<ImageCache>,
+    pub stats: Option<Arc<Stats>>,
+    pub stats_snapshot: StatsSnapshot,
     pub qr_image: Option<Image>,
     pub qr_settled: bool,
     pub quick_qr_url: Option<String>,
@@ -100,30 +143,49 @@ pub struct State {
     /// Scene snapshots use a demo folder that does not exist on disk; keep the
     /// demo listing instead of refreshing it from the filesystem.
     pub frozen_listing: bool,
-    waker: Option<Waker>,
-    folder_tx: Option<Sender<FolderScan>>,
-    folder_rx: Option<Receiver<FolderScan>>,
-    folder_scan_inflight: bool,
-    last_folder_scan: Option<Instant>,
 
     // Quick Share send staging
     pub send_files: Vec<PathBuf>,
     pub send_sizes: HashMap<PathBuf, u64>,
     pub send_selected: Option<String>,
-    quick_submitted: Vec<PathBuf>,
     pub quick_pending: Option<QuickPending>,
-    pub send_error: Option<String>,
+    pub send_notice: Option<Notice>,
+    pub dropping_files: bool,
+    pub retry_files: Vec<PathBuf>,
+    pub retry_device: Option<String>,
 
     // Chrome / notices
     pub busy: Busy,
     pub banner: Option<Banner>,
     pub copy_status: Option<String>,
+
+    // Private internals
+    backend: Option<Backend>,
+    cache: Option<ImageCache>,
+    waker: Option<Waker>,
+    folder_tx: Option<Sender<FolderScan>>,
+    folder_rx: Option<Receiver<FolderScan>>,
+    folder_scan_inflight: bool,
+    last_folder_scan: Option<Instant>,
+    stats_fp: u64,
+    quick_fp: u64,
+    quick_submitted: Vec<PathBuf>,
+    notice_until: Option<Instant>,
+    copy_until: Option<Instant>,
+    reset_until: Option<Instant>,
+    transfer_dismissed: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         let (settings, settings_warning) = GuiSettings::load_with_warning();
+        let onboarding = if settings.onboarded { None } else { Some(0) };
         let mut state = Self {
+            tab: Tab::Send,
+            settings_open: false,
+            onboarding,
+            onboarding_replay: false,
+            reset_confirm: false,
             folder: settings.folder,
             device_input: TextEdit::new(settings.device_name),
             port_input: TextEdit::new(settings.port),
@@ -131,13 +193,13 @@ impl Default for State {
             read_only: settings.read_only,
             include_hidden: settings.include_hidden,
             quick_share: settings.quick_share,
+            onboarded: settings.onboarded,
             dirty: false,
             sharing: None,
             quick: None,
             quick_state: QuickStateView::unavailable(),
-            quick_fp: 0,
-            backend: None,
-            cache: None,
+            stats: None,
+            stats_snapshot: StatsSnapshot::default(),
             qr_image: None,
             qr_settled: false,
             quick_qr_url: None,
@@ -147,20 +209,31 @@ impl Default for State {
             items_error: None,
             items_fp: 0,
             frozen_listing: false,
+            send_files: Vec::new(),
+            send_sizes: HashMap::new(),
+            send_selected: None,
+            quick_pending: None,
+            send_notice: None,
+            dropping_files: false,
+            retry_files: Vec::new(),
+            retry_device: None,
+            busy: Busy::Idle,
+            banner: settings_warning.map(Banner::error),
+            copy_status: None,
+            backend: None,
+            cache: None,
             waker: None,
             folder_tx: None,
             folder_rx: None,
             folder_scan_inflight: false,
             last_folder_scan: None,
-            send_files: Vec::new(),
-            send_sizes: HashMap::new(),
-            send_selected: None,
+            stats_fp: 0,
+            quick_fp: 0,
             quick_submitted: Vec::new(),
-            quick_pending: None,
-            send_error: None,
-            busy: Busy::Idle,
-            banner: settings_warning.map(Banner::error),
-            copy_status: None,
+            notice_until: None,
+            copy_until: None,
+            reset_until: None,
+            transfer_dismissed: false,
         };
         state.refresh_folder();
         state
@@ -177,6 +250,7 @@ impl State {
             max_upload: self.limit_input.text.clone(),
             port: self.port_input.text.clone(),
             quick_share: self.quick_share,
+            onboarded: self.onboarded,
         }
     }
 
@@ -275,6 +349,24 @@ impl State {
             .sum()
     }
 
+    pub fn quick_share_enabled(&self) -> bool {
+        match &self.sharing {
+            Some(info) => info.quick_ready,
+            None => self.quick_share && !self.read_only,
+        }
+    }
+
+    pub fn active_transfer(&self) -> Option<&TransferView> {
+        if self.transfer_dismissed {
+            return None;
+        }
+        self.quick_state.transfer.as_ref()
+    }
+
+    pub fn transfer_active(&self) -> bool {
+        self.active_transfer().is_some_and(|t| !t.done)
+    }
+
     pub fn selected_device_name(&self) -> Option<String> {
         let id = self.send_selected.as_ref()?;
         self.quick_state
@@ -327,6 +419,79 @@ fn quick_fingerprint(q: &QuickStateView) -> u64 {
     h.finish()
 }
 
+fn rounded(v: f64) -> i64 {
+    if v.is_finite() {
+        (v * 100.0).round() as i64
+    } else {
+        i64::MIN
+    }
+}
+
+fn stats_fingerprint(snap: &StatsSnapshot) -> u64 {
+    let mut h = DefaultHasher::new();
+    snap.total_files.hash(&mut h);
+    snap.total_bytes.hash(&mut h);
+    rounded(snap.files_per_sec).hash(&mut h);
+    rounded(snap.current_bps).hash(&mut h);
+    rounded(snap.average_bps).hash(&mut h);
+    rounded(snap.peak_bps).hash(&mut h);
+    snap.directions.len().hash(&mut h);
+    for d in &snap.directions {
+        d.kind.hash(&mut h);
+        d.files.hash(&mut h);
+        d.bytes.hash(&mut h);
+    }
+    snap.active.len().hash(&mut h);
+    for a in &snap.active {
+        a.id.hash(&mut h);
+        a.kind.hash(&mut h);
+        a.name.hash(&mut h);
+        a.files.hash(&mut h);
+        a.done_bytes.hash(&mut h);
+        a.total_bytes.hash(&mut h);
+        rounded(a.speed_bps).hash(&mut h);
+        a.eta_secs.map(rounded).hash(&mut h);
+        a.percent.map(rounded).hash(&mut h);
+    }
+    snap.history.len().hash(&mut h);
+    for e in &snap.history {
+        e.id.hash(&mut h);
+        e.kind.hash(&mut h);
+        e.name.hash(&mut h);
+        e.files.hash(&mut h);
+        e.bytes.hash(&mut h);
+        rounded(e.duration_secs).hash(&mut h);
+        rounded(e.speed_bps).hash(&mut h);
+        e.ok.hash(&mut h);
+    }
+    snap.series.len().hash(&mut h);
+    for &v in &snap.series {
+        if v.is_finite() {
+            (v.round() as i64).hash(&mut h);
+        } else {
+            i64::MIN.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn set_notice(s: &mut State, text: impl Into<String>, is_error: bool) {
+    s.send_notice = Some(Notice {
+        text: text.into(),
+        is_error,
+    });
+    s.notice_until = Some(Instant::now() + Duration::from_secs(NOTICE_SECS));
+}
+
+fn clear_notice(s: &mut State) {
+    s.send_notice = None;
+    s.notice_until = None;
+}
+
+fn has_modal(s: &State) -> bool {
+    s.settings_open || s.onboarding.is_some()
+}
+
 // ---------------------------------------------------------------------------
 // Actions called from view handlers
 // ---------------------------------------------------------------------------
@@ -344,31 +509,69 @@ pub fn start_share(s: &mut State, _tx: &mut Tx) {
             return;
         }
     };
-    let Some(backend) = &s.backend else {
+    if s.backend.is_none() {
         s.banner = Some(Banner::error(
             "The background service is still starting. Try again in a moment.",
         ));
         return;
-    };
+    }
     s.banner = None;
     s.copy_status = None;
-    s.send_error = None;
+    s.copy_until = None;
+    s.dropping_files = false;
     s.busy = Busy::Starting;
-    backend.send(Command::Start(share));
+    if let Some(backend) = &s.backend {
+        backend.send(Command::Start(share));
+    }
 }
 
 pub fn stop_share(s: &mut State, _tx: &mut Tx) {
     if s.busy != Busy::Idle || s.sharing.is_none() {
         return;
     }
-    let Some(backend) = &s.backend else { return };
+    if s.backend.is_none() {
+        return;
+    }
     s.busy = Busy::Stopping;
-    backend.send(Command::Stop);
+    if let Some(backend) = &s.backend {
+        backend.send(Command::Stop);
+    }
 }
 
-pub fn refresh_listing(s: &mut State) {
-    if s.refresh_folder() {
-        s.copy_status = None;
+pub fn open_settings(s: &mut State) {
+    s.settings_open = true;
+}
+
+pub fn close_settings(s: &mut State) {
+    s.settings_open = false;
+}
+
+pub fn open_onboarding(s: &mut State) {
+    s.settings_open = false;
+    s.onboarding = Some(0);
+    s.onboarding_replay = true;
+}
+
+pub fn dismiss_onboarding(s: &mut State) {
+    s.onboarded = true;
+    s.dirty = true;
+    s.onboarding = None;
+    s.onboarding_replay = false;
+}
+
+pub fn onboarding_next(s: &mut State) {
+    match s.onboarding {
+        Some(step) if step < 3 => s.onboarding = Some(step + 1),
+        Some(_) => dismiss_onboarding(s),
+        None => {}
+    }
+}
+
+pub fn onboarding_back(s: &mut State) {
+    if let Some(step) = s.onboarding {
+        if step > 0 {
+            s.onboarding = Some(step - 1);
+        }
     }
 }
 
@@ -382,6 +585,7 @@ pub fn choose_folder(_s: &mut State, tx: &mut Tx) {
             s.folder = path.to_string_lossy().into_owned();
             s.dirty = true;
             s.banner = None;
+            s.items_fp = 0;
             s.refresh_folder();
         }
         Ok(None) => {}
@@ -389,79 +593,511 @@ pub fn choose_folder(_s: &mut State, tx: &mut Tx) {
     });
 }
 
-pub fn quick_discover(s: &mut State, with_qr: bool) {
-    if s.sharing.is_none() || s.quick.is_none() {
+pub fn choose_files(s: &mut State, tx: &mut Tx) {
+    if s.active_transfer().is_some() || s.quick_pending == Some(QuickPending::Send) {
         return;
     }
-    let Some(backend) = &s.backend else { return };
-    s.send_error = None;
+    if s.send_files.len() >= MAX_SEND_FILES {
+        set_notice(s, "You can send up to 200 files at once.", true);
+        return;
+    }
+    let options = rune::FileDialogOptions {
+        title: "Choose files to send".into(),
+        ..Default::default()
+    };
+    tx.open_files(options, |s: &mut State, result, _tx| match result {
+        Ok(Some(files)) => add_paths(s, &files),
+        Ok(None) => {}
+        Err(e) => set_notice(s, format!("File picker failed: {e}"), true),
+    });
+}
+
+pub fn add_paths(s: &mut State, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut seen_paths: HashSet<PathBuf> = s
+        .send_files
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    let mut seen_names: HashSet<String> = s
+        .send_files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .map(|n| n.to_lowercase())
+        .collect();
+
+    let mut pending: Vec<(PathBuf, u64)> = Vec::new();
+    let mut added = 0usize;
+    let mut folders = 0usize;
+    let mut duplicate: Option<String> = None;
+    let mut over_limit = false;
+    let mut read_error: Option<String> = None;
+
+    for path in paths {
+        let md = match std::fs::metadata(path) {
+            Ok(md) => md,
+            Err(e) => {
+                read_error
+                    .get_or_insert_with(|| format!("Could not add \"{}\": {e}", path.display()));
+                continue;
+            }
+        };
+        if md.is_dir() {
+            folders += 1;
+            continue;
+        }
+        if !md.is_file() {
+            read_error.get_or_insert_with(|| {
+                format!("Could not add \"{}\": not a regular file", path.display())
+            });
+            continue;
+        }
+        let canonical = match std::fs::canonicalize(path) {
+            Ok(canonical) => canonical,
+            Err(e) => {
+                read_error
+                    .get_or_insert_with(|| format!("Could not add \"{}\": {e}", path.display()));
+                continue;
+            }
+        };
+        if seen_paths.contains(&canonical) {
+            continue;
+        }
+        let name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let lower = name.to_lowercase();
+        if seen_names.contains(&lower) {
+            duplicate.get_or_insert(name);
+            continue;
+        }
+        if s.send_files.len() + added >= MAX_SEND_FILES {
+            over_limit = true;
+            continue;
+        }
+        seen_paths.insert(canonical.clone());
+        seen_names.insert(lower);
+        pending.push((canonical, md.len()));
+        added += 1;
+    }
+
+    for (canonical, size) in pending {
+        s.send_files.push(canonical.clone());
+        s.send_sizes.insert(canonical, size);
+    }
+
+    if over_limit {
+        set_notice(s, "You can send up to 200 files at once.", true);
+    } else if let Some(name) = duplicate {
+        set_notice(
+            s,
+            format!("Two files are both named \"{name}\". Rename one or send them separately."),
+            true,
+        );
+    } else if folders > 0 && added == 0 {
+        set_notice(s, "Folders can't be sent. Choose individual files.", true);
+    } else if folders > 0 {
+        let noun = if added == 1 { "file" } else { "files" };
+        set_notice(
+            s,
+            format!("Folders can't be sent. Added {added} {noun} instead."),
+            true,
+        );
+    } else if let Some(err) = read_error {
+        set_notice(s, err, true);
+    } else {
+        clear_notice(s);
+    }
+}
+
+pub fn remove_send_file(s: &mut State, idx: usize) {
+    if idx >= s.send_files.len() {
+        return;
+    }
+    let removed = s.send_files.remove(idx);
+    s.send_sizes.remove(&removed);
+    if s.send_files.is_empty() {
+        s.send_selected = None;
+    }
+    clear_notice(s);
+    maybe_stop_send_only(s);
+}
+
+pub fn clear_send_files(s: &mut State) {
+    s.send_files.clear();
+    s.send_sizes.clear();
+    s.send_selected = None;
+    clear_notice(s);
+    maybe_stop_send_only(s);
+}
+
+/// Stop the send-only engine once there is nothing left to send (and no link
+/// share using the same engine).
+fn maybe_stop_send_only(s: &mut State) {
+    if s.sharing.is_none()
+        && s.quick.is_some()
+        && s.send_files.is_empty()
+        && !s.transfer_active()
+        && s.quick_pending != Some(QuickPending::Send)
+    {
+        if let Some(backend) = &s.backend {
+            backend.send(Command::StopSendOnly);
+        }
+    }
+}
+
+pub fn drop_files(s: &mut State, files: &[PathBuf], _tx: &mut Tx) {
+    if s.tab != Tab::Send || has_modal(s) || files.is_empty() {
+        return;
+    }
+    if s.active_transfer().is_some() || s.quick_pending == Some(QuickPending::Send) {
+        s.dropping_files = false;
+        return;
+    }
+    s.dropping_files = false;
+    add_paths(s, files);
+}
+
+pub fn drop_hover(s: &mut State, over: bool, _tx: &mut Tx) {
+    s.dropping_files = over && s.tab == Tab::Send && !has_modal(s) && s.active_transfer().is_none();
+}
+
+pub fn quick_discover(s: &mut State, with_qr: bool, _tx: &mut Tx) {
+    if !s.quick_share_enabled() || s.send_files.is_empty() {
+        return;
+    }
+    if s.transfer_active()
+        || matches!(
+            s.quick_pending,
+            Some(QuickPending::Send | QuickPending::Cancel)
+        )
+    {
+        return;
+    }
+    if s.backend.is_none() {
+        return;
+    }
+    let device_name = {
+        let trimmed = s.device_input.text.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    clear_notice(s);
     s.quick_pending = Some(if with_qr {
         QuickPending::Qr
     } else {
         QuickPending::Discover
     });
-    backend.send(Command::QuickDiscover { with_qr });
+    s.transfer_dismissed = false;
+    if let Some(backend) = &s.backend {
+        backend.send(Command::QuickDiscover {
+            with_qr,
+            device_name,
+        });
+    }
 }
 
-pub fn quick_stop(s: &mut State) {
-    if s.quick.is_none() {
+pub fn quick_stop(s: &mut State, _tx: &mut Tx) {
+    if s.quick.is_none() || s.backend.is_none() {
         return;
     }
-    let Some(backend) = &s.backend else { return };
     s.quick_pending = Some(QuickPending::Stop);
-    backend.send(Command::QuickStop);
+    if let Some(backend) = &s.backend {
+        backend.send(Command::QuickStop);
+    }
 }
 
-pub fn quick_cancel(s: &mut State) {
-    if s.quick.is_none() {
+pub fn quick_cancel(s: &mut State, _tx: &mut Tx) {
+    if s.quick.is_none() || s.backend.is_none() {
         return;
     }
-    let Some(backend) = &s.backend else { return };
     s.quick_pending = Some(QuickPending::Cancel);
-    backend.send(Command::QuickCancel);
+    if let Some(backend) = &s.backend {
+        backend.send(Command::QuickCancel);
+    }
 }
 
-pub fn quick_send(s: &mut State) {
-    if s.quick_pending.is_some() {
+pub fn quick_send(s: &mut State, _tx: &mut Tx) {
+    if s.quick_pending.is_some() || s.transfer_active() {
         return;
     }
     let Some(device_id) = s.send_selected.clone() else {
-        s.send_error = Some("Choose a nearby device first.".to_string());
+        set_notice(s, "Choose a nearby device first.", true);
         return;
     };
-    if s.send_files.is_empty() {
-        s.send_error = Some("Choose at least one file to send.".to_string());
+    if !s.quick_state.devices.iter().any(|d| d.id == device_id) {
+        set_notice(s, "Choose a nearby device first.", true);
         return;
     }
-    let Some(backend) = &s.backend else { return };
-    s.send_error = None;
-    s.quick_submitted = s.send_files.clone();
+    if s.send_files.is_empty() {
+        set_notice(s, "Choose at least one file to send.", true);
+        return;
+    }
+    if s.backend.is_none() {
+        return;
+    }
+    let files = s.send_files.clone();
+    clear_notice(s);
+    s.quick_submitted = files.clone();
+    s.retry_files = files.clone();
+    s.retry_device = Some(device_id.clone());
     s.quick_pending = Some(QuickPending::Send);
-    backend.send(Command::QuickSend {
-        device_id,
-        paths: s.send_files.clone(),
-    });
+    s.transfer_dismissed = false;
+    if let Some(backend) = &s.backend {
+        backend.send(Command::QuickSend {
+            device_id,
+            paths: files,
+        });
+    }
 }
 
-pub fn quick_choose_files(_s: &mut State, tx: &mut Tx) {
-    let options = rune::FileDialogOptions {
-        title: "Choose files to send with Quick Share".into(),
-        ..Default::default()
-    };
-    tx.open_files(options, |s: &mut State, result, _tx| match result {
-        Ok(Some(files)) => {
-            for path in files {
-                if !s.send_files.contains(&path) {
-                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    s.send_sizes.insert(path.clone(), size);
+pub fn send_more(s: &mut State, _tx: &mut Tx) {
+    s.send_files.clear();
+    s.send_sizes.clear();
+    s.send_selected = None;
+    s.retry_files.clear();
+    s.retry_device = None;
+    s.quick_submitted.clear();
+    s.quick_pending = None;
+    clear_notice(s);
+    s.dropping_files = false;
+    s.transfer_dismissed = true;
+    maybe_stop_send_only(s);
+}
+
+pub fn retry_send(s: &mut State, tx: &mut Tx) {
+    let retry_files = std::mem::take(&mut s.retry_files);
+    let retry_device = s.retry_device.clone();
+    if s.send_files.is_empty() {
+        for path in retry_files {
+            if let Ok(md) = std::fs::metadata(&path) {
+                if md.is_file() && !s.send_files.contains(&path) {
+                    s.send_sizes.insert(path.clone(), md.len());
                     s.send_files.push(path);
                 }
             }
-            s.send_error = None;
         }
-        Ok(None) => {}
-        Err(e) => s.send_error = Some(format!("File picker failed: {e}")),
-    });
+    }
+    s.send_selected = retry_device.filter(|id| s.quick_state.devices.iter().any(|d| &d.id == id));
+    s.retry_files = s.send_files.clone();
+    s.retry_device = s.send_selected.clone();
+    s.quick_submitted.clear();
+    clear_notice(s);
+    let device_still_listed = s.send_selected.is_some();
+    // If the failed transfer is still showing, hide it locally and return to
+    // the devices list without restarting discovery when the target is still
+    // available; otherwise discover again.
+    s.transfer_dismissed = device_still_listed;
+    if !device_still_listed {
+        quick_discover(s, false, tx);
+    }
+}
+
+pub fn select_tab(s: &mut State, tab: Tab) {
+    s.tab = tab;
+    if tab != Tab::Activity {
+        s.reset_confirm = false;
+        s.reset_until = None;
+    }
+    if tab != Tab::Send {
+        s.dropping_files = false;
+    }
+}
+
+pub fn refresh_listing(s: &mut State) {
+    let _ = s.refresh_folder();
+}
+
+pub fn copy_link(s: &mut State, tx: &mut Tx) {
+    let Some(url) = s.sharing.as_ref().map(|info| info.url.clone()) else {
+        return;
+    };
+    tx.copy(url);
+    s.copy_status = Some("Link copied".to_string());
+    s.copy_until = Some(Instant::now() + Duration::from_secs(COPY_SECS));
+}
+
+pub fn open_browser(s: &mut State, tx: &mut Tx) {
+    let Some(url) = s.sharing.as_ref().map(|info| info.url.clone()) else {
+        return;
+    };
+    if let Err(e) = tx.open_url(&url) {
+        s.banner = Some(Banner::error(format!("Could not open the browser: {e}")));
+    }
+}
+
+pub fn reveal_folder(s: &mut State, tx: &mut Tx) {
+    let root = s.active_root();
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    if let Err(e) = tx.reveal_path(&root) {
+        s.banner = Some(Banner::error(format!("Could not reveal the folder: {e}")));
+    }
+}
+
+pub fn reset_stats(s: &mut State, _tx: &mut Tx) {
+    if s.reset_confirm {
+        s.reset_confirm = false;
+        s.reset_until = None;
+        if let Some(backend) = &s.backend {
+            backend.send(Command::ResetStats);
+        }
+        s.stats_snapshot = StatsSnapshot::default();
+        s.stats_fp = s
+            .stats
+            .as_ref()
+            .map(|stats| stats_fingerprint(&stats.snapshot()))
+            .unwrap_or(0);
+    } else {
+        s.reset_confirm = true;
+        s.reset_until = Some(Instant::now() + Duration::from_secs(RESET_CONFIRM_SECS));
+    }
+}
+
+pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let is_escape = matches!(ev.key, Key::Escape) && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+
+    if has_modal(s) {
+        if !is_escape {
+            return false;
+        }
+        if s.onboarding.is_some() {
+            dismiss_onboarding(s);
+        } else {
+            s.settings_open = false;
+            if s.reset_confirm {
+                s.reset_confirm = false;
+                s.reset_until = None;
+            }
+        }
+        return true;
+    }
+
+    if is_escape {
+        if s.reset_confirm {
+            s.reset_confirm = false;
+            s.reset_until = None;
+            return true;
+        }
+        return false;
+    }
+
+    if is_guide_shortcut(ev, tx) {
+        open_onboarding(s);
+        return true;
+    }
+
+    if chord_matches("mod+,", ev, tx) {
+        open_settings(s);
+        return true;
+    }
+
+    let mod_return = chord_matches("mod+enter", ev, tx) || chord_matches("mod+return", ev, tx);
+    if mod_return {
+        match s.tab {
+            Tab::Send => {
+                if can_send(s) {
+                    quick_send(s, tx);
+                    return true;
+                }
+                return false;
+            }
+            Tab::ShareLink => {
+                if s.busy != Busy::Idle {
+                    return false;
+                }
+                if s.sharing.is_some() {
+                    stop_share(s, tx);
+                    return true;
+                }
+                if !s.folder.trim().is_empty() {
+                    start_share(s, tx);
+                    return true;
+                }
+                return false;
+            }
+            Tab::Activity => return false,
+        }
+    }
+
+    if chord_matches("mod+o", ev, tx) {
+        if s.tab == Tab::Send
+            && s.active_transfer().is_none()
+            && s.quick_pending != Some(QuickPending::Send)
+            && s.send_files.len() < MAX_SEND_FILES
+        {
+            choose_files(s, tx);
+            return true;
+        }
+        return false;
+    }
+
+    if chord_matches("mod+d", ev, tx) {
+        if s.tab == Tab::Send
+            && !s.send_files.is_empty()
+            && s.quick_share_enabled()
+            && !s.transfer_active()
+            && !matches!(
+                s.quick_pending,
+                Some(QuickPending::Send | QuickPending::Cancel)
+            )
+        {
+            quick_discover(s, false, tx);
+            return true;
+        }
+        return false;
+    }
+
+    if chord_matches("mod+c", ev, tx) {
+        if s.tab == Tab::ShareLink && s.sharing.is_some() && !tx.text_focused() {
+            copy_link(s, tx);
+            return true;
+        }
+        return false;
+    }
+
+    if chord_matches("mod+r", ev, tx) {
+        if s.tab == Tab::ShareLink && s.sharing.is_some() {
+            refresh_listing(s);
+            return true;
+        }
+        return false;
+    }
+
+    false
+}
+
+fn chord_matches(spec: &str, ev: &KeyEvent, tx: &Tx) -> bool {
+    Chord::parse(spec).is_ok_and(|chord| chord.matches_tx(ev, tx))
+}
+
+fn is_guide_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+    chord_matches("mod+shift+/", ev, tx)
+        || (ev.mods.cmd && ev.mods.shift && matches!(ev.key, Key::Command('?') | Key::Command('/')))
+}
+
+fn can_send(s: &State) -> bool {
+    if s.send_files.is_empty() || s.transfer_active() {
+        return false;
+    }
+    if matches!(
+        s.quick_pending,
+        Some(QuickPending::Send | QuickPending::Cancel)
+    ) {
+        return false;
+    }
+    let Some(id) = s.send_selected.as_ref() else {
+        return false;
+    };
+    s.quick_state.devices.iter().any(|d| &d.id == id)
 }
 
 // ---------------------------------------------------------------------------
@@ -470,39 +1106,71 @@ pub fn quick_choose_files(_s: &mut State, tx: &mut Tx) {
 
 fn handle_event(s: &mut State, ev: Event) {
     match ev {
-        Event::Started { info, quick } => {
+        Event::Started { info, quick, stats } => {
+            let had_active_send = s.transfer_active();
+            let stats_snapshot = stats.snapshot();
+            let stats_fp = stats_fingerprint(&stats_snapshot);
             s.busy = Busy::Idle;
-            s.quick_state = quick
+            s.sharing = Some(*info);
+            s.quick = quick;
+            s.quick_state = s
+                .quick
                 .as_ref()
                 .map(|q| q.snapshot())
                 .unwrap_or_else(QuickStateView::unavailable);
-            s.quick_fp = quick_fingerprint(&s.quick_state);
-            s.sharing = Some(*info);
-            s.quick = quick;
+            s.quick_fp = s
+                .quick
+                .as_ref()
+                .map(|_| quick_fingerprint(&s.quick_state))
+                .unwrap_or(0);
+            s.stats = Some(stats);
+            s.stats_snapshot = stats_snapshot;
+            s.stats_fp = stats_fp;
             s.qr_image = None;
             s.qr_settled = false;
             s.quick_qr_url = None;
             s.quick_qr_image = None;
             s.quick_qr_settled = false;
             s.quick_pending = None;
-            s.send_files.clear();
-            s.send_sizes.clear();
-            s.send_selected = None;
             s.quick_submitted.clear();
-            s.send_error = None;
+            if had_active_send {
+                s.retry_files.clear();
+                s.retry_device = None;
+                set_notice(s, "Transfer cancelled because link sharing started.", false);
+            }
+            s.send_notice = None;
+            s.notice_until = None;
+            s.dropping_files = false;
+            s.transfer_dismissed = false;
             s.copy_status = None;
+            s.copy_until = None;
             s.banner = None;
             s.items_fp = 0;
             s.frozen_listing = false;
             s.folder_scan_inflight = false;
+            s.last_folder_scan = None;
             s.refresh_folder();
+            if had_active_send {
+                set_notice(s, "Transfer cancelled because link sharing started.", false);
+            }
         }
         Event::StartFailed(msg) => {
             s.busy = Busy::Idle;
+            s.quick = None;
+            s.quick_state = QuickStateView::unavailable();
+            s.quick_fp = 0;
+            s.quick_pending = None;
+            s.transfer_dismissed = false;
             s.banner = Some(Banner::error(msg));
         }
         Event::Stopped => {
+            if let Some(stats) = &s.stats {
+                let snap = stats.snapshot();
+                s.stats_fp = stats_fingerprint(&snap);
+                s.stats_snapshot = snap;
+            }
             s.busy = Busy::Idle;
+            s.stats = None;
             s.sharing = None;
             s.quick = None;
             s.quick_state = QuickStateView::unavailable();
@@ -513,25 +1181,43 @@ fn handle_event(s: &mut State, ev: Event) {
             s.quick_qr_image = None;
             s.quick_qr_settled = false;
             s.quick_pending = None;
-            s.send_files.clear();
-            s.send_sizes.clear();
-            s.send_selected = None;
             s.quick_submitted.clear();
-            s.send_error = None;
+            s.dropping_files = false;
+            s.transfer_dismissed = false;
             s.copy_status = None;
+            s.copy_until = None;
             s.banner = None;
             s.items_fp = 0;
+            s.frozen_listing = false;
             s.folder_scan_inflight = false;
+            s.last_folder_scan = None;
             s.refresh_folder();
+        }
+        Event::QuickStopped => {
+            s.quick = None;
+            s.quick_state = QuickStateView::unavailable();
+            s.quick_fp = 0;
+            s.quick_pending = None;
+            s.quick_qr_url = None;
+            s.quick_qr_image = None;
+            s.quick_qr_settled = false;
+        }
+        Event::QuickReady { quick, stats } => {
+            let snapshot = quick.snapshot();
+            let stats_snapshot = stats.snapshot();
+            s.quick_fp = quick_fingerprint(&snapshot);
+            s.quick_state = snapshot;
+            s.quick = Some(quick);
+            s.stats_fp = stats_fingerprint(&stats_snapshot);
+            s.stats_snapshot = stats_snapshot;
+            s.stats = Some(stats);
+            s.transfer_dismissed = false;
         }
         Event::QuickResult(result) => {
             let pending = s.quick_pending.take();
             match result {
                 Ok(()) => {
-                    s.send_error = None;
                     if pending == Some(QuickPending::Send) {
-                        // Only remove the files that were actually submitted;
-                        // anything added while the start was in flight stays.
                         let submitted = std::mem::take(&mut s.quick_submitted);
                         s.send_files.retain(|p| !submitted.contains(p));
                         for p in &submitted {
@@ -539,12 +1225,19 @@ fn handle_event(s: &mut State, ev: Event) {
                         }
                         s.send_selected = None;
                     }
+                    s.quick_submitted.clear();
+                    clear_notice(s);
+                    s.transfer_dismissed = false;
                 }
                 Err(e) => {
                     s.quick_submitted.clear();
-                    s.send_error = Some(e);
+                    set_notice(s, e, true);
                 }
             }
+        }
+        Event::StatsReset => {
+            s.stats_snapshot = StatsSnapshot::default();
+            s.stats_fp = 0;
         }
     }
 }
@@ -563,6 +1256,36 @@ pub fn setup(s: &mut State, waker: Waker) {
         let (tx, rx) = std::sync::mpsc::channel();
         s.folder_tx = Some(tx);
         s.folder_rx = Some(rx);
+    }
+}
+
+fn apply_folder_scan(s: &mut State, scan: FolderScan) -> bool {
+    if scan.root != s.active_root() || scan.include_hidden != s.active_include_hidden() {
+        return false;
+    }
+    match scan.result {
+        Ok(items) => {
+            let fp = items_fingerprint(&items);
+            if fp != s.items_fp || s.items_error.is_some() {
+                s.items = items;
+                s.items_error = None;
+                s.items_fp = fp;
+                true
+            } else {
+                false
+            }
+        }
+        Err(e) => {
+            let msg = format!("Cannot read this folder: {e}");
+            if s.items_error.as_deref() != Some(msg.as_str()) || !s.items.is_empty() {
+                s.items.clear();
+                s.items_error = Some(msg);
+                s.items_fp = 0;
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 
@@ -611,28 +1334,8 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     };
     for scan in scans {
         s.folder_scan_inflight = false;
-        if scan.root != s.active_root() || scan.include_hidden != s.active_include_hidden() {
-            continue;
-        }
-        match scan.result {
-            Ok(items) => {
-                let fp = items_fingerprint(&items);
-                if fp != s.items_fp || s.items_error.is_some() {
-                    s.items = items;
-                    s.items_error = None;
-                    s.items_fp = fp;
-                    changed = true;
-                }
-            }
-            Err(e) => {
-                let msg = format!("Cannot read this folder: {e}");
-                if s.items_error.as_deref() != Some(msg.as_str()) || !s.items.is_empty() {
-                    s.items.clear();
-                    s.items_error = Some(msg);
-                    s.items_fp = 0;
-                    changed = true;
-                }
-            }
+        if apply_folder_scan(s, scan) {
+            changed = true;
         }
     }
 
@@ -641,8 +1344,8 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         s.current_settings().save();
     }
 
+    // Decode the browser-share QR from the SVG the session produced.
     if let Some(info) = s.sharing.clone() {
-        // Decode the browser-share QR from the SVG the session produced.
         if s.qr_image.is_none() {
             if let Some(cache) = &s.cache {
                 s.qr_image = Some(cache.load(info.qr_svg.clone().into_bytes()));
@@ -658,96 +1361,140 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
+    }
 
-        if let Some(quick) = &s.quick {
-            let snap = quick.snapshot();
-            let fp = quick_fingerprint(&snap);
-            if fp != s.quick_fp {
-                s.quick_fp = fp;
-                s.quick_state = snap;
-                changed = true;
-            }
-            if let Some(sel) = &s.send_selected {
-                if !s.quick_state.devices.iter().any(|d| &d.id == sel) {
+    // Poll the Quick Share engine, whether it belongs to a link share or a
+    // send-only session.
+    if let Some(quick) = s.quick.clone() {
+        let snapshot = quick.snapshot();
+        let fp = quick_fingerprint(&snapshot);
+        if fp != s.quick_fp {
+            s.quick_fp = fp;
+            s.quick_state = snapshot;
+            changed = true;
+        }
+        if let Some(selected) = s.send_selected.clone() {
+            let listed = s.quick_state.devices.iter().any(|d| d.id == selected);
+            if !listed {
+                let transient = s.quick_state.discovering || s.quick_pending.is_some();
+                if !(transient && s.quick_state.devices.is_empty()) {
                     s.send_selected = None;
                     changed = true;
                 }
             }
-
-            match s.quick_state.qr_url.clone() {
-                Some(url) => {
-                    if s.quick_qr_url.as_deref() != Some(url.as_str()) {
-                        s.quick_qr_url = Some(url.clone());
-                        s.quick_qr_image = None;
-                        s.quick_qr_settled = false;
-                        if let (Some(cache), Ok(svg)) = (&s.cache, render_svg(&url)) {
-                            s.quick_qr_image = Some(cache.load(svg.into_bytes()));
-                        }
-                        changed = true;
+        }
+        match s.quick_state.qr_url.clone() {
+            Some(url) => {
+                if s.quick_qr_url.as_deref() != Some(url.as_str()) {
+                    s.quick_qr_url = Some(url.clone());
+                    s.quick_qr_image = None;
+                    s.quick_qr_settled = false;
+                    if let (Some(cache), Ok(svg)) = (&s.cache, render_svg(&url)) {
+                        s.quick_qr_image = Some(cache.load(svg.into_bytes()));
                     }
-                    if !s.quick_qr_settled {
-                        if let Some(img) = &s.quick_qr_image {
-                            if img.size().is_some() || img.error().is_some() {
-                                s.quick_qr_settled = true;
-                                changed = true;
-                            }
-                        }
-                    }
+                    changed = true;
                 }
-                None => {
-                    if s.quick_qr_url.is_some() {
-                        s.quick_qr_url = None;
-                        s.quick_qr_image = None;
-                        s.quick_qr_settled = false;
-                        changed = true;
+                if !s.quick_qr_settled {
+                    if let Some(img) = &s.quick_qr_image {
+                        if img.size().is_some() || img.error().is_some() {
+                            s.quick_qr_settled = true;
+                            changed = true;
+                        }
                     }
                 }
             }
-        }
-
-        if !s.frozen_listing && !s.folder_scan_inflight {
-            let due = s
-                .last_folder_scan
-                .is_none_or(|at| at.elapsed() >= Duration::from_millis(800));
-            if due {
-                if let (Some(tx), Some(waker)) = (s.folder_tx.clone(), s.waker.clone()) {
-                    let root = s.active_root();
-                    let include_hidden = s.active_include_hidden();
-                    s.folder_scan_inflight = true;
-                    s.last_folder_scan = Some(Instant::now());
-                    let send_tx = tx.clone();
-                    let spawned = rune::task::spawn("lanslice-gui list folder", move || {
-                        let result = list_folder(&root, include_hidden);
-                        let _ = send_tx.send(FolderScan {
-                            root,
-                            include_hidden,
-                            result,
-                        });
-                        waker();
-                    });
-                    if spawned.is_err() {
-                        // Could not get a worker thread: fall back to a direct
-                        // scan rather than never refreshing the list.
-                        let root = s.active_root();
-                        let include_hidden = s.active_include_hidden();
-                        let _ = tx.send(FolderScan {
-                            root: root.clone(),
-                            include_hidden,
-                            result: list_folder(&root, include_hidden),
-                        });
-                    }
-                } else if s.refresh_folder() {
+            None => {
+                if s.quick_qr_url.is_some() {
+                    s.quick_qr_url = None;
+                    s.quick_qr_image = None;
+                    s.quick_qr_settled = false;
                     changed = true;
                 }
             }
         }
+    }
 
-        let hot = s.quick_state.discovering
-            || s.quick_state.transfer.as_ref().is_some_and(|t| !t.done)
-            || s.quick_qr_url.is_some()
-            || !s.qr_settled;
-        let interval = if hot { 250 } else { 900 };
-        tx.wake_after_key(WAKE_POLL, Duration::from_millis(interval));
+    // Poll session stats while an engine is attached.
+    if let Some(stats) = s.stats.clone() {
+        let snapshot = stats.snapshot();
+        let fp = stats_fingerprint(&snapshot);
+        if fp != s.stats_fp {
+            s.stats_fp = fp;
+            s.stats_snapshot = snapshot;
+            changed = true;
+        }
+    }
+
+    // Auto-refresh the folder listing while a share link is active.
+    if s.sharing.is_some() && !s.frozen_listing && !s.folder_scan_inflight {
+        let due = s
+            .last_folder_scan
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(800));
+        if due {
+            if let (Some(folder_tx), Some(waker)) = (s.folder_tx.clone(), s.waker.clone()) {
+                let root = s.active_root();
+                let include_hidden = s.active_include_hidden();
+                s.folder_scan_inflight = true;
+                s.last_folder_scan = Some(Instant::now());
+                let send_tx = folder_tx.clone();
+                let scan_root = root.clone();
+                let spawned = rune::task::spawn("lanslice-gui list folder", move || {
+                    let result = list_folder(&scan_root, include_hidden);
+                    let _ = send_tx.send(FolderScan {
+                        root: scan_root,
+                        include_hidden,
+                        result,
+                    });
+                    waker();
+                });
+                if spawned.is_err() {
+                    // Could not get a worker thread: scan directly instead of
+                    // never refreshing the list.
+                    s.folder_scan_inflight = false;
+                    let result = list_folder(&root, include_hidden);
+                    if apply_folder_scan(
+                        s,
+                        FolderScan {
+                            root,
+                            include_hidden,
+                            result,
+                        },
+                    ) {
+                        changed = true;
+                    }
+                }
+            } else if s.refresh_folder() {
+                changed = true;
+            }
+        }
+    }
+
+    // Clear timed notices and confirmations.
+    let now = Instant::now();
+    if s.notice_until.is_some_and(|until| now >= until) {
+        s.notice_until = None;
+        if s.send_notice.take().is_some() {
+            changed = true;
+        }
+    }
+    if s.copy_until.is_some_and(|until| now >= until) {
+        s.copy_until = None;
+        if s.copy_status.take().is_some() {
+            changed = true;
+        }
+    }
+    if s.reset_until.is_some_and(|until| now >= until) {
+        s.reset_until = None;
+        if s.reset_confirm {
+            s.reset_confirm = false;
+            changed = true;
+        }
+    }
+
+    let timers_pending =
+        s.notice_until.is_some() || s.copy_until.is_some() || s.reset_until.is_some();
+    if s.sharing.is_some() || s.quick.is_some() || timers_pending || s.folder_scan_inflight {
+        tx.wake_after_key(WAKE_POLL, Duration::from_millis(POLL_MS));
     } else {
         tx.cancel_wake(WAKE_POLL);
     }
@@ -760,6 +1507,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
 // ---------------------------------------------------------------------------
 
 const DEMO_URL: &str = "http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/";
+const DEMO_FOLDER: &str = "~/Downloads";
 
 fn demo_items() -> Vec<FolderItem> {
     vec![
@@ -804,7 +1552,7 @@ fn demo_items() -> Vec<FolderItem> {
 
 fn demo_share(quick_ready: bool) -> ShareInfo {
     ShareInfo {
-        root: PathBuf::from("/Users/you/Downloads"),
+        root: PathBuf::from(DEMO_FOLDER),
         folder_name: "Downloads".into(),
         token: "7Hk2mQ9vR4xLpN8sT1wYzA".into(),
         url: DEMO_URL.into(),
@@ -822,18 +1570,214 @@ fn demo_share(quick_ready: bool) -> ShareInfo {
     }
 }
 
+fn demo_devices() -> Vec<DeviceView> {
+    vec![
+        DeviceView {
+            id: "pixel-9".into(),
+            name: "Pixel 9".into(),
+            label: "Pixel 9".into(),
+            kind: "lan",
+        },
+        DeviceView {
+            id: "pixel-7a".into(),
+            name: "Pixel 7a".into(),
+            label: "Pixel 7a [QR]".into(),
+            kind: "qr",
+        },
+    ]
+}
+
+fn demo_history_entry(
+    id: &str,
+    kind: TransferKind,
+    name: &str,
+    files: u64,
+    bytes: u64,
+    duration_secs: f64,
+) -> HistoryEntryView {
+    HistoryEntryView {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        files,
+        bytes,
+        duration_secs,
+        speed_bps: if duration_secs > 0.0 {
+            bytes as f64 / duration_secs
+        } else {
+            0.0
+        },
+        ok: true,
+        cancelled: false,
+        finished_unix_ms: 1_797_430_000_000,
+    }
+}
+
+fn demo_series() -> Vec<f64> {
+    let mut series = Vec::with_capacity(60);
+    for i in 0..60 {
+        if i == 44 {
+            series.push(22_400_000.0);
+        } else {
+            let d = (i as i64 - 44).abs().min(40) as u64;
+            let envelope = 4_000_000 + (16_000_000 * (40 - d)) / 40;
+            let jitter = ((i as u64 * 37 + 11) % 15) * 100_000;
+            let v = (envelope + jitter).min(22_300_000);
+            series.push((v / 100_000) as f64 * 100_000.0);
+        }
+    }
+    series
+}
+
+fn demo_activity_snapshot() -> StatsSnapshot {
+    let directions = vec![
+        DirectionStats {
+            kind: TransferKind::BrowserUpload,
+            files: 5,
+            bytes: 82_400_000,
+        },
+        DirectionStats {
+            kind: TransferKind::BrowserDownload,
+            files: 2,
+            bytes: 34_100_000,
+        },
+        DirectionStats {
+            kind: TransferKind::QuickSend,
+            files: 3,
+            bytes: 96_000_000,
+        },
+        DirectionStats {
+            kind: TransferKind::QuickReceive,
+            files: 2,
+            bytes: 36_100_000,
+        },
+    ];
+    let active = vec![ActiveTransferView {
+        id: "quick-send-active".into(),
+        kind: TransferKind::QuickSend,
+        name: "Pixel 9".into(),
+        files: 2,
+        done_bytes: 18_200_000,
+        total_bytes: Some(36_400_000),
+        speed_bps: 18_200_000.0,
+        eta_secs: Some(1.0),
+        percent: Some(50.0),
+        elapsed_secs: 1.0,
+    }];
+    let history = vec![
+        demo_history_entry(
+            "hist-1",
+            TransferKind::BrowserUpload,
+            "IMG_2041.HEIC",
+            1,
+            18_200_000,
+            2.1,
+        ),
+        demo_history_entry(
+            "hist-2",
+            TransferKind::QuickReceive,
+            "Pixel 7a",
+            2,
+            36_100_000,
+            3.0,
+        ),
+        demo_history_entry(
+            "hist-3",
+            TransferKind::BrowserDownload,
+            "report.pdf",
+            1,
+            19_800_000,
+            1.9,
+        ),
+        demo_history_entry(
+            "hist-4",
+            TransferKind::QuickSend,
+            "Pixel 9",
+            3,
+            96_000_000,
+            5.4,
+        ),
+        demo_history_entry(
+            "hist-5",
+            TransferKind::BrowserUpload,
+            "clip.mp4",
+            1,
+            21_400_000,
+            2.4,
+        ),
+        demo_history_entry(
+            "hist-6",
+            TransferKind::BrowserUpload,
+            "design-spec.pdf",
+            1,
+            12_800_000,
+            1.7,
+        ),
+        demo_history_entry(
+            "hist-7",
+            TransferKind::BrowserDownload,
+            "archive.zip",
+            1,
+            14_300_000,
+            1.5,
+        ),
+        demo_history_entry(
+            "hist-8",
+            TransferKind::BrowserUpload,
+            "cover.png",
+            1,
+            15_600_000,
+            1.8,
+        ),
+        demo_history_entry(
+            "hist-9",
+            TransferKind::BrowserUpload,
+            "budget.xlsx",
+            1,
+            14_400_000,
+            1.7,
+        ),
+    ];
+    StatsSnapshot {
+        elapsed_secs: 18.0,
+        total_files: 12,
+        total_bytes: 248_600_000,
+        files_per_sec: 0.67,
+        current_bps: 18_200_000.0,
+        average_bps: 13_800_000.0,
+        peak_bps: 22_400_000.0,
+        directions,
+        active,
+        history,
+        series: demo_series(),
+    }
+}
+
 fn scene_idle(s: &mut State) {
-    s.folder = "/Users/you/Downloads".into();
+    s.tab = Tab::Send;
+    s.settings_open = false;
+    s.onboarding = None;
+    s.onboarding_replay = false;
+    s.reset_confirm = false;
+    s.folder = DEMO_FOLDER.into();
     s.device_input = TextEdit::new("");
     s.port_input = TextEdit::new("");
     s.limit_input = TextEdit::new("");
     s.read_only = false;
     s.include_hidden = false;
     s.quick_share = true;
+    s.onboarded = true;
     s.dirty = false;
     s.sharing = None;
     s.quick = None;
     s.quick_state = QuickStateView::unavailable();
+    s.stats = None;
+    s.stats_snapshot = StatsSnapshot::default();
+    s.qr_image = None;
+    s.qr_settled = false;
+    s.quick_qr_url = None;
+    s.quick_qr_image = None;
+    s.quick_qr_settled = false;
     s.items = demo_items();
     s.items_error = None;
     s.items_fp = 1;
@@ -841,42 +1785,54 @@ fn scene_idle(s: &mut State) {
     s.send_files.clear();
     s.send_sizes.clear();
     s.send_selected = None;
-    s.quick_submitted.clear();
     s.quick_pending = None;
-    s.send_error = None;
+    s.send_notice = None;
+    s.dropping_files = false;
+    s.retry_files.clear();
+    s.retry_device = None;
     s.busy = Busy::Idle;
     s.banner = None;
     s.copy_status = None;
+
+    s.backend = None;
+    s.cache = None;
+    s.waker = None;
+    s.folder_tx = None;
+    s.folder_rx = None;
+    s.folder_scan_inflight = false;
+    s.last_folder_scan = None;
+    s.stats_fp = 0;
+    s.quick_fp = 0;
+    s.quick_submitted.clear();
+    s.notice_until = None;
+    s.copy_until = None;
+    s.reset_until = None;
+    s.transfer_dismissed = false;
+}
+
+fn scene_onboarding(s: &mut State) {
+    scene_idle(s);
+    s.onboarded = false;
+    s.onboarding = Some(0);
+    s.onboarding_replay = false;
 }
 
 fn scene_sharing(s: &mut State) {
     scene_idle(s);
+    s.tab = Tab::ShareLink;
     s.sharing = Some(demo_share(true));
-    s.quick_state = QuickStateView {
-        available: true,
-        discovering: true,
-        qr_url: None,
-        devices: vec![
-            lanslice::quick::DeviceView {
-                id: "pixel-9".into(),
-                name: "Pixel 9".into(),
-                label: "Pixel 9".into(),
-                kind: "lan",
-            },
-            lanslice::quick::DeviceView {
-                id: "pixel-7a".into(),
-                name: "Pixel 7a".into(),
-                label: "Pixel 7a [QR]".into(),
-                kind: "qr",
-            },
-        ],
-        transfer: None,
-    };
-    s.quick_fp = 1;
 }
 
 fn scene_send(s: &mut State) {
-    scene_sharing(s);
+    scene_idle(s);
+    s.tab = Tab::Send;
+    s.quick_state = QuickStateView {
+        available: true,
+        discovering: false,
+        qr_url: None,
+        devices: demo_devices(),
+        transfer: None,
+    };
     s.send_files = vec![
         PathBuf::from("/Users/you/Downloads/invoice-2026-12.pdf"),
         PathBuf::from("/Users/you/Downloads/archive.zip"),
@@ -890,36 +1846,22 @@ fn scene_send(s: &mut State) {
         18_642_944,
     );
     s.send_selected = Some("pixel-9".into());
-    s.quick_state.discovering = false;
-    s.quick_state.devices.clear();
-    s.quick_state.transfer = Some(lanslice::quick::TransferView {
-        id: "pixel-9".into(),
-        device_name: "Pixel 9".into(),
-        label: "Pixel 9".into(),
-        state: "sending",
-        done: false,
-        ok: false,
-        pin: Some("482913".into()),
-        files: vec![
-            lanslice::quick::TransferFileView {
-                path: "invoice-2026-12.pdf".into(),
-                name: "invoice-2026-12.pdf".into(),
-                size: 254_812,
-            },
-            lanslice::quick::TransferFileView {
-                path: "archive.zip".into(),
-                name: "archive.zip".into(),
-                size: 18_642_944,
-            },
-        ],
-        total_bytes: 18_897_756,
-        sent_bytes: 9_100_000,
-        error: None,
-    });
+}
+
+fn scene_activity(s: &mut State) {
+    scene_idle(s);
+    s.tab = Tab::Activity;
+    s.sharing = Some(demo_share(true));
+    s.stats = None;
+    s.stats_snapshot = demo_activity_snapshot();
+}
+
+fn scene_settings(s: &mut State) {
+    scene_sharing(s);
+    s.settings_open = true;
 }
 
 fn main() {
-    rune::prewarm_gpu();
     let mut spec = AppSpec::<State> {
         fonts: &[
             include_bytes!("../../web/assets/fonts/manrope-latin.woff2"),
@@ -928,36 +1870,284 @@ fn main() {
         families: ("Manrope", "JetBrains Mono"),
         scenes: &[
             ("idle", scene_idle),
-            ("sharing", scene_sharing),
             ("send", scene_send),
+            ("sharing", scene_sharing),
+            ("activity", scene_activity),
+            ("onboarding", scene_onboarding),
+            ("settings", scene_settings),
         ],
         setup: Some(setup),
         poll: Some(poll),
         ..AppSpec::new("lanslice", (1080.0, 820.0), State::default, ui::view)
     };
     spec.min_size = Some((900.0, 640.0));
-    rune::run(spec);
+    rune::prewarm_gpu();
+    rune::App::new(spec)
+        .titlebar(rune::Titlebar::new(40.0))
+        .on_key_capture(keys)
+        .run();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::Mods;
+
+    fn key_event(key: Key, mods: Mods) -> KeyEvent {
+        KeyEvent { key, mods }
+    }
 
     #[test]
     fn scene_states_have_deterministic_summaries() {
         let mut s = State::default();
-        scene_idle(&mut s);
-        let (files, dirs, _) = s.counts();
-        assert_eq!((files, dirs), (4, 2));
-        assert!(s.sharing.is_none());
 
-        scene_sharing(&mut s);
-        assert!(s.sharing.is_some());
-        assert_eq!(s.quick_state.devices.len(), 2);
+        scene_idle(&mut s);
+        assert_eq!(s.tab, Tab::Send);
+        assert!(s.onboarded);
+        assert!(s.onboarding.is_none());
+        assert!(!s.settings_open);
+        assert!(!s.read_only);
+        assert!(!s.include_hidden);
+        assert!(s.quick_share);
+        assert_eq!(s.folder, DEMO_FOLDER);
+        assert_eq!(s.active_folder_name(), "Downloads");
+        assert_eq!(s.active_path_label(), "~/Downloads");
+        assert_eq!(s.counts(), (4, 2, 22_183_688));
+        assert!(s.sharing.is_none());
+        assert!(s.quick.is_none());
+        assert!(s.frozen_listing);
+        assert!(s.send_files.is_empty());
+        assert_eq!(s.stats_snapshot.total_files, 0);
 
         scene_send(&mut s);
-        let t = s.quick_state.transfer.as_ref().unwrap();
-        assert_eq!(t.state, "sending");
-        assert_eq!(t.pin.as_deref(), Some("482913"));
+        assert_eq!(s.tab, Tab::Send);
+        assert!(s.sharing.is_none());
+        assert!(s.onboarding.is_none());
+        assert!(s.onboarded);
+        assert!(s.quick_state.available);
+        assert!(!s.quick_state.discovering);
+        assert_eq!(s.quick_state.devices.len(), 2);
+        assert_eq!(s.quick_state.devices[0].id, "pixel-9");
+        assert_eq!(s.quick_state.devices[1].kind, "qr");
+        assert_eq!(s.send_selected.as_deref(), Some("pixel-9"));
+        assert_eq!(s.send_files.len(), 2);
+        assert_eq!(s.send_total_bytes(), 18_897_756);
+        assert!(s.active_transfer().is_none());
+
+        scene_sharing(&mut s);
+        assert_eq!(s.tab, Tab::ShareLink);
+        assert_eq!(s.sharing.as_ref().unwrap().url, DEMO_URL);
+        assert!(s.sharing.as_ref().unwrap().quick_ready);
+        assert_eq!(s.sharing.as_ref().unwrap().port, 45120);
+        assert_eq!(s.sharing.as_ref().unwrap().iface.as_deref(), Some("en0"));
+        assert_eq!(s.counts(), (4, 2, 22_183_688));
+        assert_eq!(s.items.len(), 6);
+        assert!(s.quick.is_none());
+        assert!(s.copy_status.is_none());
+
+        scene_activity(&mut s);
+        assert_eq!(s.tab, Tab::Activity);
+        assert!(s.sharing.is_some());
+        assert!(s.quick.is_none());
+        assert!(s.stats.is_none());
+        let snap = &s.stats_snapshot;
+        assert_eq!(snap.total_files, 12);
+        assert_eq!(snap.total_bytes, 248_600_000);
+        assert!((snap.files_per_sec - 0.67).abs() < 1e-9);
+        assert!((snap.average_bps - 13_800_000.0).abs() < 1e-6);
+        assert!((snap.peak_bps - 22_400_000.0).abs() < 1e-6);
+        assert!((snap.current_bps - 18_200_000.0).abs() < 1e-6);
+        assert_eq!(snap.series.len(), 60);
+        assert_eq!(
+            snap.series.iter().cloned().fold(f64::MIN, f64::max),
+            snap.peak_bps
+        );
+        assert_eq!(snap.active.len(), 1);
+        assert_eq!(snap.active[0].kind, TransferKind::QuickSend);
+        assert_eq!(snap.active[0].name, "Pixel 9");
+        assert_eq!(snap.active[0].eta_secs, Some(1.0));
+        assert_eq!(snap.directions.len(), 4);
+        assert_eq!(snap.directions[0].files, 5);
+        assert_eq!(snap.directions[0].bytes, 82_400_000);
+        assert_eq!(snap.directions[1].files, 2);
+        assert_eq!(snap.directions[1].bytes, 34_100_000);
+        assert_eq!(snap.directions[2].files, 3);
+        assert_eq!(snap.directions[2].bytes, 96_000_000);
+        assert_eq!(snap.directions[3].files, 2);
+        assert_eq!(snap.directions[3].bytes, 36_100_000);
+        assert_eq!(snap.history.len(), 9);
+        let history_files = |kind: TransferKind| -> u64 {
+            snap.history
+                .iter()
+                .filter(|h| h.kind == kind)
+                .map(|h| h.files)
+                .sum()
+        };
+        let history_bytes = |kind: TransferKind| -> u64 {
+            snap.history
+                .iter()
+                .filter(|h| h.kind == kind)
+                .map(|h| h.bytes)
+                .sum()
+        };
+        for direction in &snap.directions {
+            assert_eq!(history_files(direction.kind), direction.files);
+            assert_eq!(history_bytes(direction.kind), direction.bytes);
+        }
+        assert_eq!(snap.history[3].kind, TransferKind::QuickSend);
+        assert_eq!(snap.history[3].name, "Pixel 9");
+
+        scene_onboarding(&mut s);
+        assert_eq!(s.tab, Tab::Send);
+        assert!(!s.onboarded);
+        assert_eq!(s.onboarding, Some(0));
+        assert!(!s.onboarding_replay);
+        assert!(!s.settings_open);
+        assert!(s.sharing.is_none());
+
+        scene_settings(&mut s);
+        assert!(s.settings_open);
+        assert_eq!(s.tab, Tab::ShareLink);
+        assert!(s.sharing.is_some());
+        assert!(s.onboarded);
+        assert!(s.onboarding.is_none());
+        assert_eq!(s.folder, DEMO_FOLDER);
+        assert!(!s.read_only);
+        assert!(s.quick_share);
+    }
+
+    #[test]
+    fn add_paths_validates_and_reports_notices() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&a, b"hello").unwrap();
+        std::fs::write(&b, b"world!").unwrap();
+
+        add_paths(&mut s, &[a.clone(), a.clone(), b.clone()]);
+        assert_eq!(s.send_files.len(), 2);
+        assert_eq!(s.send_total_bytes(), 11);
+        assert!(s.send_notice.is_none());
+        assert_eq!(s.send_files[0], std::fs::canonicalize(&a).unwrap());
+
+        // Duplicate basename case-insensitive. Put the file in a subfolder so
+        // macOS's case-insensitive filesystem keeps both paths distinct.
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let upper = sub.join("A.txt");
+        std::fs::write(&upper, b"x").unwrap();
+        add_paths(&mut s, &[upper]);
+        assert_eq!(s.send_files.len(), 2);
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "Two files are both named \"A.txt\". Rename one or send them separately."
+        );
+        assert!(s.send_notice.as_ref().unwrap().is_error);
+        assert!(s.notice_until.is_some());
+
+        // Folder only.
+        remove_send_file(&mut s, 0);
+        remove_send_file(&mut s, 0);
+        add_paths(&mut s, std::slice::from_ref(&sub));
+        assert!(s.send_files.is_empty());
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "Folders can't be sent. Choose individual files."
+        );
+
+        // Mixed folder and file.
+        add_paths(&mut s, &[sub, a.clone()]);
+        assert_eq!(s.send_files.len(), 1);
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "Folders can't be sent. Added 1 file instead."
+        );
+
+        // Over 200 files.
+        clear_send_files(&mut s);
+        let many: Vec<PathBuf> = (0..201)
+            .map(|i| {
+                let p = dir.path().join(format!("many-{i}.txt"));
+                std::fs::write(&p, b"z").unwrap();
+                p
+            })
+            .collect();
+        add_paths(&mut s, &many);
+        assert_eq!(s.send_files.len(), 200);
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "You can send up to 200 files at once."
+        );
+    }
+
+    #[test]
+    fn timed_notices_copy_and_reset_confirm_clear_in_poll() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        set_notice(&mut s, "hello", false);
+        s.copy_status = Some("Link copied".into());
+        s.copy_until = Some(Instant::now());
+        s.reset_confirm = true;
+        s.reset_until = Some(Instant::now());
+        s.notice_until = Some(Instant::now());
+        let mut tx = Tx::default();
+        let changed = poll(&mut s, 0.0, &mut tx);
+        assert!(changed);
+        assert!(s.send_notice.is_none());
+        assert!(s.copy_status.is_none());
+        assert!(!s.reset_confirm);
+    }
+
+    #[test]
+    fn keys_resolve_shortcuts() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let mut tx = Tx::default();
+
+        // Cmd+, opens Settings; Esc closes it; page shortcuts are suppressed while modal.
+        assert!(keys(
+            &mut s,
+            &key_event(Key::Command(','), Mods::CMD),
+            &mut tx
+        ));
+        assert!(s.settings_open);
+        assert!(!keys(
+            &mut s,
+            &key_event(Key::Command('o'), Mods::CMD),
+            &mut tx
+        ));
+        assert!(keys(&mut s, &key_event(Key::Escape, Mods::NONE), &mut tx));
+        assert!(!s.settings_open);
+
+        // Cmd+Shift+/ opens the replay guide at step 1.
+        assert!(keys(
+            &mut s,
+            &key_event(Key::Command('?'), Mods::CMD | Mods::SHIFT),
+            &mut tx
+        ));
+        assert_eq!(s.onboarding, Some(0));
+        assert!(s.onboarding_replay);
+        assert!(keys(&mut s, &key_event(Key::Escape, Mods::NONE), &mut tx));
+        assert!(s.onboarding.is_none());
+        assert!(s.onboarded);
+
+        // Esc cancels a pending reset confirm on Activity.
+        scene_activity(&mut s);
+        s.reset_confirm = true;
+        s.reset_until = Some(Instant::now() + Duration::from_secs(4));
+        assert!(keys(&mut s, &key_event(Key::Escape, Mods::NONE), &mut tx));
+        assert!(!s.reset_confirm);
+
+        // Cmd+C copies the link on Share link.
+        scene_sharing(&mut s);
+        assert!(keys(
+            &mut s,
+            &key_event(Key::Command('c'), Mods::CMD),
+            &mut tx
+        ));
+        assert_eq!(s.copy_status.as_deref(), Some("Link copied"));
+        assert!(s.copy_until.is_some());
     }
 }

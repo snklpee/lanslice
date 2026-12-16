@@ -18,7 +18,8 @@ run() {
 
 "$BIN" --list-scenes
 
-for scene in idle sharing send; do
+# Normal-size PNG and accessibility tree for every deterministic scene.
+for scene in idle send sharing activity onboarding settings; do
   run "$BIN" --snap "$OUT_DIR/gui-$scene.png" --scene "$scene" --at 0.6 --settle
   file "$OUT_DIR/gui-$scene.png"
   ls -l "$OUT_DIR/gui-$scene.png"
@@ -26,14 +27,15 @@ for scene in idle sharing send; do
     || echo "tree failed for $scene"
 done
 
-# Taller viewports show the Quick Share send card (below the fold at 820pt).
-for scene in sharing send; do
+# Taller viewports show the full send panel and Settings sheet without scrolling.
+for scene in send sharing activity settings; do
   run "$BIN" --snap "$OUT_DIR/gui-$scene-tall.png" --scene "$scene" \
     --at 0.6 --settle --size 1080x1600
   file "$OUT_DIR/gui-$scene-tall.png"
 done
 
-# Safe in-memory script smoke (focuses a text field only; no dialogs/servers).
-run "$BIN" --snap "$OUT_DIR/gui-smoke.png" --scene sharing \
+# Safe in-memory script smoke (focuses the device-name field in Settings; no
+# dialogs or servers).
+run "$BIN" --snap "$OUT_DIR/gui-smoke.png" --scene settings \
   --script gui/scripts/smoke.json --at 0.6 --settle
 file "$OUT_DIR/gui-smoke.png"

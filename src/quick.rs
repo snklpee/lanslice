@@ -163,8 +163,9 @@ impl QuickReceiver {
 
     /// Stop discovery and the engine with a bounded wait so mDNS/Bluetooth
     /// teardown can never wedge the process.
-    pub async fn stop(self) {
+    pub async fn stop(mut self) {
         self.ui_task.abort();
+        let _ = (&mut self.ui_task).await;
         self.service.stop_engine().await;
     }
 }
@@ -377,11 +378,7 @@ fn with_transfer<R>(
 }
 
 impl QuickService {
-    fn new(
-        rqs: RQS,
-        send_tx: mpsc::Sender<SendInfo>,
-        stats: Option<Arc<Stats>>,
-    ) -> Arc<Self> {
+    fn new(rqs: RQS, send_tx: mpsc::Sender<SendInfo>, stats: Option<Arc<Stats>>) -> Arc<Self> {
         let msg_tx = rqs.message_sender.clone();
         Arc::new(Self {
             rqs: AsyncMutex::new(rqs),
@@ -618,8 +615,9 @@ impl QuickService {
         }
 
         let weak = Arc::downgrade(self);
+        let monitor_stats = self.stats.clone();
         tokio::spawn(async move {
-            monitor_send(weak, sid, state_rx, progress_rx).await;
+            monitor_send(weak, sid, state_rx, progress_rx, monitor_stats).await;
         });
         Ok(self.snapshot())
     }
@@ -652,7 +650,7 @@ impl QuickService {
                     });
                     if finished {
                         if let Some(stats) = &svc.stats {
-                            stats.finish(&sid, false);
+                            stats.cancel(&sid);
                         }
                     }
                 }
@@ -661,7 +659,29 @@ impl QuickService {
         self.snapshot()
     }
 
+    /// Mark the active outbound transfer cancelled and finalize its stats.
+    /// Used when an engine is stopped or replaced while a send is in flight.
+    pub fn cancel_active(&self) {
+        let sid = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match st.transfer.as_mut() {
+                Some(t) if !t.view.done => {
+                    finish_transfer(&mut t.view, "cancelled", false, None);
+                    Some(t.view.id.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(sid) = sid {
+            send_action(&self.msg_tx, &sid, ChannelAction::CancelTransfer);
+            if let Some(stats) = &self.stats {
+                stats.cancel(&sid);
+            }
+        }
+    }
+
     pub async fn stop_engine(&self) {
+        self.cancel_active();
         let mut rqs = self.rqs.lock().await;
         rqs.stop_discovery();
         let _ = tokio::time::timeout(Duration::from_secs(5), rqs.stop()).await;
@@ -707,6 +727,7 @@ async fn monitor_send(
     sid: String,
     mut state_rx: broadcast::Receiver<ChannelMessage>,
     mut progress_rx: watch::Receiver<HashMap<String, ChannelMessage>>,
+    stats: Option<Arc<Stats>>,
 ) {
     let mut gate = ProgressGate::default();
     let mut last_activity = tokio::time::Instant::now();
@@ -729,9 +750,9 @@ async fn monitor_send(
                             );
                         }
                     });
-                    if let Some(stats) = &svc.stats {
-                        stats.finish(&sid, false);
-                    }
+                }
+                if let Some(stats) = &stats {
+                    stats.finish(&sid, false);
                 }
                 break;
             }
@@ -746,9 +767,16 @@ async fn monitor_send(
                             continue;
                         }
                         last_activity = tokio::time::Instant::now();
-                        let Some(svc) = weak.upgrade() else { break };
+                        let Some(svc) = weak.upgrade() else {
+                            if let Some(stats) = &stats {
+                                stats.cancel(&sid);
+                            }
+                            break;
+                        };
                         let mut terminal = false;
                         let mut terminal_ok = false;
+                        let mut terminal_cancelled = false;
+                        let mut terminal_total = 0u64;
                         with_transfer(&svc, &sid, |v| {
                             if v.done {
                                 terminal = true;
@@ -774,6 +802,7 @@ async fn monitor_send(
                                     finish_transfer(v, "finished", true, None);
                                     terminal = true;
                                     terminal_ok = true;
+                                    terminal_total = v.total_bytes.max(v.sent_bytes);
                                 }
                                 Some(State::Rejected) => {
                                     let msg = format!("{} declined the transfer.", v.device_name);
@@ -783,6 +812,7 @@ async fn monitor_send(
                                 Some(State::Cancelled) => {
                                     finish_transfer(v, "cancelled", false, None);
                                     terminal = true;
+                                    terminal_cancelled = true;
                                 }
                                 Some(State::Disconnected) => {
                                     finish_transfer(
@@ -797,8 +827,15 @@ async fn monitor_send(
                             }
                         });
                         if terminal {
-                            if let Some(stats) = &svc.stats {
-                                stats.finish(&sid, terminal_ok);
+                            if let Some(stats) = &stats {
+                                if terminal_cancelled {
+                                    stats.cancel(&sid);
+                                } else {
+                                    if terminal_ok && terminal_total > 0 {
+                                        stats.set_done(&sid, terminal_total);
+                                    }
+                                    stats.finish(&sid, terminal_ok);
+                                }
                             }
                             break;
                         }
@@ -817,9 +854,9 @@ async fn monitor_send(
                                     );
                                 }
                             });
-                            if let Some(stats) = &svc.stats {
-                                stats.finish(&sid, false);
-                            }
+                        }
+                        if let Some(stats) = &stats {
+                            stats.finish(&sid, false);
                         }
                         break;
                     }
@@ -829,15 +866,15 @@ async fn monitor_send(
                                 if !v.done {
                                     finish_transfer(
                                         v,
-                                        "failed",
+                                        "cancelled",
                                         false,
                                         Some("Quick Share stopped unexpectedly.".to_string()),
                                     );
                                 }
                             });
-                            if let Some(stats) = &svc.stats {
-                                stats.finish(&sid, false);
-                            }
+                        }
+                        if let Some(stats) = &stats {
+                            stats.cancel(&sid);
                         }
                         break;
                     }
@@ -854,7 +891,12 @@ async fn monitor_send(
                     {
                         continue;
                     }
-                    let Some(svc) = weak.upgrade() else { break };
+                    let Some(svc) = weak.upgrade() else {
+                        if let Some(stats) = &stats {
+                            stats.cancel(&sid);
+                        }
+                        return;
+                    };
                     let Some(meta) = pm.meta.as_ref() else { continue };
                     last_activity = tokio::time::Instant::now();
                     let sent = with_transfer(&svc, &sid, |v| {
@@ -872,7 +914,7 @@ async fn monitor_send(
                         Some(meta.ack_bytes.min(v.total_bytes))
                     })
                     .flatten();
-                    if let (Some(sent), Some(stats)) = (sent, &svc.stats) {
+                    if let (Some(sent), Some(stats)) = (sent, &stats) {
                         stats.set_done(&sid, sent);
                     }
                 }
@@ -961,6 +1003,25 @@ impl ReceiveUi {
         if self.started.remove(id) {
             if let Some(stats) = &self.stats {
                 stats.finish(id, ok);
+            }
+        }
+    }
+
+    fn cancel_receive(&mut self, id: &str) {
+        if self.started.remove(id) {
+            if let Some(stats) = &self.stats {
+                stats.cancel(id);
+            }
+        }
+    }
+
+    fn finish_receive_with_total(&mut self, id: &str, total: u64) {
+        if self.started.remove(id) {
+            if let Some(stats) = &self.stats {
+                if total > 0 {
+                    stats.set_done(id, total);
+                }
+                stats.finish(id, true);
             }
         }
     }
@@ -1060,7 +1121,12 @@ impl ReceiveUi {
             State::Finished => {
                 self.terminal.insert(id.clone());
                 self.milestones.remove(&id);
-                self.finish_receive(&id, true);
+                let total = cm
+                    .meta
+                    .as_ref()
+                    .map(|m| m.total_bytes.max(m.ack_bytes))
+                    .unwrap_or(0);
+                self.finish_receive_with_total(&id, total);
                 self.last_state.insert(id.clone(), state);
                 self.print_finished(&cm);
             }
@@ -1078,7 +1144,7 @@ impl ReceiveUi {
             }
             State::Cancelled => {
                 self.terminal.insert(id.clone());
-                self.finish_receive(&id, false);
+                self.cancel_receive(&id);
                 if !self.quiet {
                     let t = &self.term;
                     println!(
@@ -1117,7 +1183,7 @@ impl ReceiveUi {
         let Some(meta) = cm.meta.as_ref() else { return };
         if self.started.contains(&cm.id) {
             if let Some(stats) = &self.stats {
-                stats.set_done(&cm.id, meta.ack_bytes);
+                stats.set_done(&cm.id, meta.ack_bytes.min(meta.total_bytes));
             }
         }
         if self.quiet || meta.total_bytes == 0 {
@@ -1387,6 +1453,16 @@ pub struct SendRequest {
     pub no_qr: bool,
     /// Discovery target chosen by `--to` in tests; when true no stdin is read.
     pub quiet: bool,
+}
+
+impl Drop for ReceiveUi {
+    fn drop(&mut self) {
+        if let Some(stats) = &self.stats {
+            for id in self.started.drain() {
+                stats.cancel(&id);
+            }
+        }
+    }
 }
 
 fn valid_endpoint(ei: &EndpointInfo) -> bool {
@@ -2225,7 +2301,8 @@ mod tests {
 
         let snap = stats.snapshot();
         assert_eq!(snap.total_files, 1);
-        assert_eq!(direction_files(&snap, TransferKind::QuickSend), (1, 0));
+        assert_eq!(snap.total_bytes, 5);
+        assert_eq!(direction_files(&snap, TransferKind::QuickSend), (1, 5));
         assert_eq!(snap.history.len(), 1);
         let h = &snap.history[0];
         assert_eq!(h.kind, TransferKind::QuickSend);

@@ -120,45 +120,99 @@ Workspace member `gui/` (`lanslice-gui`, GPL-3.0-only) is an optional native
 desktop control panel built on Rune, pinned to git rev
 `631845a64340073d0e45659867c8673816e50579` (MIT; see `THIRD_PARTY.md`).
 
-Feature contract:
+Feature contract (see `gui/REDESIGN.md` for screen copy, states, and scene
+definitions):
 
-- **Settings**: folder selection via native folder dialog; persisted in
+- **Header and tabs**: three tabs — `Send files` (default), `Share link`, and
+  `Activity` — with a status chip (`Sharing`, `Sending`, `Quick Share on`,
+  `Idle`), Settings gear, and guide `?` button. Active tab owns the main
+  surface; no permanent settings card, hero, or footer. Settings and onboarding
+  are modal overlays over a scrim with focus trapping.
+- **Send files (file-first Quick Share)**: drop or pick arbitrary local files
+  from any folders (native multi-select picker, deduplicated by canonical path,
+  folders rejected, max 200 files, duplicate basenames refused). Staged files
+  are listed beside nearby devices; discover LAN devices or show a QR code,
+  select a device, then send. Shows transfer PIN, progress/stats, per-file
+  rows, cancel, retry/send-more, and error/notice states. Without a running link
+  share, finding devices, showing QR, or sending starts a send-only `QuickSender`
+  engine from `src/quick.rs` that never accepts incoming files and stops when
+  staging is cleared; starting a link share replaces it and cancels any active
+  send.
+- **Share link**: the only folder-sharing surface. The folder is chosen in
+  Settings or onboarding; idle shows the folder with `Change in Settings` and
+  `Start sharing`, active shows QR code and URL with Copy link / Open in
+  browser, link/Quick Share status and warnings, and a live folder-contents
+  list with Reveal and Refresh. Drives the same share session as the CLI via
+  `src/session.rs` (`start_share_with_stats`). Incoming Quick Share transfers
+  are auto-accepted and saved to the shared folder.
+- **Activity**: in-memory session analytics backed by `src/stats.rs`
+  (`StatsSnapshot`): UI polls about every 350 ms; live aggregate speed is the
+  sum of per-transfer trailing-2 s window speeds (0 when stalled), combined ETA
+  from remaining active bytes, completed file/byte totals (counted only on
+  successful finish; failed/cancelled rows show moved bytes in history but are
+  excluded from completed totals), average speed and files per second over
+  accumulated active transfer time (gaps ≤1 s between progress events; idle
+  excluded), peak observed speed (highest aligned 1-second bucket, including
+  active/failed traffic — observed throughput, not link capacity), files per
+  second shown at ≥10 completed files, active transfer count, per-direction
+  breakdown (browser upload/download, Quick Share send/receive), newest 60
+  one-second speed buckets, and newest 50 history rows (newest first; browser
+  rows named by filename, Quick Share rows by device; cancelled/failed
+  distinguished; local HH:MM timestamp). Nothing persists across launches.
+  Two-click reset clears counters/history/series/clock, preserves in-flight
+  transfers, and rebases them so only post-reset bytes count.
+- **Settings sheet**: auto-saving fields for shared folder (native folder
+  dialog), port, per-file upload limit, include hidden, read-only, Quick Share
+  toggle, and device name, with validation shown on Start sharing. Persisted in
   `gui-settings.json` at the platform config path
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
-  `%APPDATA%\lanslice\gui-settings.json` on Windows). Fields: shared folder,
-  Quick Share device name, port, per-file upload limit, read-only, include
-  hidden, Quick Share toggle. Changes in Settings apply on the next Start.
-- **Start/Stop sharing**: drives the same lanslice share session as the CLI.
-  While sharing: QR code + URL with Copy link / Open in browser, and a live
-  listing of the shared folder with Reveal / Refresh.
-- **Quick Share send card**: discover devices / show QR, device list, stage
-  arbitrary local files via the native file picker, transfer PIN, progress,
-  cancel.
-- **Read-only** disables uploads and Quick Share (including the send card and
-  incoming receives). Incoming Quick Share transfers are auto-accepted in the
-  GUI; the UI states this explicitly.
+  `%APPDATA%\lanslice\gui-settings.json` on Windows). Changes apply on the next
+  start; an `Applies next start` chip shows while sharing.
+- **Onboarding**: first-run four-step guided overlay when persisted
+  `GuiSettings.onboarded` is `false` (default `false`); step 2 can choose the
+  shared folder. Skip/Esc/completion sets `onboarded = true`; replaying from `?`
+  or ⌘? starts at step 1 and leaves the flag set.
+- **Read-only** disables browser uploads and Quick Share (including sending and
+  incoming receives, with the Quick Share preference retained). The UI states
+  this explicitly.
+- **Shortcuts and tooltips**: tooltips are built through a helper that appends
+  the matching keycap so copy and dispatch cannot drift; ⌘, Settings, ⌘? guide
+  (also `Cmd+Shift+/`), ⌘O add files, ⌘D find nearby devices, ⌘↩ primary
+  action, ⌘C copy link, ⌘R refresh folder list, Esc closes Settings/onboarding
+  or cancels reset, with tab-scoped resolution and suppression while overlays
+  are open (Ctrl on non-macOS).
 - Run with `cargo run -p lanslice-gui` (requires `protoc` in `PATH` and one
   network fetch of the pinned Rune git dependency).
-- Headless snapshots: `cargo run -p lanslice-gui -- --snap out.png --scene
-  idle|sharing|send`; `gui/scripts/verify.sh` reruns the snapshot checks.
+- Headless snapshots: `--list-scenes` returns six deterministic scenes in order
+  — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings` — rendered
+  with `--snap`/`--tree` and `--scene <id>`; `gui/scripts/verify.sh` captures
+  all six plus tall variants and a Settings `device-name` smoke script.
+  Snapshot checks and visual inspection pass on macOS.
 - Packaging notes for a macOS `.app` bundle: `gui/PACKAGING.md`.
 - Honest limits: real-device Quick Share transfer is unverified on hardware;
-  the GUI is unverified on Linux and Windows.
+  the GUI is verified on macOS only (Linux and Windows untested); headless
+  snapshots do not cover a real window, native dialogs, drag-and-drop from
+  Finder, or live networking.
 
 Crate layout:
 
 - `gui/Cargo.toml` — package `lanslice-gui`, binary `lanslice-gui`, Rune git
   dependency pinned by rev, depends on the root `lanslice` library.
-- `gui/src/main.rs` — app state, Rune `AppSpec`, scenes for headless snapshots,
+- `gui/src/main.rs` — app state, Rune `AppSpec`, six headless snapshot scenes,
   command/event wiring between UI and backend.
-- `gui/src/backend.rs` — background Tokio runtime owning the share session and
-  Quick Share service.
-- `gui/src/settings.rs` — persisted `GuiSettings`, platform config path,
-  validation and conversion to `ShareSettings`.
-- `gui/src/ui.rs` — Rune view: Settings, sharing/QR/listing, and Quick Share
-  send card.
-- `gui/README.md` — standalone GUI guide.
+- `gui/src/backend.rs` — background Tokio runtime owning the share session,
+  stats tracker, link-share service, and send-only Quick Share engine.
+- `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded`),
+  platform config path, validation and conversion to `ShareSettings`.
+- `gui/src/ui.rs` and UI modules under `gui/src/ui*.rs` — Rune views for the
+  header/tabs, file-first Send files, Share link, Activity, Settings sheet, and
+  onboarding overlay.
+- Backend support in the root crate: `src/stats.rs` (session `Stats` and
+  `StatsSnapshot`), `src/session.rs` (`start_share_with_stats`), and
+  `src/quick.rs` (send-only `QuickSender`).
+- `gui/README.md` — standalone GUI guide; `gui/REDESIGN.md` — authoritative UX
+  and copy spec.
 
 ## Files and ownership
 

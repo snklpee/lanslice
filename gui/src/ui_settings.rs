@@ -1,0 +1,455 @@
+use std::path::PathBuf;
+
+use super::*;
+use crate::{
+    choose_folder, close_settings, dismiss_onboarding, onboarding_back, onboarding_next,
+    settings::display_path,
+};
+
+fn scrim() -> El {
+    el().key("overlay")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(Color::srgb(0x1D1712).alpha(0.42))
+}
+
+fn section_title(title: &str, t: &Palette) -> El {
+    text(title).font(sans(15.0, 760.0)).color(t.text)
+}
+
+pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
+    let max_h = (win_h - 64.0).max(360.0);
+    let body_max = (max_h - 178.0).max(220.0);
+
+    let close = with_help(
+        icon_button("close-settings", "Close settings", t, close_settings)
+            .child(text("×").font(sans(18.0, 600.0)).color(t.muted)),
+        "Close settings",
+        Some(Key::Esc),
+    );
+    let mut head = row()
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .child(text("Settings").font(sans(20.0, 800.0)).color(t.text));
+    if s.sharing.is_some() {
+        head = head.child(chip("Applies next start", t.amber, t.amber_soft, None));
+    }
+    head = head.child(el().grow(1.0)).child(close);
+
+    let folder_name = folder_name_of(&s.folder);
+    let folder_path = if s.folder.trim().is_empty() {
+        "Choose a folder to share".to_string()
+    } else {
+        display_path(&PathBuf::from(&s.folder))
+    };
+    let folder_row = row()
+        .w_full()
+        .padding(10.0)
+        .gap(10.0)
+        .radius(12.0)
+        .items_center()
+        .fill(t.row_bg)
+        .child(dir_badge(t))
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(folder_name)
+                        .font(sans(12.5, 650.0))
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(folder_path)
+                        .font(mono(11.0, 500.0))
+                        .color(t.muted)
+                        .truncate_middle(),
+                ),
+        )
+        .child(with_help(
+            button(
+                "choose-folder",
+                "Choose folder…",
+                Btn::Secondary,
+                true,
+                34.0,
+                choose_folder,
+            ),
+            "Choose a folder to share",
+            None,
+        ));
+
+    let port_input = with_help(
+        input_box(&s.port_input, "port", "Port", "Auto", t).on_edit(|s: &mut State| {
+            s.dirty = true;
+            &mut s.port_input
+        }),
+        "Leave blank for a random free port",
+        None,
+    );
+    let limit_input = with_help(
+        input_box(
+            &s.limit_input,
+            "max-upload",
+            "Upload limit per file",
+            "Unlimited",
+            t,
+        )
+        .on_edit(|s: &mut State| {
+            s.dirty = true;
+            &mut s.limit_input
+        }),
+        "Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.",
+        None,
+    );
+    let device_input = with_help(
+        input_box(
+            &s.device_input,
+            "device-name",
+            "Device name",
+            "lanslice (your-hostname)",
+            t,
+        )
+        .on_edit(|s: &mut State| {
+            s.dirty = true;
+            &mut s.device_input
+        }),
+        "Name shown to nearby Android devices",
+        None,
+    );
+
+    let quick_subtitle = if s.read_only {
+        "Off while Read-only is on."
+    } else {
+        "Receive from and send to nearby Android devices."
+    };
+
+    let share_section = col()
+        .w_full()
+        .gap(10.0)
+        .child(section_title("Share link", t))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field_label("Shared folder", t))
+                .child(folder_row),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_start()
+                .child(
+                    col()
+                        .w(110.0)
+                        .gap(6.0)
+                        .child(field_label("Port", t))
+                        .child(port_input),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .child(field_label("Upload limit per file", t))
+                        .child(limit_input),
+                ),
+        )
+        .child(
+            text("Blank port picks a free port; blank limit means unlimited.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(toggle_row(
+                    "toggle-hidden",
+                    "Include hidden files",
+                    "Share dotfiles and hidden folders.",
+                    s.include_hidden,
+                    true,
+                    t,
+                    |s| {
+                        s.include_hidden = !s.include_hidden;
+                        s.dirty = true;
+                        s.refresh_folder();
+                    },
+                ))
+                .child(toggle_row(
+                    "toggle-read-only",
+                    "Read-only",
+                    "Turn off browser uploads and Quick Share.",
+                    s.read_only,
+                    true,
+                    t,
+                    |s| {
+                        s.read_only = !s.read_only;
+                        s.dirty = true;
+                    },
+                )),
+        );
+
+    let quick_section = col()
+        .w_full()
+        .gap(10.0)
+        .child(section_title("Quick Share", t))
+        .child(toggle_row(
+            "toggle-quick-share",
+            "Quick Share",
+            quick_subtitle,
+            s.quick_share && !s.read_only,
+            !s.read_only,
+            t,
+            |s| {
+                s.quick_share = !s.quick_share;
+                s.dirty = true;
+            },
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field_label("Device name", t))
+                .child(device_input),
+        )
+        .child(
+            text("Quick Share receive works while a share link is running. Incoming transfers are accepted automatically.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        );
+
+    let body = col()
+        .key("settings-body")
+        .w_full()
+        .max_h(body_max)
+        .min_h(0.0)
+        .gap(20.0)
+        .scroll(ScrollSpec::default())
+        .child(share_section)
+        .child(quick_section);
+
+    let footer = row().w_full().justify_end().items_center().child(button(
+        "settings-done",
+        "Done",
+        Btn::Primary,
+        true,
+        38.0,
+        |s, _| close_settings(s),
+    ));
+
+    let sheet = col()
+        .key("sheet")
+        .role("dialog")
+        .label("Settings")
+        .w(600.0)
+        .max_h(max_h)
+        .padding(24.0)
+        .gap(14.0)
+        .radius(22.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .drop_shadow(0.0, 18.0, 48.0, t.ink.alpha(0.24))
+        .modal(true, |s: &mut State| close_settings(s))
+        .child(head)
+        .child(
+            text("Changes save automatically. They apply the next time you start sharing.")
+                .font(sans(12.0, 500.0))
+                .color(t.muted)
+                .wrap(),
+        )
+        .child(body)
+        .child(footer);
+
+    scrim().child(sheet)
+}
+
+const ONBOARDING_TITLES: [&str; 4] = [
+    "Send files",
+    "Share a link",
+    "Receive from Android",
+    "Track every transfer",
+];
+
+const ONBOARDING_BODIES: [&str; 4] = [
+    "Drop files anywhere on the Send files tab, or choose them from Finder. Then pick a nearby Android device and send.",
+    "Choose a folder to share over your local network. Anyone on your network can scan the QR code to upload or download.",
+    "Quick Share receive works while a share link is running. Incoming transfers are accepted automatically and saved to your shared folder.",
+    "Open Activity for live speed, ETA, and transfer history. Press ? anytime to replay this guide.",
+];
+
+pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
+    let step = step.min(3);
+    let progress_text = format!("Step {} of 4", step + 1);
+    let mut dots = row().gap(6.0).items_center();
+    for i in 0..4 {
+        let dot = if i < step {
+            el().size(8.0, 8.0).radius(4.0).fill(t.ink)
+        } else if i == step {
+            el().size(8.0, 8.0).radius(4.0).fill(t.orange)
+        } else {
+            el().size(8.0, 8.0)
+                .radius(4.0)
+                .fill(Color::TRANSPARENT)
+                .border(1.5, t.muted.alpha(0.45))
+        };
+        dots = dots.child(dot.a11y_hidden());
+    }
+    let progress = row()
+        .key("onboarding-progress")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .label(progress_text.clone())
+        .child(
+            text(progress_text.clone())
+                .font(sans(11.5, 650.0))
+                .color(t.muted),
+        )
+        .child(dots);
+
+    let mut content = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(ONBOARDING_TITLES[step])
+                .font(sans(22.0, 800.0))
+                .color(t.text),
+        )
+        .child(
+            text(ONBOARDING_BODIES[step])
+                .font(sans(13.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        );
+
+    if step == 1 {
+        let name = folder_name_of(&s.folder);
+        let path = if s.folder.trim().is_empty() {
+            "Choose a folder to share".to_string()
+        } else {
+            display_path(&PathBuf::from(&s.folder))
+        };
+        content = content.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .pt(4.0)
+                .child(field_label("Folder to share", t))
+                .child(
+                    row()
+                        .w_full()
+                        .padding(10.0)
+                        .gap(10.0)
+                        .radius(12.0)
+                        .items_center()
+                        .fill(t.row_bg)
+                        .child(dir_badge(t))
+                        .child(
+                            col()
+                                .gap(1.0)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(text(name).font(sans(12.5, 650.0)).color(t.text).truncate())
+                                .child(
+                                    text(path)
+                                        .font(mono(11.0, 500.0))
+                                        .color(t.muted)
+                                        .truncate_middle(),
+                                ),
+                        )
+                        .child(with_help(
+                            button(
+                                "onboarding-choose-folder",
+                                "Choose folder…",
+                                Btn::Secondary,
+                                true,
+                                34.0,
+                                choose_folder,
+                            ),
+                            "Choose a folder to share",
+                            None,
+                        )),
+                ),
+        );
+    }
+
+    let mut footer_right = row().gap(8.0).items_center();
+    if step > 0 {
+        footer_right = footer_right.child(button(
+            "onboarding-back",
+            "Back",
+            Btn::Secondary,
+            true,
+            38.0,
+            |s, _| onboarding_back(s),
+        ));
+    }
+    let primary_label = if step == 3 {
+        if s.onboarding_replay {
+            "Done"
+        } else {
+            "Get started"
+        }
+    } else {
+        "Next"
+    };
+    footer_right = footer_right.child(button(
+        "onboarding-next",
+        primary_label,
+        Btn::Primary,
+        true,
+        38.0,
+        |s, _| {
+            if s.onboarding.map(|step| step >= 3).unwrap_or(false) {
+                dismiss_onboarding(s);
+            } else {
+                onboarding_next(s);
+            }
+        },
+    ));
+
+    let footer = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(if step < 3 {
+            with_help(
+                button("onboarding-skip", "Skip", Btn::Ghost, true, 38.0, |s, _| {
+                    dismiss_onboarding(s)
+                }),
+                "Skip guide",
+                Some(Key::Esc),
+            )
+        } else {
+            el().size(0.1, 0.1)
+        })
+        .child(footer_right);
+
+    let card = col()
+        .key("onboarding")
+        .role("dialog")
+        .label("Quick guide")
+        .w(560.0)
+        .padding(26.0)
+        .gap(18.0)
+        .radius(22.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .drop_shadow(0.0, 18.0, 48.0, t.ink.alpha(0.24))
+        .modal(true, |s: &mut State| dismiss_onboarding(s))
+        .child(progress)
+        .child(content)
+        .child(footer);
+
+    scrim().child(card)
+}

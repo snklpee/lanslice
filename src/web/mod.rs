@@ -461,11 +461,11 @@ async fn api_upload(
             }
         }
         written = new_total;
-        stats_guard.add_bytes(chunk.len() as u64);
         if let Err(e) = file.write_all(&chunk).await {
             drop(file);
             return json_error(write_error_status(&e), write_error_message(&e));
         }
+        stats_guard.add_bytes(chunk.len() as u64);
     }
     if let Err(e) = file.flush().await {
         drop(file);

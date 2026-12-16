@@ -2,16 +2,25 @@
 
 use std::path::PathBuf;
 
-use lanslice::quick::TransferView;
-use lanslice::util::human_size;
 use rune::tok::motion;
-use rune::{col, el, row, text, text_input, Color, Cursor, Cx, El, ScrollSpec, TextStyle, Tx};
-
-use crate::settings::display_path;
-use crate::{
-    choose_folder, quick_cancel, quick_choose_files, quick_discover, quick_send, quick_stop,
-    refresh_listing, start_share, stop_share, Banner, Busy, QuickPending, State,
+use rune::{
+    col, el, row, text, text_input, Align, ChromeInsets, Color, Cursor, Cx, El, Orientation,
+    ScrollSpec, TextEdit, TextStyle, Tx,
 };
+
+use crate::{
+    drop_files, drop_hover, open_onboarding, open_settings, select_tab, Banner, Busy, Notice,
+    State, Tab,
+};
+
+#[path = "ui_activity.rs"]
+mod activity_view;
+#[path = "ui_settings.rs"]
+mod overlay_view;
+#[path = "ui_send.rs"]
+mod send_view;
+#[path = "ui_share.rs"]
+mod share_view;
 
 // ---------------------------------------------------------------------------
 // Palette + small style helpers
@@ -87,8 +96,6 @@ enum Btn {
     Primary,
     Secondary,
     Ghost,
-    Light,
-    GhostLight,
     Danger,
 }
 
@@ -122,20 +129,6 @@ where
                 t.hover,
                 t.press,
             ),
-            Btn::Light => (
-                t.cream,
-                t.ink,
-                Color::TRANSPARENT,
-                Color::WHITE,
-                Color::srgb(0xEADFCC),
-            ),
-            Btn::GhostLight => (
-                Color::TRANSPARENT,
-                t.cream,
-                t.cream.alpha(0.28),
-                t.cream.alpha(0.12),
-                t.cream.alpha(0.18),
-            ),
             Btn::Danger => (
                 t.red_soft,
                 t.red,
@@ -158,13 +151,15 @@ where
         .hover(hover)
         .press(press)
         .motion(motion::SNAPPY)
-        .child(text(label).font(sans(12.5, 650.0)).color(fg));
+        .child(text(label).font(sans(13.0, 650.0)).color(fg).truncate());
     if border != Color::TRANSPARENT {
         b = b.border(1.0, border);
     }
     if enabled {
         b = b
             .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.ink)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
     } else {
@@ -173,7 +168,28 @@ where
     b
 }
 
-fn chip(label: &str, fg: Color, bg: Color, dot: Option<Color>) -> El {
+fn icon_button<F>(key: &str, label: &str, t: &Palette, on_press: F) -> El
+where
+    F: Fn(&mut State) + 'static,
+{
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(36.0, 36.0)
+        .radius(10.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .hover(t.hover)
+        .press(t.press)
+        .motion(motion::SNAPPY)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.ink)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| on_press(s))
+}
+
+fn chip(label: impl Into<String>, fg: Color, bg: Color, dot: Option<Color>) -> El {
     let mut r = row()
         .px(9.0)
         .py(4.0)
@@ -184,7 +200,7 @@ fn chip(label: &str, fg: Color, bg: Color, dot: Option<Color>) -> El {
     if let Some(c) = dot {
         r = r.child(el().size(6.0, 6.0).radius(3.0).fill(c));
     }
-    r.child(text(label).font(sans(10.5, 650.0)).color(fg))
+    r.child(text(label.into()).font(sans(11.0, 650.0)).color(fg))
 }
 
 fn card_head(title: &str, right: Option<El>, t: &Palette) -> El {
@@ -193,7 +209,7 @@ fn card_head(title: &str, right: Option<El>, t: &Palette) -> El {
         .items_center()
         .justify_between()
         .gap(10.0)
-        .child(text(title).font(sans(15.0, 750.0)).color(t.text));
+        .child(text(title).font(sans(16.0, 750.0)).color(t.text));
     if let Some(x) = right {
         r = r.child(x);
     }
@@ -216,10 +232,16 @@ fn card(key: &str, t: &Palette, children: Vec<El>) -> El {
     c
 }
 
-fn notice(text_value: impl Into<String>, fg: Color, bg: Color, t: &Palette) -> El {
+fn callout(
+    message: impl Into<String>,
+    fg: Color,
+    bg: Color,
+    role: &'static str,
+    t: &Palette,
+) -> El {
     row()
         .w_full()
-        .role("status")
+        .role(role)
         .padding(10.0)
         .gap(8.0)
         .radius(10.0)
@@ -227,7 +249,7 @@ fn notice(text_value: impl Into<String>, fg: Color, bg: Color, t: &Palette) -> E
         .fill(bg)
         .child(el().size(7.0, 7.0).radius(3.5).fill(fg).mt(5.0))
         .child(
-            text(text_value.into())
+            text(message.into())
                 .font(sans(12.0, 550.0))
                 .color(fg)
                 .grow(1.0)
@@ -236,21 +258,38 @@ fn notice(text_value: impl Into<String>, fg: Color, bg: Color, t: &Palette) -> E
         .child(el().size(0.1, 0.1).fill(t.card))
 }
 
-fn field_label(label: &str, t: &Palette) -> El {
-    text(label).font(mono(9.5, 650.0)).color(t.muted)
+fn notice_box(n: &Notice, t: &Palette) -> El {
+    if n.is_error {
+        callout(n.text.clone(), t.red, t.red_soft, "alert", t)
+    } else {
+        callout(n.text.clone(), t.amber, t.amber_soft, "status", t)
+    }
 }
 
-fn input_box(input: &rune::TextEdit, key: &str, label: &str, placeholder: &str, t: &Palette) -> El {
-    text_input(input, sans(12.5, 500.0))
+fn banner_view(banner: &Banner, t: &Palette) -> El {
+    if banner.is_error {
+        callout(banner.text.clone(), t.red, t.red_soft, "alert", t).key("banner")
+    } else {
+        callout(banner.text.clone(), t.green_dark, t.green_soft, "status", t).key("banner")
+    }
+}
+
+fn field_label(label: &str, t: &Palette) -> El {
+    text(label).font(sans(11.5, 650.0)).color(t.muted)
+}
+
+fn input_box(input: &TextEdit, key: &str, label: &str, placeholder: &str, t: &Palette) -> El {
+    text_input(input, TextStyle::new(13.0, 500.0).lh(18.0))
         .key(key)
         .label(label)
         .single_line()
-        .placeholder(placeholder, t.muted.alpha(0.65))
-        .color(t.text)
         .w_full()
         .h(38.0)
         .px(11.0)
         .radius(10.0)
+        .align_y(Align::Center)
+        .color(t.text)
+        .placeholder(placeholder, t.muted)
         .fill(t.row_bg)
         .border(1.0, t.card_border)
 }
@@ -287,33 +326,37 @@ fn toggle_row<F>(
 where
     F: Fn(&mut State) + 'static,
 {
-    let mut body = col().gap(1.0).grow(1.0).min_w(0.0).child(
-        text(title)
-            .font(sans(12.5, 600.0))
-            .color(if enabled { t.text } else { t.muted }),
-    );
-    if !subtitle.is_empty() {
-        body = body.child(text(subtitle).font(sans(10.5, 500.0)).color(t.muted).wrap());
-    }
+    let body = col()
+        .gap(2.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text(title)
+                .font(sans(13.0, 650.0))
+                .color(if enabled { t.text } else { t.muted }),
+        )
+        .child(text(subtitle).font(sans(11.5, 500.0)).color(t.muted).wrap());
     let mut r = row()
         .key(key)
         .w_full()
-        .px(11.0)
-        .py(9.0)
-        .gap(10.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
         .radius(12.0)
         .items_center()
         .justify_between()
         .fill(t.row_bg)
         .role("switch")
         .label(title)
-        .role_description(subtitle)
+        .description(subtitle)
         .checked(on)
         .child(body)
-        .child(toggle_visual(on, t));
+        .child(toggle_visual(on && enabled, t));
     if enabled {
         r = r
             .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.ink)
             .cursor(Cursor::Pointer)
             .hover(t.hover)
             .on_press(move |s: &mut State| flip(s));
@@ -324,660 +367,172 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Top level
+// Shortcuts, tooltips, and formatting
 // ---------------------------------------------------------------------------
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = palette();
-    let [top, right, bottom, left] = cx.safe_area();
-
-    let mut content = col()
-        .key("content")
-        .w_full()
-        .max_w(1080.0)
-        .px(26.0)
-        .pt(14.0)
-        .pb(30.0)
-        .gap(16.0);
-    if let Some(banner) = &s.banner {
-        content = content.child(banner_view(banner, &t));
-    }
-    content = content
-        .child(hero(s, &t))
-        .child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .items_start()
-                .child(
-                    col()
-                        .key("left-column")
-                        .grow(1.15)
-                        .min_w(0.0)
-                        .gap(16.0)
-                        .child(share_card(s, &t))
-                        .child(files_card(s, &t)),
-                )
-                .child(
-                    col()
-                        .key("right-column")
-                        .grow(0.85)
-                        .min_w(0.0)
-                        .gap(16.0)
-                        .child(settings_card(s, &t))
-                        .children(send_card(s, &t)),
-                ),
-        )
-        .child(footer(&t));
-
-    col()
-        .key("window")
-        .role("window")
-        .w_full()
-        .h_full()
-        .fill(t.bg)
-        .pt(top)
-        .pr(right)
-        .pb(bottom)
-        .pl(left)
-        .child(header(s, &t))
-        .child(
-            col()
-                .key("scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .items_center()
-                .scroll(ScrollSpec::default())
-                .child(content),
-        )
+#[derive(Clone, Copy)]
+enum Key {
+    Comma,
+    Question,
+    O,
+    D,
+    Enter,
+    C,
+    R,
+    Esc,
 }
 
-fn banner_view(banner: &Banner, t: &Palette) -> El {
-    let (fg, bg) = if banner.is_error {
-        (t.red, t.red_soft)
-    } else {
-        (t.green_dark, t.green_soft)
-    };
-    row()
-        .key("banner")
-        .role("alert")
-        .w_full()
-        .padding(11.0)
-        .gap(8.0)
-        .radius(12.0)
-        .border(1.0, fg.alpha(0.22))
-        .fill(bg)
-        .items_start()
-        .child(el().size(7.0, 7.0).radius(3.5).fill(fg).mt(5.0))
-        .child(
-            text(banner.text.clone())
-                .font(sans(12.0, 600.0))
-                .color(fg)
-                .grow(1.0)
-                .wrap(),
-        )
-}
-
-fn header(s: &State, t: &Palette) -> El {
-    let status = if s.sharing.is_some() {
-        chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
-    } else {
-        chip("Idle", t.muted, t.row_bg, Some(t.muted.alpha(0.6)))
-    };
-    row()
-        .key("header")
-        .w_full()
-        .px(28.0)
-        .pt(14.0)
-        .pb(12.0)
-        .items_center()
-        .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.65))
-        .child(
-            row()
-                .gap(11.0)
-                .items_center()
-                .child(
-                    el().size(34.0, 34.0)
-                        .radius(11.0)
-                        .fill(t.ink)
-                        .center()
-                        .child(
-                            el().size(18.0, 18.0)
-                                .radius(9.0)
-                                .border(2.0, t.cream)
-                                .center()
-                                .child(el().size(6.0, 6.0).radius(3.0).fill(t.orange)),
-                        ),
-                )
-                .child(text("lanslice").font(sans(20.0, 800.0)).color(t.text))
-                .child(
-                    text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .font(mono(10.5, 500.0))
-                        .color(t.muted.alpha(0.75))
-                        .ml(2.0),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(chip(
-                    "Local network only",
-                    t.green_dark,
-                    t.green_soft,
-                    Some(t.green),
-                ))
-                .child(status),
-        )
-}
-
-fn footer(t: &Palette) -> El {
-    row()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .px(4.0)
-        .pt(2.0)
-        .child(
-            text("Direct over your local network · No cloud, no account")
-                .font(sans(10.5, 500.0))
-                .color(t.muted),
-        )
-        .child(
-            text("Settings are saved automatically")
-                .font(mono(9.5, 500.0))
-                .color(t.muted.alpha(0.7)),
-        )
-}
-
-fn hero(s: &State, t: &Palette) -> El {
-    let (files, dirs, size) = s.counts();
-    let sharing = s.sharing.is_some();
-    let stat = |value: String, label: &str| {
-        col()
-            .gap(0.0)
-            .child(text(value).font(sans(19.0, 760.0)).color(t.cream))
-            .child(text(label).font(mono(9.0, 650.0)).color(t.cream.alpha(0.5)))
-    };
-    let stats = row()
-        .gap(24.0)
-        .pt(4.0)
-        .child(stat(files.to_string(), "FILES"))
-        .child(stat(dirs.to_string(), "FOLDERS"))
-        .child(stat(human_size(size), "SIZE"));
-
-    let mut actions = row().gap(9.0).pt(8.0);
-    if sharing {
-        let label = if s.busy == Busy::Stopping {
-            "Stopping…"
-        } else {
-            "Stop sharing"
-        };
-        actions = actions.child(button(
-            "stop-share",
-            label,
-            Btn::Light,
-            s.busy == Busy::Idle,
-            40.0,
-            stop_share,
-        ));
-    } else {
-        let label = if s.busy == Busy::Starting {
-            "Starting…"
-        } else {
-            "Start sharing"
-        };
-        actions = actions.child(button(
-            "start-share",
-            label,
-            Btn::Primary,
-            s.busy == Busy::Idle,
-            40.0,
-            start_share,
-        ));
-    }
-    actions = actions.child(button(
-        "hero-choose-folder",
-        "Choose folder…",
-        Btn::GhostLight,
-        true,
-        40.0,
-        choose_folder,
-    ));
-
-    let right = col()
-        .items_end()
-        .gap(8.0)
-        .min_w(150.0)
-        .max_w(210.0)
-        .child(if sharing {
-            chip("Sharing", t.green_dark, t.cream, Some(t.green))
-        } else {
-            chip(
-                "Not sharing",
-                t.muted,
-                t.cream.alpha(0.9),
-                Some(t.muted.alpha(0.55)),
-            )
-        })
-        .child(
-            text(if sharing {
-                match &s.sharing {
-                    Some(info) if info.quick_ready => {
-                        "Quick Share is ready for nearby Android devices.".to_string()
-                    }
-                    _ => "Browser and QR sharing only.".to_string(),
-                }
-            } else {
-                "Nothing is listening until you start a share.".to_string()
-            })
-            .font(sans(11.0, 500.0))
-            .color(t.cream.alpha(0.6))
-            .wrap(),
-        );
-
-    row()
-        .key("hero")
-        .w_full()
-        .padding(24.0)
-        .gap(20.0)
-        .items_center()
-        .radius(24.0)
-        .fill(t.ink)
-        .clip_rounded(24.0)
-        .drop_shadow(0.0, 10.0, 28.0, t.ink.alpha(0.18))
-        .child(
-            col()
-                .gap(6.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    row()
-                        .gap(7.0)
-                        .items_center()
-                        .child(el().size(7.0, 7.0).radius(3.5).fill(t.orange))
-                        .child(
-                            text("SHARED FOLDER")
-                                .font(mono(10.0, 650.0))
-                                .color(t.orange),
-                        ),
-                )
-                .child(
-                    text(s.active_folder_name())
-                        .font(sans(32.0, 800.0))
-                        .color(t.cream)
-                        .truncate(),
-                )
-                .child(
-                    text(s.active_path_label())
-                        .font(mono(11.5, 500.0))
-                        .color(t.cream.alpha(0.58))
-                        .truncate_middle(),
-                )
-                .child(stats)
-                .child(actions),
-        )
-        .child(right)
-}
-
-// ---------------------------------------------------------------------------
-// Share card
-// ---------------------------------------------------------------------------
-
-fn share_card(s: &State, t: &Palette) -> El {
-    match &s.sharing {
-        None => idle_share_card(s, t),
-        Some(info) => active_share_card(s, info, t),
-    }
-}
-
-fn idle_share_card(s: &State, t: &Palette) -> El {
-    let start_label = if s.busy == Busy::Starting {
-        "Starting…"
-    } else {
-        "Start sharing"
-    };
-    let bullet = |title: &str, detail: &str| {
-        row()
-            .gap(9.0)
-            .items_start()
-            .child(el().size(6.0, 6.0).radius(3.0).fill(t.orange).mt(5.0))
-            .child(
-                col()
-                    .gap(0.0)
-                    .grow(1.0)
-                    .child(text(title).font(sans(12.0, 650.0)).color(t.text))
-                    .child(text(detail).font(sans(11.0, 500.0)).color(t.muted).wrap()),
-            )
-    };
-    let mut bullets = col().gap(9.0).pt(2.0).child(bullet(
-        "QR + browser for anything",
-        "Scan with a phone camera — no app on the remote device.",
-    ));
-    if s.quick_share && !s.read_only {
-        bullets = bullets.child(bullet(
-            "Native Android Quick Share",
-            "Receive files from the share sheet (auto-accepted) and send files back to nearby phones.",
-        ));
-    } else {
-        bullets = bullets.child(bullet(
-            "Quick Share is off",
-            "Turn it on in Settings to receive from and send to nearby Android devices.",
-        ));
-    }
-    bullets = bullets.child(bullet(
-        "Works offline",
-        "A normal LAN, a phone hotspot, or this computer's Internet Sharing.",
-    ));
-    card(
-        "share-card",
-        t,
-        vec![
-            card_head(
-                "Share with any device",
-                Some(chip("Not sharing", t.muted, t.row_bg, None)),
-                t,
-            ),
-            text(
-                "Choose a folder in Settings, then start a share. A QR code and a short link appear here for phones, tablets and computers on this network.",
-            )
-            .font(sans(12.5, 500.0))
-            .color(t.muted)
-            .wrap(),
-            bullets,
-            row().gap(9.0).pt(2.0).child(button(
-                "idle-start",
-                start_label,
-                Btn::Primary,
-                s.busy == Busy::Idle,
-                40.0,
-                start_share,
-            )),
-        ],
-    )
-}
-
-fn active_share_card(s: &State, info: &lanslice::session::ShareInfo, t: &Palette) -> El {
-    let qr_size = 188.0;
-    let qr_box = el()
-        .key("qr-box")
-        .size(qr_size, qr_size)
-        .radius(18.0)
-        .fill(Color::WHITE)
-        .border(1.0, t.card_border)
-        .padding(9.0)
-        .center();
-    let qr_box = if let Some(img) = &s.qr_image {
-        if img.size().is_some() {
-            qr_box.child(
-                el().key("qr-image")
-                    .w_full()
-                    .h_full()
-                    .pixels(img.pixels())
-                    .radius(10.0),
-            )
-        } else if s.qr_settled {
-            qr_box.child(
-                text("Couldn't render the QR code")
-                    .font(sans(10.5, 600.0))
-                    .color(t.red)
-                    .wrap(),
-            )
-        } else {
-            qr_box.child(text("Rendering QR…").font(sans(11.0, 500.0)).color(t.muted))
+fn key_label(key: Key) -> &'static str {
+    if cfg!(target_os = "macos") {
+        match key {
+            Key::Comma => "⌘,",
+            Key::Question => "⌘?",
+            Key::O => "⌘O",
+            Key::D => "⌘D",
+            Key::Enter => "⌘↩",
+            Key::C => "⌘C",
+            Key::R => "⌘R",
+            Key::Esc => "Esc",
         }
-    } else if s.qr_settled {
-        qr_box.child(
-            text("Couldn't render the QR code")
-                .font(sans(10.5, 600.0))
-                .color(t.red)
-                .wrap(),
-        )
     } else {
-        qr_box.child(text("Rendering QR…").font(sans(11.0, 500.0)).color(t.muted))
-    };
-
-    let url = info.url.clone();
-    let open_url = info.url.clone();
-    let actions = row()
-        .gap(8.0)
-        .flex_wrap()
-        .child(button(
-            "copy-link",
-            "Copy link",
-            Btn::Primary,
-            true,
-            38.0,
-            move |s, tx| {
-                tx.copy(url.clone());
-                s.copy_status = Some("Link copied to clipboard".to_string());
-            },
-        ))
-        .child(button(
-            "open-browser",
-            "Open in browser",
-            Btn::Secondary,
-            true,
-            38.0,
-            move |s, tx| {
-                if let Err(e) = tx.open_url(&open_url) {
-                    s.banner = Some(Banner::error(format!("Could not open the browser: {e}")));
-                }
-            },
-        ));
-
-    let mut details = col()
-        .gap(9.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            text("Scan with any phone camera to browse, download and upload.")
-                .font(sans(12.5, 550.0))
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .radius(10.0)
-                .fill(t.code_bg)
-                .border(1.0, t.card_border.alpha(0.7))
-                .child(
-                    text(info.url.clone())
-                        .font(mono(12.0, 550.0))
-                        .color(t.text)
-                        .wrap_anywhere(),
-                ),
-        )
-        .child(actions);
-
-    if let Some(status) = &s.copy_status {
-        details = details.child(
-            text(status.clone())
-                .font(sans(11.0, 600.0))
-                .color(t.green_dark),
-        );
+        match key {
+            Key::Comma => "Ctrl+,",
+            Key::Question => "Ctrl+?",
+            Key::O => "Ctrl+O",
+            Key::D => "Ctrl+D",
+            Key::Enter => "Ctrl+Enter",
+            Key::C => "Ctrl+C",
+            Key::R => "Ctrl+R",
+            Key::Esc => "Esc",
+        }
     }
-
-    let quick_line = if info.quick_ready {
-        row()
-            .gap(7.0)
-            .items_center()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(t.green))
-            .child(
-                text("Quick Share ready — nearby Android devices can send files here; incoming transfers are accepted automatically.")
-                    .font(sans(11.5, 550.0))
-                    .color(t.green_dark)
-                    .wrap(),
-            )
-    } else {
-        row()
-            .gap(7.0)
-            .items_center()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(t.muted.alpha(0.5)))
-            .child(
-                text(if info.read_only {
-                    "Quick Share is off for read-only shares."
-                } else {
-                    "Quick Share is off — browser and QR sharing only."
-                })
-                .font(sans(11.5, 550.0))
-                .color(t.muted)
-                .wrap(),
-            )
-    };
-    details = details.child(quick_line);
-
-    let via = match &info.iface {
-        Some(iface) => format!("via {iface} · {}", info.ip),
-        None => format!("{}", info.ip),
-    };
-    details = details.child(
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(text(via).font(mono(10.5, 500.0)).color(t.muted))
-            .child(el().size(3.0, 3.0).radius(1.5).fill(t.muted.alpha(0.5)))
-            .child(
-                text(format!("port {}", info.port))
-                    .font(mono(10.5, 500.0))
-                    .color(t.muted),
-            )
-            .children(info.read_only.then(|| {
-                row()
-                    .ml(4.0)
-                    .child(chip("Read-only", t.amber, t.amber_soft, None))
-            })),
-    );
-
-    let mut children = vec![
-        card_head(
-            "Scan to open",
-            Some(chip(
-                if info.quick_ready {
-                    "Browser + Quick Share"
-                } else {
-                    "Browser only"
-                },
-                t.green_dark,
-                t.green_soft,
-                Some(t.green),
-            )),
-            t,
-        ),
-        row().gap(16.0).items_start().child(qr_box).child(details),
-    ];
-    if info.fallback_loopback {
-        children.push(notice(
-            "No LAN address was found, so this link only works on this computer. Join Wi-Fi or a phone hotspot, then start again.",
-            t.amber,
-            t.amber_soft,
-            t,
-        ));
-    }
-    if let Some(warning) = &info.quick_warning {
-        children.push(notice(warning.clone(), t.amber, t.amber_soft, t));
-    }
-    card("share-card", t, children)
 }
 
-// ---------------------------------------------------------------------------
-// Files card
-// ---------------------------------------------------------------------------
-
-fn files_card(s: &State, t: &Palette) -> El {
-    let count = s.items.len();
-    let count_label = if count == 1 {
-        "1 item".to_string()
-    } else {
-        format!("{count} items")
-    };
-    let mut head_right =
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(chip(&count_label, t.muted, t.row_bg, None));
-    let reveal_root = s.active_root();
-    let can_reveal =
-        s.sharing.is_some() || (!reveal_root.as_os_str().is_empty() && reveal_root.exists());
-    head_right = head_right.child(button(
-        "reveal-folder",
-        "Reveal",
-        Btn::Ghost,
-        can_reveal,
-        30.0,
-        move |s, tx| {
-            if let Err(e) = tx.reveal_path(&reveal_root) {
-                s.banner = Some(Banner::error(format!("Could not reveal the folder: {e}")));
-            }
-        },
-    ));
-    head_right = head_right.child(button(
-        "refresh-files",
-        "Refresh",
-        Btn::Ghost,
-        true,
-        30.0,
-        |s, _| refresh_listing(s),
-    ));
-
-    let mut body = col().gap(6.0);
-    if let Some(err) = &s.items_error {
-        body = body.child(notice(err.clone(), t.red, t.red_soft, t));
-    } else if s.items.is_empty() {
-        body = body.child(
-            col()
-                .w_full()
-                .padding(22.0)
-                .gap(4.0)
-                .radius(14.0)
-                .fill(t.row_bg)
-                .items_center()
-                .child(
-                    text("This folder is empty")
-                        .font(sans(13.0, 650.0))
-                        .color(t.text),
-                )
-                .child(
-                    text("Files uploaded from a phone or sent with Quick Share will appear here.")
-                        .font(sans(11.0, 500.0))
-                        .color(t.muted)
-                        .wrap(),
-                ),
-        );
-    } else {
-        let mut list = col().gap(5.0);
-        for item in &s.items {
-            list = list.child(file_row(item, t));
+fn key_caps(key: Key) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        match key {
+            Key::Comma => &["⌘", ","],
+            Key::Question => &["⌘", "?"],
+            Key::O => &["⌘", "O"],
+            Key::D => &["⌘", "D"],
+            Key::Enter => &["⌘", "↩"],
+            Key::C => &["⌘", "C"],
+            Key::R => &["⌘", "R"],
+            Key::Esc => &["Esc"],
         }
-        body = body.child(
-            col()
-                .w_full()
-                .max_h(342.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
-        );
-    }
-
-    let hint = if s.sharing.is_some() {
-        "Updates automatically while sharing."
     } else {
-        "Files in the folder you are about to share."
+        match key {
+            Key::Comma => &["Ctrl", ","],
+            Key::Question => &["Ctrl", "?"],
+            Key::O => &["Ctrl", "O"],
+            Key::D => &["Ctrl", "D"],
+            Key::Enter => &["Ctrl", "Enter"],
+            Key::C => &["Ctrl", "C"],
+            Key::R => &["Ctrl", "R"],
+            Key::Esc => &["Esc"],
+        }
+    }
+}
+
+fn with_help(el: El, tip: impl Into<String>, key: Option<Key>) -> El {
+    let tip = tip.into();
+    match key {
+        Some(k) => el
+            .help(format!("{tip} ({})", key_label(k)))
+            .help_keys(key_caps(k).iter().copied()),
+        None => el.help(tip),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn file_summary(n: usize, bytes: u64) -> String {
+    format!("{} · {}", plural(n, "file", "files"), fmt_size(bytes))
+}
+
+fn fmt_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        1 => format!("{value:.1} KB"),
+        _ => format!("{value:.1} {}", UNITS[unit]),
+    }
+}
+
+fn fmt_rate(bps: f64) -> String {
+    if !bps.is_finite() || bps <= 0.0 {
+        return "0 B/s".to_string();
+    }
+    const UNITS: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
+    let mut value = bps;
+    let mut unit = 0usize;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{value:.0} B/s"),
+        1 => format!("{value:.0} KB/s"),
+        _ => format!("{value:.1} {}", UNITS[unit]),
+    }
+}
+
+fn fmt_eta(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "—".to_string();
+    }
+    let total = secs.ceil() as u64;
+    if total < 60 {
+        format!("{total}s")
+    } else {
+        format!("{}m {}s", total / 60, total % 60)
+    }
+}
+
+fn fmt_duration(secs: f64) -> String {
+    let total = if secs.is_finite() && secs > 0.0 {
+        secs.round() as u64
+    } else {
+        0
     };
-    card(
-        "files-card",
-        t,
-        vec![
-            card_head("In this folder", Some(head_right), t),
-            body,
-            text(hint)
-                .font(sans(10.5, 500.0))
-                .color(t.muted.alpha(0.85)),
-        ],
-    )
+    if total < 60 {
+        format!("{total}s")
+    } else {
+        format!("{}m {}s", total / 60, total % 60)
+    }
+}
+
+fn folder_name_of(folder: &str) -> String {
+    if folder.trim().is_empty() {
+        "No folder selected".to_string()
+    } else {
+        PathBuf::from(folder)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Shared folder".to_string())
+    }
+}
+
+fn dir_badge(t: &Palette) -> El {
+    el().size(32.0, 32.0)
+        .radius(9.0)
+        .fill(t.orange_soft)
+        .center()
+        .a11y_hidden()
+        .child(text("DIR").font(mono(10.0, 750.0)).color(t.orange_dark))
 }
 
 fn file_category(name: &str, is_dir: bool, t: &Palette) -> (Color, Color, String) {
@@ -1008,44 +563,6 @@ fn file_category(name: &str, is_dir: bool, t: &Palette) -> (Color, Color, String
     (fg, bg, tag)
 }
 
-fn file_row(item: &lanslice::session::FolderItem, t: &Palette) -> El {
-    let (fg, bg, tag) = file_category(&item.name, item.is_dir, t);
-    let meta = if item.is_dir {
-        format!("Folder{}", date_suffix(item.modified_ms))
-    } else {
-        format!("{}{}", human_size(item.size), date_suffix(item.modified_ms))
-    };
-    row()
-        .key(format!("file-{}", item.name))
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(10.0)
-        .radius(11.0)
-        .items_center()
-        .fill(t.row_bg)
-        .child(
-            el().size(32.0, 32.0)
-                .radius(9.0)
-                .fill(bg)
-                .center()
-                .child(text(tag).font(mono(8.5, 750.0)).color(fg)),
-        )
-        .child(
-            col()
-                .gap(1.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(item.name.clone())
-                        .font(sans(12.0, 600.0))
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(text(meta).font(mono(9.5, 500.0)).color(t.muted)),
-        )
-}
-
 fn date_suffix(ms: Option<u64>) -> String {
     match ms {
         Some(ms) => format!(" · {}", short_date(ms)),
@@ -1072,798 +589,249 @@ fn short_date(ms: u64) -> String {
     format!("{} {}, {}", MONTHS[(m - 1) as usize], d, year)
 }
 
-// ---------------------------------------------------------------------------
-// Settings card
-// ---------------------------------------------------------------------------
-
-fn settings_card(s: &State, t: &Palette) -> El {
-    let right = if s.sharing.is_some() {
-        Some(chip("Applies on next start", t.amber, t.amber_soft, None))
-    } else {
-        None
-    };
-
-    let folder_name = {
-        if s.folder.trim().is_empty() {
-            "No folder selected".to_string()
-        } else {
-            PathBuf::from(&s.folder)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| "Shared folder".to_string())
-        }
-    };
-    let folder_detail = {
-        if s.folder.trim().is_empty() {
-            "Choose a folder to share".to_string()
-        } else {
-            display_path(&PathBuf::from(&s.folder))
-        }
-    };
-    let folder_row = row()
-        .w_full()
-        .padding(10.0)
+fn brand(t: &Palette) -> El {
+    row()
         .gap(10.0)
-        .radius(12.0)
         .items_center()
-        .fill(t.row_bg)
         .child(
             el().size(32.0, 32.0)
-                .radius(9.0)
-                .fill(t.orange_soft)
+                .radius(10.0)
+                .fill(t.ink)
                 .center()
-                .child(text("DIR").font(mono(8.5, 750.0)).color(t.orange_dark)),
+                .a11y_hidden()
+                .child(
+                    el().size(17.0, 17.0)
+                        .radius(9.0)
+                        .border(2.0, t.cream)
+                        .center()
+                        .child(el().size(6.0, 6.0).radius(3.0).fill(t.orange)),
+                ),
         )
+        .child(text("lanslice").font(sans(19.0, 800.0)).color(t.text))
+}
+
+fn tabs(s: &State, t: &Palette) -> El {
+    let item = |key: &str, label: &str, tab: Tab, active: bool| {
+        row()
+            .key(key)
+            .role("tab")
+            .label(label)
+            .a11y_selected(active)
+            .h(42.0)
+            .px(12.0)
+            .items_center()
+            .justify_center()
+            .border_sides(
+                [0.0, 0.0, 2.0, 0.0],
+                if active { t.orange } else { Color::TRANSPARENT },
+            )
+            .hover(t.hover)
+            .motion(motion::SNAPPY)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.ink)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State| select_tab(s, tab))
+            .child(
+                text(label)
+                    .font(sans(13.0, if active { 750.0 } else { 600.0 }))
+                    .color(if active { t.text } else { t.muted }),
+            )
+    };
+    row()
+        .key("tabs")
+        .role("tablist")
+        .label("Sections")
+        .orientation(Orientation::Horizontal)
+        .focus_group()
+        .focus_follows()
+        .gap(2.0)
+        .items_center()
+        .child(item(
+            "tab-send",
+            "Send files",
+            Tab::Send,
+            s.tab == Tab::Send,
+        ))
+        .child(item(
+            "tab-share",
+            "Share link",
+            Tab::ShareLink,
+            s.tab == Tab::ShareLink,
+        ))
+        .child(item(
+            "tab-activity",
+            "Activity",
+            Tab::Activity,
+            s.tab == Tab::Activity,
+        ))
+}
+
+fn header_status(s: &State, t: &Palette) -> El {
+    if s.sharing.is_some() {
+        chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
+    } else if s.active_transfer().is_some_and(|tr| !tr.done) {
+        chip("Sending", t.orange_dark, t.orange_soft, Some(t.orange))
+    } else if s.quick.is_some() || s.quick_state.available {
+        chip("Quick Share on", t.amber, t.amber_soft, Some(t.amber))
+    } else {
+        chip("Idle", t.muted, t.row_bg, Some(t.muted.alpha(0.55)))
+    }
+}
+
+fn sliders_icon(t: &Palette) -> El {
+    let slider = |knob_x: f32| {
+        el().w(16.0)
+            .h(4.0)
+            .a11y_hidden()
+            .child(
+                el().absolute(0.0, 1.25)
+                    .w(16.0)
+                    .h(1.5)
+                    .radius(0.75)
+                    .fill(t.text),
+            )
+            .child(
+                el().absolute(knob_x, 0.0)
+                    .size(4.0, 4.0)
+                    .radius(2.0)
+                    .fill(t.text),
+            )
+    };
+    col()
+        .gap(3.0)
+        .items_center()
+        .a11y_hidden()
+        .child(slider(2.0))
+        .child(slider(10.0))
+        .child(slider(5.0))
+}
+
+fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
+    let leading = if cfg!(target_os = "macos") {
+        insets.leading.max(88.0)
+    } else {
+        28.0
+    };
+    let trailing = if cfg!(target_os = "macos") {
+        insets.trailing.max(28.0)
+    } else {
+        28.0
+    };
+    let height = insets.height.max(56.0);
+    let gear = with_help(
+        icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
+        "Settings",
+        Some(Key::Comma),
+    );
+    let guide = with_help(
+        icon_button("guide-button", "Quick guide", t, open_onboarding)
+            .child(text("?").font(sans(15.0, 750.0)).color(t.text)),
+        "Quick guide",
+        Some(Key::Question),
+    );
+    row()
+        .key("header")
+        .w_full()
+        .h(height)
+        .pl(leading)
+        .pr(trailing)
+        .items_center()
+        .gap(12.0)
+        .window_drag()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.6))
+        .child(row().grow(1.0).min_w(0.0).items_center().child(brand(t)))
+        .child(tabs(s, t))
         .child(
-            col()
-                .gap(1.0)
+            row()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(
-                    text(folder_name)
-                        .font(sans(12.5, 650.0))
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(folder_detail)
-                        .font(mono(9.5, 500.0))
-                        .color(t.muted)
-                        .truncate_middle(),
-                ),
-        )
-        .child(button(
-            "choose-folder",
-            "Choose…",
-            Btn::Secondary,
-            true,
-            32.0,
-            choose_folder,
-        ));
-
-    let device_input = input_box(
-        &s.device_input,
-        "device-name",
-        "Quick Share device name",
-        "lanslice (your-hostname)",
-        t,
-    )
-    .on_edit(|s: &mut State| {
-        s.dirty = true;
-        &mut s.device_input
-    });
-
-    let port_input =
-        input_box(&s.port_input, "port", "Port", "Auto", t).on_edit(|s: &mut State| {
-            s.dirty = true;
-            &mut s.port_input
-        });
-    let limit_input = input_box(
-        &s.limit_input,
-        "max-upload",
-        "Upload limit per file",
-        "Unlimited",
-        t,
-    )
-    .on_edit(|s: &mut State| {
-        s.dirty = true;
-        &mut s.limit_input
-    });
-
-    let quick_subtitle = if s.read_only {
-        "Off while read-only is on"
-    } else {
-        "Receive (auto-accepted) and send nearby"
-    };
-
-    card(
-        "settings-card",
-        t,
-        vec![
-            card_head("Settings", right, t),
-            col()
-                .gap(5.0)
-                .child(field_label("SHARED FOLDER", t))
-                .child(folder_row),
-            col()
-                .gap(5.0)
-                .child(field_label("QUICK SHARE DEVICE NAME", t))
-                .child(device_input),
-            row()
-                .gap(10.0)
-                .items_end()
-                .child(
-                    col()
-                        .gap(5.0)
-                        .w(92.0)
-                        .child(field_label("PORT", t))
-                        .child(port_input),
-                )
-                .child(
-                    col()
-                        .gap(5.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(field_label("UPLOAD LIMIT PER FILE", t))
-                        .child(limit_input),
-                ),
-            text("Examples: 500MB, 4GiB. Leave blank for unlimited; port blank picks a free port.")
-                .font(sans(10.0, 500.0))
-                .color(t.muted.alpha(0.85))
-                .wrap(),
-            col()
-                .gap(6.0)
-                .child(toggle_row(
-                    "toggle-read-only",
-                    "Read-only",
-                    "No browser uploads and no Quick Share receive",
-                    s.read_only,
-                    true,
-                    t,
-                    |s| {
-                        s.read_only = !s.read_only;
-                        s.dirty = true;
-                    },
-                ))
-                .child(toggle_row(
-                    "toggle-hidden",
-                    "Include hidden files",
-                    "Serve dotfiles from the shared folder",
-                    s.include_hidden,
-                    true,
-                    t,
-                    |s| {
-                        s.include_hidden = !s.include_hidden;
-                        s.dirty = true;
-                        s.items_fp = 0;
-                        s.refresh_folder();
-                    },
-                ))
-                .child(toggle_row(
-                    "toggle-quick-share",
-                    "Quick Share",
-                    quick_subtitle,
-                    s.quick_share,
-                    true,
-                    t,
-                    |s| {
-                        s.quick_share = !s.quick_share;
-                        s.dirty = true;
-                    },
-                )),
-        ],
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Quick Share send card
-// ---------------------------------------------------------------------------
-
-fn send_card(s: &State, t: &Palette) -> Option<El> {
-    let info = s.sharing.as_ref()?;
-    if !info.quick_ready {
-        return None;
-    }
-    let transfer = s.quick_state.transfer.as_ref();
-    let status_chip = if let Some(tr) = transfer {
-        let (label, fg, bg) = match tr.state {
-            "finished" => ("Sent", t.green_dark, t.green_soft),
-            "sending" | "waiting" | "connecting" => ("Sending", t.orange_dark, t.orange_soft),
-            "cancelling" => ("Cancelling", t.amber, t.amber_soft),
-            "cancelled" => ("Cancelled", t.muted, t.row_bg),
-            "rejected" | "disconnected" | "failed" => ("Not sent", t.red, t.red_soft),
-            _ => ("Transfer", t.muted, t.row_bg),
-        };
-        chip(label, fg, bg, None)
-    } else if s.quick_state.discovering {
-        chip("Discovering", t.orange_dark, t.orange_soft, Some(t.orange))
-    } else {
-        chip("Ready", t.green_dark, t.green_soft, Some(t.green))
-    };
-
-    let mut children = vec![card_head("Send via Quick Share", Some(status_chip), t)];
-    if let Some(err) = &s.send_error {
-        children.push(notice(err.clone(), t.red, t.red_soft, t));
-    }
-    if let Some(tr) = transfer {
-        children.push(transfer_panel(s, tr, t));
-    } else {
-        children.push(devices_block(s, t));
-        children.push(outbox_block(s, t));
-    }
-    Some(card("send-card", t, children))
-}
-
-fn devices_block(s: &State, t: &Palette) -> El {
-    let mut block = col().w_full().gap(9.0);
-    if s.quick_state.discovering {
-        block = block.child(
-            row()
-                .w_full()
                 .items_center()
-                .justify_between()
-                .child(
-                    row()
-                        .gap(7.0)
-                        .items_center()
-                        .child(el().size(7.0, 7.0).radius(3.5).fill(t.orange))
-                        .child(
-                            text("Looking for nearby devices…")
-                                .font(sans(12.0, 600.0))
-                                .color(t.orange_dark),
-                        ),
-                )
-                .child(button(
-                    "quick-stop",
-                    "Stop",
-                    Btn::Ghost,
-                    s.quick_pending.is_none(),
-                    30.0,
-                    |s, _| quick_stop(s),
-                )),
-        );
-
-        if s.quick_state.devices.is_empty() {
-            block = block.child(
-                text("No devices yet. Open Quick Share → Receive on the Android phone, or show a QR code for a phone that is not visible on the network.")
-                    .font(sans(11.0, 500.0))
-                    .color(t.muted)
-                    .wrap(),
-            );
-        } else {
-            let mut list = col().gap(6.0);
-            for device in &s.quick_state.devices {
-                let selected = s.send_selected.as_deref() == Some(device.id.as_str());
-                let id = device.id.clone();
-                let kind_label = match device.kind {
-                    "qr" => "QR",
-                    "bluetooth" => "Bluetooth",
-                    _ => "LAN",
-                };
-                let kind_fg = if device.kind == "qr" {
-                    t.orange_dark
-                } else {
-                    t.muted
-                };
-                let kind_bg = if device.kind == "qr" {
-                    t.orange_soft
-                } else {
-                    t.code_bg
-                };
-                let row_el = row()
-                    .key(format!("device-{}", device.id))
-                    .w_full()
-                    .h(42.0)
-                    .px(11.0)
-                    .gap(8.0)
-                    .radius(11.0)
-                    .items_center()
-                    .fill(if selected { t.orange_soft } else { t.row_bg })
-                    .border(
-                        if selected { 1.5 } else { 1.0 },
-                        if selected { t.orange } else { t.card_border },
-                    )
-                    .role("radio")
-                    .label(format!("Send to {}", device.name))
-                    .checked(selected)
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .hover(t.hover)
-                    .on_press(move |s: &mut State| {
-                        s.send_selected = Some(id.clone());
-                        s.send_error = None;
-                    })
-                    .child(
-                        el().size(22.0, 22.0)
-                            .radius(11.0)
-                            .fill(if selected { t.orange } else { t.card })
-                            .border(1.0, if selected { t.orange } else { t.card_border })
-                            .center()
-                            .children(selected.then(|| el().size(8.0, 8.0).radius(4.0).fill(t.ink)))
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text(device.name.clone())
-                            .font(sans(12.5, 650.0))
-                            .color(t.text)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(chip(kind_label, kind_fg, kind_bg, None));
-                list = list.child(row_el);
-            }
-            block = block.child(list);
-        }
-
-        if s.quick_state.qr_url.is_some() {
-            let qr = qr_thumb(s, t, 122.0);
-            block = block.child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .items_start()
-                    .padding(10.0)
-                    .radius(12.0)
-                    .fill(t.card)
-                    .border(1.0, t.card_border)
-                    .child(qr)
-                    .child(
-                        col()
-                            .gap(4.0)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .child(
-                                text("Scan to make this phone discoverable")
-                                    .font(sans(11.5, 650.0))
-                                    .color(t.text),
-                            )
-                            .child(
-                                text("Use the Android camera or Quick Share scanner. Keep both devices on the same Wi-Fi or hotspot.")
-                                    .font(sans(10.5, 500.0))
-                                    .color(t.muted)
-                                    .wrap(),
-                            )
-                            .child(
-                                text("quickshare.google")
-                                    .font(mono(9.0, 500.0))
-                                    .color(t.muted.alpha(0.7)),
-                            ),
-                    ),
-            );
-        }
-
-        let mut actions = row().gap(8.0);
-        actions = actions.child(button(
-            "quick-show-qr",
-            if s.quick_state.qr_url.is_some() {
-                "New QR code"
-            } else {
-                "Show QR code"
-            },
-            Btn::Secondary,
-            s.quick_pending.is_none(),
-            34.0,
-            |s, _| quick_discover(s, true),
-        ));
-        block = block.child(actions);
-    } else {
-        block = block.child(
-            text("Push files to a nearby Android device with Quick Share. Discover devices already set to be visible, or show a QR code for a hidden phone.")
-                .font(sans(11.5, 500.0))
-                .color(t.muted)
-                .wrap(),
-        );
-        block = block.child(
-            row()
+                .justify_end()
                 .gap(8.0)
-                .child(button(
-                    "quick-discover",
-                    "Find nearby devices",
-                    Btn::Secondary,
-                    s.quick_pending.is_none(),
-                    36.0,
-                    |s, _| quick_discover(s, false),
-                ))
-                .child(button(
-                    "quick-qr-direct",
-                    "Show QR code",
-                    Btn::Ghost,
-                    s.quick_pending.is_none(),
-                    36.0,
-                    |s, _| quick_discover(s, true),
-                )),
-        );
-    }
-    block
+                .child(header_status(s, t))
+                .child(gear)
+                .child(guide),
+        )
 }
 
-fn qr_thumb(s: &State, t: &Palette, size: f32) -> El {
-    let base = el()
-        .key("quick-qr")
-        .size(size, size)
-        .radius(12.0)
-        .fill(Color::WHITE)
-        .border(1.0, t.card_border)
-        .padding(6.0)
-        .center();
-    if s.quick_qr_url.is_some() {
-        if let Some(img) = &s.quick_qr_image {
-            if img.size().is_some() {
-                return base.child(
-                    el().key("quick-qr-img")
-                        .w_full()
-                        .h_full()
-                        .pixels(img.pixels())
-                        .radius(8.0),
-                );
-            }
-        }
-        if s.quick_qr_settled {
-            base.child(text("QR failed").font(sans(9.5, 600.0)).color(t.red).wrap())
-        } else {
-            base.child(text("Rendering…").font(sans(9.5, 500.0)).color(t.muted))
-        }
-    } else {
-        base
-    }
-}
+// ---------------------------------------------------------------------------
+// Top level
+// ---------------------------------------------------------------------------
 
-fn outbox_block(s: &State, t: &Palette) -> El {
-    let mut block = col().w_full().gap(8.0);
-    let total = s.send_total_bytes();
-    let summary = if s.send_files.is_empty() {
-        String::new()
-    } else if s.send_files.len() == 1 {
-        format!("1 file · {}", human_size(total))
-    } else {
-        format!("{} files · {}", s.send_files.len(), human_size(total))
-    };
-    let mut head = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .child(field_label("FILES TO SEND", t));
-    if !summary.is_empty() {
-        head = head.child(text(summary).font(mono(9.5, 500.0)).color(t.muted));
-    }
-    block = block.child(head);
-
-    if s.send_files.is_empty() {
-        block = block.child(
-            text("No files selected yet.")
-                .font(sans(11.0, 500.0))
-                .color(t.muted),
-        );
-    } else {
-        let editing_locked = s.quick_pending == Some(QuickPending::Send);
-        let mut list = col().gap(5.0);
-        for (idx, path) in s.send_files.iter().enumerate() {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            let size = s.send_sizes.get(path).copied().unwrap_or(0);
-            let (fg, bg, tag) = file_category(&name, false, t);
-            let remove = if editing_locked {
-                el().key(format!("remove-send-file-{idx}"))
-                    .size(26.0, 26.0)
-                    .center()
-                    .disabled(true)
-                    .child(text("×").font(sans(15.0, 600.0)).color(t.muted.alpha(0.35)))
-            } else {
-                el().key(format!("remove-send-file-{idx}"))
-                    .role("button")
-                    .label(format!("Remove {name} from files to send"))
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .size(26.0, 26.0)
-                    .radius(13.0)
-                    .center()
-                    .hover(t.press)
-                    .on_press(move |s: &mut State| {
-                        if idx < s.send_files.len() {
-                            let removed = s.send_files.remove(idx);
-                            s.send_sizes.remove(&removed);
-                        }
-                        s.send_error = None;
-                    })
-                    .child(text("×").font(sans(15.0, 600.0)).color(t.muted))
-            };
-            list = list.child(
-                row()
-                    .key(format!("send-file-{idx}"))
-                    .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(8.0)
-                    .radius(10.0)
-                    .items_center()
-                    .fill(t.row_bg)
-                    .child(
-                        el().size(26.0, 26.0)
-                            .radius(8.0)
-                            .fill(bg)
-                            .center()
-                            .child(text(tag).font(mono(7.5, 750.0)).color(fg)),
-                    )
-                    .child(
-                        text(name.clone())
-                            .font(sans(11.5, 600.0))
-                            .color(t.text)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(text(human_size(size)).font(mono(9.0, 500.0)).color(t.muted))
-                    .child(remove),
-            );
-        }
-        block = block.child(
-            col()
-                .w_full()
-                .max_h(150.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
-        );
-    }
-
-    let can_send = s.send_selected.is_some()
-        && !s.send_files.is_empty()
-        && s.quick_pending != Some(QuickPending::Send);
-    let send_label = if s.quick_pending == Some(QuickPending::Send) {
-        "Sending…".to_string()
-    } else if s.send_files.len() == 1 {
-        format!("Send 1 file ({})", human_size(total))
-    } else {
-        format!("Send {} files ({})", s.send_files.len(), human_size(total))
-    };
-    block = block.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(button(
-                "quick-choose-files",
-                "Choose files…",
-                Btn::Secondary,
-                s.quick_pending != Some(QuickPending::Send),
-                36.0,
-                quick_choose_files,
-            ))
-            .child(el().grow(1.0))
-            .child(button(
-                "quick-send",
-                &send_label,
-                Btn::Primary,
-                can_send,
-                36.0,
-                |s, _| quick_send(s),
-            )),
-    );
-    if s.send_selected.is_none() && !s.send_files.is_empty() {
-        block = block.child(
-            text("Pick a nearby device above to send these files.")
-                .font(sans(10.5, 550.0))
-                .color(t.muted),
-        );
-    }
-    block
-}
-
-fn transfer_state_text(tr: &TransferView) -> String {
-    match tr.state {
-        "connecting" => "Connecting…".to_string(),
-        "waiting" => "Confirm on the phone — check the PIN.".to_string(),
-        "sending" => "Sending over the local network…".to_string(),
-        "cancelling" => "Cancelling…".to_string(),
-        "finished" => "Sent".to_string(),
-        "rejected" => "The phone declined the transfer.".to_string(),
-        "cancelled" => "Transfer cancelled.".to_string(),
-        "disconnected" => "The connection closed before the transfer finished.".to_string(),
-        "failed" => "The transfer failed.".to_string(),
-        _ => tr.state.to_string(),
-    }
-}
-
-fn transfer_panel(s: &State, tr: &TransferView, t: &Palette) -> El {
-    let mut panel = col().w_full().gap(10.0);
-    let sent = tr.sent_bytes.min(tr.total_bytes);
-    let frac = if tr.total_bytes > 0 {
-        (sent as f32 / tr.total_bytes as f32).clamp(0.0, 1.0)
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = palette();
+    let insets = cx.chrome_insets();
+    let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
+    let (_win_w, win_h) = cx.window_size();
+    let top = if cfg!(target_os = "macos") {
+        insets.top.max(32.0)
     } else {
         0.0
     };
-    let pct = (frac * 100.0).round() as u32;
-    let state_fg = match tr.state {
-        "finished" => t.green_dark,
-        "rejected" | "disconnected" | "failed" => t.red,
-        _ => t.orange_dark,
+    let header_h = insets.height.max(56.0);
+    let body_h = (win_h - top - header_h - sa_top - sa_bottom).max(320.0);
+
+    let tab_content = match &s.tab {
+        Tab::Send => send_view::send_tab(s, &t, body_h),
+        Tab::ShareLink => share_view::share_tab(s, &t, body_h),
+        Tab::Activity => activity_view::activity_tab(s, &t, body_h),
     };
 
-    panel = panel.child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .items_center()
-            .child(
-                el().size(32.0, 32.0)
-                    .radius(9.0)
-                    .fill(if tr.ok { t.green_soft } else { t.orange_soft })
-                    .center()
-                    .child(text("QS").font(mono(10.0, 750.0)).color(if tr.ok {
-                        t.green_dark
-                    } else {
-                        t.orange_dark
-                    })),
-            )
-            .child(
-                col()
-                    .gap(1.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(
-                        text(tr.device_name.clone())
-                            .font(sans(13.0, 700.0))
-                            .color(t.text)
-                            .truncate(),
-                    )
-                    .child(
-                        text(transfer_state_text(tr))
-                            .font(sans(11.0, 550.0))
-                            .color(state_fg)
-                            .wrap(),
-                    ),
-            ),
-    );
+    let mut content = col()
+        .key("content")
+        .w_full()
+        .max_w(1036.0)
+        .px(28.0)
+        .pt(20.0)
+        .pb(28.0)
+        .gap(16.0);
+    if let Some(banner) = &s.banner {
+        content = content.child(banner_view(banner, &t));
+    }
+    content = content.child(tab_content);
 
-    if let Some(pin) = &tr.pin {
-        if !tr.done {
-            panel = panel.child(
-                row()
-                    .w_full()
-                    .padding(10.0)
-                    .gap(10.0)
-                    .radius(12.0)
-                    .items_center()
-                    .fill(t.amber_soft)
-                    .child(text("PIN").font(mono(9.5, 700.0)).color(t.amber))
-                    .child(text(pin.clone()).font(mono(20.0, 750.0)).color(t.text))
-                    .child(
-                        text("Confirm this matches the number on the phone.")
-                            .font(sans(10.5, 500.0))
-                            .color(t.amber)
-                            .grow(1.0)
-                            .wrap(),
-                    ),
-            );
-        }
+    let scroll = col()
+        .key("scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .scroll(ScrollSpec::default())
+        .child(content);
+
+    let mut main = col()
+        .key("main")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(scroll);
+    if s.tab == Tab::Send && s.dropping_files {
+        main = main.child(send_view::drop_scrim(&t));
     }
 
-    let bar_fg = if tr.ok {
-        t.green
-    } else if tr.done {
-        t.muted
-    } else {
-        t.orange
-    };
-    let bar = el()
-        .key("transfer-bar")
-        .h(8.0)
-        .radius(4.0)
-        .w_frac(frac)
-        .fill(bar_fg);
-    panel = panel.child(
-        col()
-            .w_full()
-            .gap(5.0)
-            .child(
-                el().key("transfer-track")
-                    .w_full()
-                    .h(8.0)
-                    .radius(4.0)
-                    .fill(t.track)
-                    .clip_rounded(4.0)
-                    .child(bar),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        text(format!(
-                            "{} of {}",
-                            human_size(sent),
-                            human_size(tr.total_bytes)
-                        ))
-                        .font(mono(10.0, 500.0))
-                        .color(t.muted),
-                    )
-                    .child(
-                        text(format!("{pct}%"))
-                            .font(mono(10.0, 600.0))
-                            .color(t.muted),
-                    ),
-            ),
-    );
+    let mut root = col()
+        .key("window")
+        .role("window")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .pt(top)
+        .pr(sa_right)
+        .pb(sa_bottom)
+        .pl(sa_left)
+        .on_drop_files(|s: &mut State, files: &[PathBuf], tx: &mut Tx| drop_files(s, files, tx))
+        .on_drop_hover(|s: &mut State, over: bool, tx: &mut Tx| drop_hover(s, over, tx))
+        .child(header(s, &t, insets))
+        .child(main);
 
-    let mut files = col().gap(4.0);
-    for file in &tr.files {
-        files = files.child(
-            row()
-                .w_full()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(file.name.clone())
-                        .font(sans(11.0, 550.0))
-                        .color(t.text)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(human_size(file.size))
-                        .font(mono(9.5, 500.0))
-                        .color(t.muted),
-                ),
-        );
+    if s.settings_open {
+        root = root.child(overlay_view::settings_overlay(s, &t, win_h));
     }
-    panel = panel.child(
-        col()
-            .w_full()
-            .max_h(120.0)
-            .scroll(ScrollSpec::default())
-            .child(files),
-    );
-
-    if tr.done {
-        let (msg, fg, bg) = if tr.ok {
-            (
-                format!(
-                    "Sent {} {} to {}.",
-                    tr.files.len(),
-                    if tr.files.len() == 1 { "file" } else { "files" },
-                    tr.device_name
-                ),
-                t.green_dark,
-                t.green_soft,
-            )
-        } else if let Some(err) = &tr.error {
-            (err.clone(), t.red, t.red_soft)
-        } else if tr.state == "cancelled" {
-            ("Transfer cancelled.".to_string(), t.muted, t.row_bg)
-        } else {
-            (
-                "The transfer did not finish.".to_string(),
-                t.red,
-                t.red_soft,
-            )
-        };
-        panel = panel.child(notice(msg, fg, bg, t));
-        panel = panel.child(row().w_full().justify_end().child(button(
-            "quick-send-more",
-            "Send more",
-            Btn::Secondary,
-            s.quick_pending.is_none(),
-            34.0,
-            |s, _| quick_discover(s, false),
-        )));
-    } else {
-        let cancelling = tr.state == "cancelling" || s.quick_pending == Some(QuickPending::Cancel);
-        panel = panel.child(row().w_full().justify_end().child(button(
-            "quick-cancel",
-            if cancelling {
-                "Cancelling…"
-            } else {
-                "Cancel"
-            },
-            Btn::Danger,
-            !cancelling,
-            34.0,
-            |s, _| quick_cancel(s),
-        )));
+    if let Some(step) = s.onboarding {
+        root = root.child(overlay_view::onboarding_overlay(s, step, &t));
     }
-    panel
+    root
 }
 
 #[cfg(test)]
@@ -1881,5 +849,30 @@ mod tests {
         assert_eq!(tag, "GZ");
         let (_, _, tag) = file_category("Anything", true, &t);
         assert_eq!(tag, "DIR");
+    }
+
+    #[test]
+    fn sizes_and_rates_match_design_examples() {
+        assert_eq!(fmt_size(0), "0 B");
+        assert_eq!(fmt_size(254_812), "254.8 KB");
+        assert_eq!(fmt_size(18_897_756), "18.9 MB");
+        assert_eq!(fmt_size(248_600_000), "248.6 MB");
+        assert_eq!(fmt_rate(0.0), "0 B/s");
+        assert_eq!(fmt_rate(18_200_000.0), "18.2 MB/s");
+        assert_eq!(fmt_rate(22_400_000.0), "22.4 MB/s");
+        assert_eq!(fmt_eta(1.0), "1s");
+        assert_eq!(fmt_eta(80.0), "1m 20s");
+        assert_eq!(fmt_duration(2.1), "2s");
+        assert_eq!(fmt_duration(80.0), "1m 20s");
+    }
+
+    #[test]
+    fn shortcut_labels_include_keycaps() {
+        let label = key_label(Key::Comma);
+        if cfg!(target_os = "macos") {
+            assert_eq!(label, "⌘,");
+        } else {
+            assert_eq!(label, "Ctrl+,");
+        }
     }
 }

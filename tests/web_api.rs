@@ -694,7 +694,13 @@ async fn browser_transfers_are_recorded_in_stats() {
     let shared = stats.clone();
     let app = fx.app_with(move |c| c.stats = Some(shared));
 
-    let r = put(&app, &api("upload?path=stats/hello.txt"), &[], "hello stats").await;
+    let r = put(
+        &app,
+        &api("upload?path=stats/hello.txt"),
+        &[],
+        "hello stats",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     assert_eq!(r.json()["size"], 11);
 

@@ -21,6 +21,9 @@ pub struct GuiSettings {
     /// Empty or `0` means a random free port.
     pub port: String,
     pub quick_share: bool,
+    /// Whether the first-run onboarding guide has been completed or skipped.
+    #[serde(default)]
+    pub onboarded: bool,
 }
 
 impl Default for GuiSettings {
@@ -33,6 +36,7 @@ impl Default for GuiSettings {
             max_upload: String::new(),
             port: String::new(),
             quick_share: true,
+            onboarded: false,
         }
     }
 }
@@ -227,8 +231,24 @@ mod tests {
         assert!(!s.quick_share);
         assert_eq!(s.port, "");
         assert_eq!(s.max_upload, "");
+        assert!(!s.onboarded);
         let round: GuiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(round.folder, s.folder);
         assert_eq!(round.read_only, s.read_only);
+        assert!(!round.onboarded);
+    }
+
+    #[test]
+    fn onboarded_flag_round_trips() {
+        let mut s = GuiSettings {
+            folder: "/tmp/share".into(),
+            ..Default::default()
+        };
+        assert!(!s.onboarded);
+        s.onboarded = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let round: GuiSettings = serde_json::from_str(&json).unwrap();
+        assert!(round.onboarded);
+        assert_eq!(round.folder, "/tmp/share");
     }
 }

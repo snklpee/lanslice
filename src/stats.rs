@@ -2,13 +2,14 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
 const HISTORY_CAP: usize = 50;
 const SERIES_SECONDS: usize = 60;
-const SPEED_WINDOW_SECS: f64 = 3.0;
+const SPEED_WINDOW_SECS: f64 = 2.0;
+const ACTIVE_GAP_CAP: Duration = Duration::from_secs(1);
 const MAX_SPEED_SAMPLES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -81,6 +82,9 @@ pub struct HistoryEntryView {
     pub duration_secs: f64,
     pub speed_bps: f64,
     pub ok: bool,
+    pub cancelled: bool,
+    /// Wall-clock completion time (milliseconds since the Unix epoch).
+    pub finished_unix_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -131,6 +135,9 @@ struct ActiveTransfer {
     done_bytes: u64,
     total_bytes: Option<u64>,
     began: Instant,
+    /// Bytes already counted before the last `Stats::reset`; only bytes above
+    /// this baseline count toward post-reset totals and history.
+    baseline_bytes: u64,
     samples: VecDeque<(Instant, u64)>,
 }
 
@@ -152,33 +159,36 @@ impl ActiveTransfer {
     }
 
     fn speed_at(&self, now: Instant) -> f64 {
-        if self.samples.len() >= 2 {
-            let window = Duration::from_secs_f64(SPEED_WINDOW_SECS);
-            let mut anchor = self.samples[0];
-            if let Some(cutoff) = now.checked_sub(window) {
-                for &(t, d) in &self.samples {
-                    if t <= cutoff {
-                        anchor = (t, d);
-                    } else {
-                        break;
-                    }
-                }
-            }
-            let dt = now.saturating_duration_since(anchor.0).as_secs_f64();
-            if dt > 0.0 {
-                let delta = self.done_bytes.saturating_sub(anchor.1);
-                if let Some(speed) = (delta > 0).then_some(delta as f64 / dt) {
-                    return speed;
-                }
+        if self.samples.len() < 2 {
+            return 0.0;
+        }
+        let window = Duration::from_secs_f64(SPEED_WINDOW_SECS);
+        let Some(&(last_t, _)) = self.samples.back() else {
+            return 0.0;
+        };
+        // A stalled transfer has no recent throughput; do not fall back to a
+        // lifetime average (which would keep speed/ETA non-zero forever).
+        if now.saturating_duration_since(last_t) > window {
+            return 0.0;
+        }
+        let cutoff = now.checked_sub(window);
+        let mut anchor = self.samples[0];
+        for &(t, d) in &self.samples {
+            if cutoff.is_some_and(|c| t <= c) {
+                anchor = (t, d);
+            } else {
+                break;
             }
         }
-        let elapsed = now.saturating_duration_since(self.began).as_secs_f64();
-        if elapsed > 0.0 {
-            self.done_bytes as f64 / elapsed
-        } else if self.done_bytes > 0 {
-            self.done_bytes as f64
-        } else {
+        let dt = now.saturating_duration_since(anchor.0).as_secs_f64();
+        if dt <= 0.0 {
+            return 0.0;
+        }
+        let delta = self.done_bytes.saturating_sub(anchor.1);
+        if delta == 0 {
             0.0
+        } else {
+            delta as f64 / dt
         }
     }
 }
@@ -193,6 +203,9 @@ struct Inner {
     buckets: VecDeque<u64>,
     bucket_sec: u64,
     peak_bucket: u64,
+    /// Wall time during which at least one transfer was moving bytes.
+    active_accum: Duration,
+    last_tick: Option<Instant>,
 }
 
 impl Inner {
@@ -207,6 +220,49 @@ impl Inner {
             buckets: VecDeque::from(vec![0u64; SERIES_SECONDS]),
             bucket_sec: 0,
             peak_bucket: 0,
+            active_accum: Duration::ZERO,
+            last_tick: None,
+        }
+    }
+
+    fn touch_active(&mut self, now: Instant) {
+        if let Some(last) = self.last_tick {
+            let gap = now.saturating_duration_since(last);
+            if gap <= ACTIVE_GAP_CAP {
+                self.active_accum += gap;
+            }
+        }
+        self.last_tick = Some(now);
+    }
+
+    fn close_active_gap(&mut self, now: Instant) {
+        if let Some(last) = self.last_tick.take() {
+            let gap = now.saturating_duration_since(last);
+            if gap <= ACTIVE_GAP_CAP {
+                self.active_accum += gap;
+            }
+        }
+    }
+
+    fn reset(&mut self, now: Instant) {
+        self.start = now;
+        self.total_files = 0;
+        self.total_bytes = 0;
+        self.directions = [DirectionCounts::default(); 4];
+        self.history.clear();
+        self.buckets.clear();
+        self.buckets
+            .extend(std::iter::repeat_n(0u64, SERIES_SECONDS));
+        self.bucket_sec = 0;
+        self.peak_bucket = 0;
+        self.active_accum = Duration::ZERO;
+        self.last_tick = None;
+        // Keep in-flight transfers alive but rebase their accounting so the
+        // next snapshot measures only bytes moved after the reset.
+        for active in &mut self.active {
+            active.baseline_bytes = active.done_bytes;
+            active.began = now;
+            active.samples.clear();
         }
     }
 
@@ -218,7 +274,8 @@ impl Inner {
         let diff = sec - self.bucket_sec;
         if diff as usize >= SERIES_SECONDS {
             self.buckets.clear();
-            self.buckets.extend(std::iter::repeat_n(0u64, SERIES_SECONDS));
+            self.buckets
+                .extend(std::iter::repeat_n(0u64, SERIES_SECONDS));
         } else {
             for _ in 0..diff {
                 self.buckets.push_back(0);
@@ -258,19 +315,12 @@ impl Stats {
     }
 
     pub fn snapshot(&self) -> StatsSnapshot {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         inner.advance_buckets(now);
 
         let elapsed_secs = now.saturating_duration_since(inner.start).as_secs_f64();
-        let rate_denom = if elapsed_secs > 0.0 {
-            elapsed_secs
-        } else {
-            f64::EPSILON
-        };
+        let active_secs = inner.active_accum.as_secs_f64();
 
         let directions = TransferKind::ALL
             .iter()
@@ -295,7 +345,7 @@ impl Stats {
                 let (eta_secs, percent) = match a.total_bytes {
                     Some(total) => {
                         let percent = if total > 0 {
-                            Some(a.done_bytes as f64 / total as f64 * 100.0)
+                            Some((a.done_bytes as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
                         } else {
                             Some(100.0)
                         };
@@ -330,9 +380,17 @@ impl Stats {
             elapsed_secs,
             total_files: inner.total_files,
             total_bytes: inner.total_bytes,
-            files_per_sec: inner.total_files as f64 / rate_denom,
+            files_per_sec: if active_secs > 0.0 {
+                inner.total_files as f64 / active_secs
+            } else {
+                0.0
+            },
             current_bps,
-            average_bps: inner.total_bytes as f64 / rate_denom,
+            average_bps: if active_secs > 0.0 {
+                inner.total_bytes as f64 / active_secs
+            } else {
+                0.0
+            },
             peak_bps: inner.peak_bucket as f64,
             directions,
             active,
@@ -342,11 +400,9 @@ impl Stats {
     }
 
     pub fn reset(&self) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *inner = Inner::new();
+        let now = Instant::now();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.reset(now);
     }
 
     pub fn begin(
@@ -360,10 +416,7 @@ impl Stats {
         let id = id.into();
         let name = name.into();
         let now = Instant::now();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let transfer = ActiveTransfer {
             id: id.clone(),
             kind,
@@ -372,6 +425,7 @@ impl Stats {
             done_bytes: 0,
             total_bytes,
             began: now,
+            baseline_bytes: 0,
             samples: VecDeque::new(),
         };
         if let Some(existing) = inner.active.iter_mut().find(|a| a.id == id) {
@@ -386,18 +440,12 @@ impl Stats {
             return;
         }
         let now = Instant::now();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
             return;
         };
-        let kind = inner.active[idx].kind;
         inner.record_bucket_bytes(now, delta);
-        inner.total_bytes = inner.total_bytes.saturating_add(delta);
-        inner.directions[kind.index()].bytes =
-            inner.directions[kind.index()].bytes.saturating_add(delta);
+        inner.touch_active(now);
         let active = &mut inner.active[idx];
         active.done_bytes = active.done_bytes.saturating_add(delta);
         active.record_sample(now);
@@ -405,33 +453,34 @@ impl Stats {
 
     pub fn set_done(&self, id: &str, done_bytes: u64) {
         let now = Instant::now();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
             return;
         };
         let old = inner.active[idx].done_bytes;
-        let kind = inner.active[idx].kind;
-        if done_bytes > old {
-            let delta = done_bytes - old;
-            inner.record_bucket_bytes(now, delta);
-            inner.total_bytes = inner.total_bytes.saturating_add(delta);
-            inner.directions[kind.index()].bytes =
-                inner.directions[kind.index()].bytes.saturating_add(delta);
+        if done_bytes <= old {
+            return;
         }
+        let delta = done_bytes - old;
+        inner.record_bucket_bytes(now, delta);
+        inner.touch_active(now);
         let active = &mut inner.active[idx];
         active.done_bytes = done_bytes;
         active.record_sample(now);
     }
 
     pub fn finish(&self, id: &str, ok: bool) {
+        self.finish_with(id, ok, false);
+    }
+
+    /// Mark a transfer as cancelled (failed, but labelled separately from errors).
+    pub fn cancel(&self, id: &str) {
+        self.finish_with(id, false, true);
+    }
+
+    fn finish_with(&self, id: &str, ok: bool, cancelled: bool) {
         let now = Instant::now();
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
             return;
         };
@@ -447,20 +496,30 @@ impl Stats {
         } else {
             0.0
         };
+        inner.close_active_gap(now);
+        let bytes = transfer.done_bytes.saturating_sub(transfer.baseline_bytes);
         if ok {
             inner.total_files = inner.total_files.saturating_add(transfer.files);
+            inner.total_bytes = inner.total_bytes.saturating_add(bytes);
             let direction = &mut inner.directions[transfer.kind.index()];
             direction.files = direction.files.saturating_add(transfer.files);
+            direction.bytes = direction.bytes.saturating_add(bytes);
         }
+        let finished_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         inner.history.push_front(HistoryEntryView {
             id: transfer.id,
             kind: transfer.kind,
             name: transfer.name,
             files: transfer.files,
-            bytes: transfer.done_bytes,
+            bytes,
             duration_secs,
             speed_bps,
             ok,
+            cancelled: cancelled && !ok,
+            finished_unix_ms,
         });
         while inner.history.len() > HISTORY_CAP {
             inner.history.pop_back();
@@ -559,7 +618,8 @@ mod tests {
 
         stats.add_bytes("t1", 40);
         let mid = stats.snapshot();
-        assert_eq!(mid.total_bytes, 40);
+        // Bytes belong to the active transfer until it finishes successfully.
+        assert_eq!(mid.total_bytes, 0);
         assert_eq!(mid.active[0].done_bytes, 40);
         assert_eq!(mid.active[0].percent, Some(40.0));
         assert_eq!(mid.total_files, 0);
@@ -582,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_finish_counts_bytes_but_not_files() {
+    fn failed_finish_excludes_bytes_from_completed_totals() {
         let stats = Stats::new();
         stats.begin("u1", TransferKind::BrowserUpload, "a.bin", 1, None);
         stats.add_bytes("u1", 25);
@@ -592,21 +652,44 @@ mod tests {
         stats.finish("u2", true);
 
         let snap = stats.snapshot();
-        assert_eq!(snap.total_bytes, 35);
+        assert_eq!(snap.total_bytes, 10);
         assert_eq!(snap.total_files, 3);
         assert_eq!(snap.history.len(), 2);
         assert_eq!(snap.history[0].id, "u2");
         assert!(snap.history[0].ok);
         assert_eq!(snap.history[1].id, "u1");
         assert!(!snap.history[1].ok);
+        assert!(!snap.history[1].cancelled);
         assert_eq!(snap.history[1].bytes, 25);
 
         let upload = &snap.directions[0];
-        assert_eq!(upload.bytes, 25);
+        assert_eq!(upload.bytes, 0);
         assert_eq!(upload.files, 0);
         let receive = &snap.directions[3];
         assert_eq!(receive.bytes, 10);
         assert_eq!(receive.files, 3);
+    }
+
+    #[test]
+    fn cancel_records_cancelled_history_without_completed_counts() {
+        let stats = Stats::new();
+        stats.begin("c1", TransferKind::QuickSend, "Pixel 9", 2, Some(100));
+        stats.set_done("c1", 35);
+        stats.cancel("c1");
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_files, 0);
+        assert_eq!(snap.total_bytes, 0);
+        assert_eq!(snap.directions[2].bytes, 0);
+        assert_eq!(snap.history.len(), 1);
+        assert!(snap.history[0].cancelled);
+        assert!(!snap.history[0].ok);
+        assert_eq!(snap.history[0].bytes, 35);
+        cancel_finish_is_idempotent(&stats);
+    }
+
+    fn cancel_finish_is_idempotent(stats: &Stats) {
+        stats.finish("c1", true);
+        assert_eq!(stats.snapshot().history.len(), 1);
     }
 
     #[test]
@@ -649,10 +732,7 @@ mod tests {
                 TransferKind::QuickReceive,
             ]
         );
-        assert!(snap
-            .directions
-            .iter()
-            .all(|d| d.files == 0 && d.bytes == 0));
+        assert!(snap.directions.iter().all(|d| d.files == 0 && d.bytes == 0));
 
         let cases = [
             ("a", TransferKind::BrowserUpload, 1, 3),
@@ -677,14 +757,46 @@ mod tests {
     #[test]
     fn rates_and_series_are_positive_during_activity() {
         let stats = Stats::new();
-        stats.begin("t", TransferKind::BrowserDownload, "big.bin", 1, Some(1024));
+        stats.begin("t", TransferKind::BrowserDownload, "big.bin", 1, Some(2048));
+        stats.add_bytes("t", 512);
+        std::thread::sleep(Duration::from_millis(3));
         stats.add_bytes("t", 512);
         let snap = stats.snapshot();
-        assert!(snap.current_bps > 0.0, "current_bps was {}", snap.current_bps);
-        assert!(snap.average_bps > 0.0, "average_bps was {}", snap.average_bps);
+        assert!(
+            snap.current_bps > 0.0,
+            "current_bps was {}",
+            snap.current_bps
+        );
+        // Completed bytes are still zero while the transfer is active.
+        assert_eq!(snap.average_bps, 0.0);
         assert!(snap.peak_bps >= 512.0, "peak_bps was {}", snap.peak_bps);
         assert_eq!(snap.series.len(), 60);
-        assert_eq!(*snap.series.last().unwrap(), 512.0);
+        assert_eq!(*snap.series.last().unwrap(), 1024.0);
+        stats.finish("t", true);
+        let done = stats.snapshot();
+        assert_eq!(done.total_bytes, 1024);
+        assert!(done.average_bps > 0.0);
+        assert!(done.files_per_sec > 0.0);
+    }
+
+    #[test]
+    fn stalled_transfer_reports_zero_current_speed() {
+        let stats = Stats::new();
+        stats.begin("s", TransferKind::QuickSend, "Pixel", 1, Some(1000));
+        stats.set_done("s", 10);
+        std::thread::sleep(Duration::from_millis(3));
+        stats.set_done("s", 20);
+        let mut inner = stats.inner.lock().unwrap();
+        let old = Duration::from_secs(10);
+        for a in &mut inner.active {
+            for (t, _) in &mut a.samples {
+                *t = t.checked_sub(old).unwrap_or(*t);
+            }
+        }
+        drop(inner);
+        let snap = stats.snapshot();
+        assert_eq!(snap.current_bps, 0.0);
+        assert!(snap.active[0].speed_bps == 0.0);
     }
 
     #[test]
@@ -692,16 +804,22 @@ mod tests {
         let stats = Stats::new();
         assert!(stats.snapshot().overall_eta_secs().is_none());
 
-        stats.begin("a", TransferKind::BrowserUpload, "a", 1, Some(1000));
-        stats.add_bytes("a", 100);
+        let pace = |id: &str, total: Option<u64>| {
+            stats.begin(id, TransferKind::QuickSend, id, 1, total);
+            stats.add_bytes(id, 50);
+            std::thread::sleep(Duration::from_millis(3));
+            stats.add_bytes(id, 50);
+        };
+
+        pace("a", Some(1000));
         let snap = stats.snapshot();
+        assert!(snap.current_bps > 0.0);
         approx(
             snap.overall_eta_secs().expect("eta should be available"),
             900.0 / snap.current_bps,
         );
 
-        stats.begin("b", TransferKind::BrowserDownload, "b", 1, Some(500));
-        stats.add_bytes("b", 100);
+        pace("b", Some(500));
         let snap = stats.snapshot();
         let expected = (900.0 + 400.0) / snap.current_bps;
         let eta = snap.overall_eta_secs().expect("eta should be available");
@@ -709,8 +827,7 @@ mod tests {
 
         // Unknown-size transfers do not contribute remaining bytes but still
         // count toward current_bps.
-        stats.begin("c", TransferKind::QuickSend, "c", 1, None);
-        stats.add_bytes("c", 50);
+        pace("c", None);
         let snap = stats.snapshot();
         approx(
             snap.overall_eta_secs().expect("eta should be available"),
@@ -724,17 +841,22 @@ mod tests {
     }
 
     #[test]
-    fn set_done_tracks_delta_once() {
+    fn set_done_tracks_delta_once_and_ignores_regressions() {
         let stats = Stats::new();
         stats.begin("t", TransferKind::QuickReceive, "f", 1, Some(100));
         stats.set_done("t", 30);
         stats.set_done("t", 30);
+        stats.set_done("t", 10);
         stats.set_done("t", 80);
         let snap = stats.snapshot();
-        assert_eq!(snap.total_bytes, 80);
         assert_eq!(snap.active[0].done_bytes, 80);
-        assert_eq!(snap.directions[3].bytes, 80);
+        assert_eq!(snap.active[0].percent, Some(80.0));
         assert_eq!(snap.peak_bps, 80.0);
+        assert_eq!(snap.total_bytes, 0);
+        stats.finish("t", true);
+        let snap = stats.snapshot();
+        assert_eq!(snap.total_bytes, 80);
+        assert_eq!(snap.directions[3].bytes, 80);
     }
 
     #[test]
@@ -743,8 +865,9 @@ mod tests {
         stats.begin("t", TransferKind::BrowserUpload, "a", 1, Some(10));
         stats.add_bytes("t", 10);
         stats.finish("t", true);
-        stats.begin("u", TransferKind::QuickSend, "b", 1, None);
+        stats.begin("u", TransferKind::QuickSend, "b", 1, Some(100));
         stats.add_bytes("u", 4);
+        std::thread::sleep(Duration::from_millis(3));
         stats.reset();
         let snap = stats.snapshot();
         assert_eq!(snap.total_files, 0);
@@ -754,14 +877,21 @@ mod tests {
         assert_eq!(snap.average_bps, 0.0);
         assert_eq!(snap.peak_bps, 0.0);
         assert_eq!(snap.directions.len(), 4);
-        assert!(snap
-            .directions
-            .iter()
-            .all(|d| d.files == 0 && d.bytes == 0));
-        assert!(snap.active.is_empty());
+        assert!(snap.directions.iter().all(|d| d.files == 0 && d.bytes == 0));
+        // In-flight transfers survive the reset with a rebased byte count.
+        assert_eq!(snap.active.len(), 1);
+        assert_eq!(snap.active[0].id, "u");
+        assert_eq!(snap.active[0].done_bytes, 4);
         assert!(snap.history.is_empty());
         assert_eq!(snap.series.len(), 60);
         assert!(snap.series.iter().all(|&v| v == 0.0));
         assert!(snap.elapsed_secs >= 0.0 && snap.elapsed_secs < 1.0);
+
+        stats.add_bytes("u", 6);
+        stats.finish("u", true);
+        let done = stats.snapshot();
+        assert_eq!(done.total_files, 1);
+        assert_eq!(done.total_bytes, 6);
+        assert_eq!(done.history[0].bytes, 6);
     }
 }

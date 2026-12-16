@@ -140,22 +140,35 @@ with [Rune](https://github.com/anomalyco/rune) (MIT; see
 
 What it does:
 
-- **Settings** — choose the shared folder with the native folder dialog, and
-  set the Quick Share device name, web port, per-file upload limit, read-only
-  mode, hidden-file visibility, and whether Quick Share is enabled. Settings are
-  saved to the platform config path (`~/Library/Application Support/lanslice/gui-settings.json`
-  on macOS, `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
-  `%APPDATA%\lanslice\gui-settings.json` on Windows) and reloaded on launch.
-- **Start / Stop sharing** — runs the same share session as the CLI. Once
-  started, the window shows the QR code and URL with **Copy link** and **Open in
-  browser** actions, plus a live listing of the shared folder with **Reveal**
-  and **Refresh**.
-- **Quick Share send** — a send card lets you discover nearby devices or show a
-  Quick Share QR code, pick a device, choose any local files (not just the
-  shared folder), and follow the transfer PIN, progress, and cancel action.
-- All settings changes apply the next time sharing is started. In read-only
-  mode both uploads and Quick Share are disabled. Incoming Quick Share
-  transfers are auto-accepted by the GUI.
+- **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
+  with a header status chip, Settings gear, and guide `?` button.
+- **File-first Quick Share** — drop or pick arbitrary files from anywhere on
+  disk (up to 200), discover nearby Android devices or show a QR code, pick a
+  device, and send. No shared folder or active link is needed; sending starts a
+  send-only Quick Share engine automatically. Transfer states show PIN, live
+  progress, cancel, and retry/send-more actions.
+- **Share link** — start and stop the same share session as the CLI for the
+  folder chosen in Settings. While sharing, the tab shows the QR code and URL
+  with **Copy link** and **Open in browser**, link/Quick Share status, and a
+  live **Folder contents** list with **Reveal** and **Refresh**. Incoming Quick
+  Share transfers are auto-accepted into the shared folder.
+- **Activity** — in-memory session analytics: live speed and combined ETA,
+  completed files and bytes, average speed, peak observed speed (measured
+  1-second throughput, not link capacity), files per second after 10 completed
+  files, direction breakdown, a 60-second speed chart, and a newest-first
+  history with a two-click reset.
+- **Onboarding and Settings** — a first-run four-step guide (also replayable
+  from `?` or ⌘?) and a gear-opened Settings sheet for shared folder, port,
+  upload limit, hidden files, read-only, Quick Share toggle, and device name.
+  Settings save automatically and apply the next time sharing starts; the
+  settings JSON includes an `onboarded` flag at
+  `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
+  `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
+  `%APPDATA%\lanslice\gui-settings.json` on Windows.
+- **Tooltips and shortcuts** — `⌘,` Settings, `⌘?` guide, `⌘O` add files,
+  `⌘D` find devices, `⌘↩` primary action, `⌘C` copy link, `⌘R` refresh folder
+  list, and `Esc` to close dialogs or cancel reset. In read-only mode browser
+  uploads and Quick Share are disabled.
 
 Build and run (requires `protoc` in `PATH`; the first build needs network
 access to fetch the pinned Rune git dependency):
@@ -164,12 +177,13 @@ access to fetch the pinned Rune git dependency):
 cargo run -p lanslice-gui
 ```
 
-Headless UI snapshots for visual checks:
+Headless UI snapshots for visual checks (`idle`, `send`, `sharing`,
+`activity`, `onboarding`, `settings`; `--list-scenes` lists them, and
+`bash gui/scripts/verify.sh` renders them all):
 
 ```sh
-cargo run -p lanslice-gui -- --snap out.png --scene idle
-cargo run -p lanslice-gui -- --snap out.png --scene sharing
-cargo run -p lanslice-gui -- --snap out.png --scene send
+cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
+cargo run -p lanslice-gui -- --snap out.png --scene activity --at 0.6 --settle
 ```
 
 See [`gui/README.md`](gui/README.md) for details. The GUI is currently verified
