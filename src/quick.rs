@@ -655,10 +655,6 @@ async fn sleep_until_option(deadline: Option<Instant>) {
 /// discoverable even when it is not in "Everyone" mode. Returns once the
 /// transfer reaches a final state; Ctrl+C cancels cleanly.
 pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
-    if req.to.is_none() && !std::io::stdin().is_terminal() {
-        bail!("No terminal available to choose a device. Pass --to <name> when running non-interactively.");
-    }
-
     let mut files_abs: Vec<PathBuf> = Vec::with_capacity(req.files.len());
     let mut total_size = 0u64;
     for f in &req.files {
@@ -679,6 +675,10 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
+
+    if req.to.is_none() && !std::io::stdin().is_terminal() {
+        bail!("No terminal available to choose a device. Pass --to <name> when running non-interactively.");
+    }
 
     let mut rqs = RQS::new(Visibility::Invisible, None, None);
     rqs.set_device_name(Some(req.device_name.clone()));

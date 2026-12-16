@@ -36,7 +36,7 @@ Receive options (initial):
 
 - `--name <NAME>` Quick Share device name (default: `lanslice (<hostname>)`)
 - `--yes` auto-accept Quick Share transfers (otherwise prompt in terminal)
-- `--read-only` disable browser uploads
+- `--read-only` disable browser uploads and Quick Share receive
 - `--include-hidden` expose dotfiles (default: hidden dotfiles and symlinks are never served)
 - `--max-upload <SIZE>` per-file browser upload limit (e.g. `500MB`, `4GiB`; default unlimited)
 - `--port <PORT>` web port (default: random free port; Quick Share uses its own random port)
