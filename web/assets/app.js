@@ -23,10 +23,32 @@
     uploadSeq: 0,
     queueLimit: QUEUE_PAGE,
     skipped: [],
-    batch: { done: 0, bytes: 0, dests: [] }
+    batch: { done: 0, bytes: 0, dests: [] },
+    quick: {
+      enabled: false,
+      loaded: false,
+      status: 'idle',
+      error: null,
+      available: true,
+      discovering: false,
+      qrUrl: null,
+      qrShownUrl: null,
+      qrStamp: 0,
+      qrSrc: '',
+      devices: [],
+      transfer: null,
+      selectedId: null,
+      staged: [],
+      busy: false,
+      action: '',
+      gen: 0,
+      pollTimer: 0,
+      pollInFlight: false
+    }
   };
 
   var els = {};
+  var transferView = null;
   var refreshTimer = 0;
   var refreshInFlight = false;
   var refreshAgain = false;
@@ -279,15 +301,21 @@
     return 'The host returned an error (HTTP ' + status + ').';
   }
 
-  async function fetchJSON(url, timeoutMs) {
+  async function fetchJSON(url, timeoutMs, init) {
+    init = init || {};
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
     var timer = 0;
+    var headers = { 'Accept': 'application/json' };
     var options = {
-      method: 'GET',
+      method: init.method || 'GET',
       cache: 'no-store',
       credentials: 'same-origin',
-      headers: { 'Accept': 'application/json' }
+      headers: headers
     };
+    if (init.body !== undefined && init.body !== null) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(init.body);
+    }
     if (controller) {
       options.signal = controller.signal;
       timer = window.setTimeout(function () { controller.abort(); }, timeoutMs || FETCH_TIMEOUT);
@@ -386,6 +414,7 @@
       state.infoError = null;
       renderHero();
       renderUploadCard();
+      syncQuickCard();
       updateUploadTarget();
       renderCrumbs();
       renderList();
@@ -607,19 +636,28 @@
       if (path !== null) return { kind: 'row', value: path };
     }
     if (active.classList && active.classList.contains('show-more')) return { kind: 'more' };
+    if (active.hasAttribute && active.hasAttribute('data-send-path')) {
+      return { kind: 'send', value: active.getAttribute('data-send-path') };
+    }
     return null;
   }
 
   function restoreRegionFocus(region, token) {
     if (!token) return;
     var target = null;
+    var i;
     if (token.kind === 'row') {
       var rows = region.querySelectorAll('.row[data-path]');
-      for (var i = 0; i < rows.length; i++) {
+      for (i = 0; i < rows.length; i++) {
         if (rows[i].getAttribute('data-path') === token.value) { target = rows[i]; break; }
       }
     } else if (token.kind === 'more') {
       target = region.querySelector('.show-more');
+    } else if (token.kind === 'send') {
+      var sends = region.querySelectorAll('button[data-send-path]');
+      for (i = 0; i < sends.length; i++) {
+        if (sends[i].getAttribute('data-send-path') === token.value) { target = sends[i]; break; }
+      }
     }
     if (target) focusEl(target);
   }
@@ -894,6 +932,21 @@
 
     var li = el('li', 'entry');
     li.appendChild(link);
+
+    if (!isDir && state.quick.enabled) {
+      var staged = stagedIndex(fullRel) >= 0;
+      var send = el('button', 'icon-btn row-send' + (staged ? ' is-staged' : ''));
+      send.type = 'button';
+      send.setAttribute('data-send-path', fullRel);
+      send.setAttribute('data-send-name', entry.name);
+      send.setAttribute('data-send-size', String(entry.size));
+      send.setAttribute('aria-pressed', staged ? 'true' : 'false');
+      send.setAttribute('aria-label', 'Send ' + entry.name + ' via Quick Share');
+      send.title = staged ? 'In the Quick Share outbox' : 'Send via Quick Share';
+      send.appendChild(svgIcon(staged ? 'check' : 'send', 'icon-sm'));
+      li.appendChild(send);
+    }
+
     return li;
   }
 
@@ -1771,6 +1824,783 @@
     }
   }
 
+  /* ---------- Quick Share send ---------- */
+
+  var FINAL_TRANSFER_STATES = {
+    finished: true,
+    rejected: true,
+    cancelled: true,
+    disconnected: true,
+    failed: true
+  };
+
+  function nonNegNumber(value) {
+    return typeof value === 'number' && isFinite(value) && value >= 0 ? value : 0;
+  }
+
+  function normalizeQuickDevice(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var id = typeof raw.id === 'string' ? raw.id : '';
+    if (!id) return null;
+    var label = typeof raw.label === 'string' ? raw.label : '';
+    var name = typeof raw.name === 'string' && raw.name ? raw.name : (label || id);
+    var kind = raw.kind === 'qr' || raw.kind === 'bluetooth' ? raw.kind : 'lan';
+    return { id: id, name: name, label: label || name, kind: kind };
+  }
+
+  function normalizeQuickFile(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var path = typeof raw.path === 'string' ? raw.path : '';
+    var name = typeof raw.name === 'string' && raw.name ? raw.name : '';
+    if (!name && path) {
+      var parts = splitPath(path);
+      name = parts.length ? parts[parts.length - 1] : path;
+    }
+    if (!name) return null;
+    return { path: path || name, name: name, size: nonNegNumber(raw.size) };
+  }
+
+  function normalizeQuickTransfer(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var stateName = typeof raw.state === 'string' && raw.state ? raw.state : 'connecting';
+    var done = raw.done === true || !!FINAL_TRANSFER_STATES[stateName];
+    var pin = null;
+    if (raw.pin !== null && raw.pin !== undefined) {
+      pin = String(raw.pin);
+      if (!pin) pin = null;
+    }
+    var files = [];
+    if (Object.prototype.toString.call(raw.files) === '[object Array]') {
+      for (var i = 0; i < raw.files.length; i++) {
+        var file = normalizeQuickFile(raw.files[i]);
+        if (file) files.push(file);
+      }
+    }
+    return {
+      id: raw.id !== null && raw.id !== undefined ? String(raw.id) : '',
+      deviceName: typeof raw.deviceName === 'string' ? raw.deviceName : '',
+      label: typeof raw.label === 'string' ? raw.label : '',
+      state: stateName,
+      done: done,
+      ok: raw.ok === true,
+      pin: pin,
+      files: files,
+      totalBytes: nonNegNumber(raw.totalBytes),
+      sentBytes: nonNegNumber(raw.sentBytes),
+      error: typeof raw.error === 'string' && raw.error ? raw.error : null
+    };
+  }
+
+  function normalizeQuickState(raw) {
+    var r = raw && typeof raw === 'object' ? raw : {};
+    var devices = [];
+    if (Object.prototype.toString.call(r.devices) === '[object Array]') {
+      for (var i = 0; i < r.devices.length; i++) {
+        var device = normalizeQuickDevice(r.devices[i]);
+        if (device) devices.push(device);
+      }
+    }
+    return {
+      available: r.available !== false,
+      discovering: r.discovering === true,
+      qrUrl: typeof r.qrUrl === 'string' && r.qrUrl ? r.qrUrl : null,
+      devices: devices,
+      transfer: normalizeQuickTransfer(r.transfer)
+    };
+  }
+
+  function deviceById(id) {
+    var devices = state.quick.devices;
+    for (var i = 0; i < devices.length; i++) {
+      if (devices[i].id === id) return devices[i];
+    }
+    return null;
+  }
+
+  function stagedIndex(path) {
+    var staged = state.quick.staged;
+    for (var i = 0; i < staged.length; i++) {
+      if (staged[i].path === path) return i;
+    }
+    return -1;
+  }
+
+  function stagedTotal() {
+    var staged = state.quick.staged;
+    var total = 0;
+    for (var i = 0; i < staged.length; i++) total += staged[i].size;
+    return total;
+  }
+
+  function transferActive() {
+    var transfer = state.quick.transfer;
+    return !!(transfer && !transfer.done);
+  }
+
+  function canSend() {
+    var q = state.quick;
+    if (!q.enabled || !q.available) return false;
+    if (!q.selectedId || !deviceById(q.selectedId)) return false;
+    if (!q.staged.length) return false;
+    if (transferActive()) return false;
+    return true;
+  }
+
+  function syncQuickCard() {
+    var q = state.quick;
+    var enabled = !!(state.info && state.info.quickShare);
+    var changed = enabled !== q.enabled;
+    q.enabled = enabled;
+    if (!els.sendCard) return;
+    els.sendCard.hidden = !enabled;
+    if (!enabled) {
+      if (q.pollTimer) {
+        clearTimeout(q.pollTimer);
+        q.pollTimer = 0;
+      }
+      q.gen += 1;
+      return;
+    }
+    if (changed || !q.loaded) {
+      q.loaded = true;
+      loadQuickState();
+    }
+    renderSend();
+  }
+
+  async function loadQuickState() {
+    var q = state.quick;
+    if (!q.enabled) return;
+    q.status = 'loading';
+    q.error = null;
+    renderSend();
+    var gen = ++q.gen;
+    try {
+      var data = await fetchJSON('api/quick/state', 12000);
+      if (gen !== q.gen || !q.enabled) return;
+      applyQuickState(data);
+    } catch (err) {
+      if (gen !== q.gen || !q.enabled) return;
+      q.status = 'error';
+      q.loaded = false;
+      q.error = normalizeError(err);
+      renderSend();
+    }
+  }
+
+  function applyQuickState(raw) {
+    var q = state.quick;
+    var next = normalizeQuickState(raw);
+    var prev = q.transfer;
+    var hadSelection = q.selectedId;
+    q.status = 'ready';
+    q.available = next.available;
+    q.discovering = next.discovering;
+    q.qrUrl = next.qrUrl;
+    if (next.qrUrl && next.qrUrl !== q.qrShownUrl) q.qrStamp += 1;
+    q.qrShownUrl = next.qrUrl;
+    q.devices = next.devices;
+    q.transfer = next.transfer;
+    if (q.selectedId && !deviceById(q.selectedId)) {
+      q.selectedId = null;
+      if (hadSelection) announce('The selected device is no longer nearby.');
+    }
+    if (prev && !prev.done && next.transfer && next.transfer.done) {
+      var name = next.transfer.deviceName || next.transfer.label || 'the device';
+      if (next.transfer.ok) {
+        toast('Sent ' + formatCount(next.transfer.files.length) + (next.transfer.files.length === 1 ? ' file' : ' files') + ' to ' + name + '.', 'success');
+      } else if (next.transfer.state === 'cancelled') {
+        toast('Transfer to ' + name + ' was cancelled.', 'info');
+      } else {
+        toast('Transfer to ' + name + ' failed: ' + (next.transfer.error || 'the device disconnected.'), 'error');
+      }
+    }
+    renderSend();
+    scheduleQuickPoll();
+  }
+
+  function quickShouldPoll() {
+    var q = state.quick;
+    if (!q.enabled) return false;
+    return q.discovering || transferActive();
+  }
+
+  function scheduleQuickPoll() {
+    var q = state.quick;
+    if (!q.enabled || q.pollTimer || q.pollInFlight || q.busy) return;
+    if (!quickShouldPoll()) return;
+    q.pollTimer = window.setTimeout(function () {
+      q.pollTimer = 0;
+      pollQuickState();
+    }, 700);
+  }
+
+  async function pollQuickState() {
+    var q = state.quick;
+    if (!q.enabled || q.pollInFlight || q.busy || !quickShouldPoll()) return;
+    q.pollInFlight = true;
+    var gen = q.gen;
+    try {
+      var data = await fetchJSON('api/quick/state', 12000);
+      if (gen === q.gen) applyQuickState(data);
+    } catch (err) {
+      /* keep the last known state; retry on the next poll without spamming errors */
+    } finally {
+      q.pollInFlight = false;
+      scheduleQuickPoll();
+    }
+  }
+
+  async function quickPost(action, url, body, opts) {
+    var q = state.quick;
+    if (q.busy) return false;
+    opts = opts || {};
+    q.busy = true;
+    q.action = action;
+    q.error = null;
+    renderSend();
+    var gen = ++q.gen;
+    try {
+      var data = await fetchJSON(url, 20000, { method: 'POST', body: body });
+      if (gen !== q.gen) return false;
+      if (opts.beforeApply) opts.beforeApply();
+      applyQuickState(data);
+      return true;
+    } catch (err) {
+      if (gen !== q.gen) return false;
+      q.error = normalizeError(err);
+      if (opts.toastError) toast(opts.toastError + ': ' + q.error.message, 'error');
+      return false;
+    } finally {
+      if (gen === q.gen) {
+        q.busy = false;
+        q.action = '';
+        renderSend();
+        scheduleQuickPoll();
+      }
+    }
+  }
+
+  function quickDiscover() {
+    if (state.quick.busy) return;
+    announce('Looking for nearby devices…');
+    quickPost('discover', 'api/quick/discover', undefined, { toastError: 'Couldn’t start discovery' });
+  }
+
+  function quickShowQr() {
+    if (state.quick.busy) return;
+    announce('Preparing a Quick Share QR code…');
+    quickPost('qr', 'api/quick/qr', undefined, {
+      toastError: 'Couldn’t create a QR code',
+      beforeApply: function () {
+        state.quick.qrStamp += 1;
+        state.quick.qrSrc = '';
+      }
+    });
+  }
+
+  function quickStop() {
+    if (state.quick.busy) return;
+    announce('Stopping nearby device discovery.');
+    quickPost('stop', 'api/quick/stop', undefined, { toastError: 'Couldn’t stop discovery' });
+  }
+
+  function quickCancel() {
+    var q = state.quick;
+    if (q.busy || !q.transfer || q.transfer.done) return;
+    announce('Cancelling the transfer.');
+    quickPost('cancel', 'api/quick/cancel', undefined, { toastError: 'Couldn’t cancel the transfer' });
+  }
+
+  async function quickSend() {
+    var q = state.quick;
+    if (!canSend() || q.busy) return;
+    var device = deviceById(q.selectedId);
+    var name = device ? device.name : 'the device';
+    var paths = [];
+    for (var i = 0; i < q.staged.length; i++) paths.push(q.staged[i].path);
+    var count = paths.length;
+    announce('Sending ' + formatCount(count) + (count === 1 ? ' file' : ' files') + ' to ' + name + '.');
+    var ok = await quickPost('send', 'api/quick/send', { deviceId: q.selectedId, paths: paths }, {
+      toastError: 'Couldn’t send files',
+      beforeApply: function () {
+        q.staged = [];
+      }
+    });
+    if (!ok) return;
+    var transfer = q.transfer;
+    if (transfer && transfer.done && !transfer.ok) {
+      toast('Transfer to ' + name + ' failed: ' + (transfer.error || 'the device didn’t accept it.'), 'error');
+    } else if (transfer) {
+      toast('Sending ' + formatCount(count) + (count === 1 ? ' file' : ' files') + ' to ' + name + '…', 'info');
+    }
+  }
+
+  function runQuickAction(action) {
+    if (action === 'discover') quickDiscover();
+    else if (action === 'qr') quickShowQr();
+    else if (action === 'stop') quickStop();
+    else if (action === 'send') quickSend();
+    else if (action === 'cancel') quickCancel();
+  }
+
+  function onSendClick(event) {
+    var device = closestEl(event.target, 'button[data-device-id]');
+    if (device) {
+      selectDevice(device.getAttribute('data-device-id'));
+      return;
+    }
+    var action = closestEl(event.target, 'button[data-quick-action]');
+    if (action) {
+      if (!action.disabled) runQuickAction(action.getAttribute('data-quick-action'));
+      return;
+    }
+    var remove = closestEl(event.target, 'button[data-outbox-path]');
+    if (remove) unstage(remove.getAttribute('data-outbox-path'));
+  }
+
+  function selectDevice(id) {
+    var q = state.quick;
+    var device = deviceById(id);
+    if (!device || q.selectedId === id) return;
+    q.selectedId = id;
+    announce('Selected ' + device.name + ' for Quick Share.');
+    renderSend();
+  }
+
+  function toggleStaged(path, name, size) {
+    var q = state.quick;
+    if (!q.enabled) return;
+    var index = stagedIndex(path);
+    if (index >= 0) {
+      announce(name + ' is already in the Quick Share outbox.');
+      return;
+    }
+    var bytes = nonNegNumber(size);
+    q.staged.push({ path: path, name: name, size: bytes });
+    announce('Staged ' + name + ' for Quick Share. ' + formatCount(q.staged.length) + (q.staged.length === 1 ? ' file' : ' files') + ' in the outbox.');
+    toast('Added “' + name + '” to the Quick Share outbox.', 'info');
+    renderList();
+    renderSend();
+  }
+
+  function unstage(path) {
+    var q = state.quick;
+    var index = stagedIndex(path);
+    if (index < 0) return;
+    var name = q.staged[index].name;
+    q.staged.splice(index, 1);
+    announce('Removed ' + name + ' from the Quick Share outbox.');
+    renderList();
+    renderSend();
+  }
+
+  function captureSendFocus() {
+    var active = document.activeElement;
+    if (!active || !els.sendCard || !els.sendCard.contains(active)) return null;
+    if (active.hasAttribute) {
+      if (active.hasAttribute('data-device-id')) return { kind: 'device', value: active.getAttribute('data-device-id') };
+      if (active.hasAttribute('data-quick-action')) return { kind: 'action', value: active.getAttribute('data-quick-action') };
+      if (active.hasAttribute('data-outbox-path')) return { kind: 'outbox', value: active.getAttribute('data-outbox-path') };
+    }
+    return null;
+  }
+
+  function restoreSendFocus(token) {
+    if (!token) return;
+    var target = null;
+    var nodes;
+    var i;
+    if (token.kind === 'device') {
+      nodes = els.sendCard.querySelectorAll('button[data-device-id]');
+      for (i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute('data-device-id') === token.value) { target = nodes[i]; break; }
+      }
+    } else if (token.kind === 'action') {
+      nodes = els.sendCard.querySelectorAll('button[data-quick-action]');
+      for (i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute('data-quick-action') === token.value) { target = nodes[i]; break; }
+      }
+    } else if (token.kind === 'outbox') {
+      nodes = els.sendCard.querySelectorAll('button[data-outbox-path]');
+      for (i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute('data-outbox-path') === token.value) { target = nodes[i]; break; }
+      }
+      if (!target && nodes.length) target = nodes[0];
+    }
+    if (!target) {
+      nodes = els.sendCard.querySelectorAll('button[data-quick-action]');
+      if (nodes.length) target = nodes[0];
+    }
+    if (target) focusEl(target);
+  }
+
+  function kindLabel(kind) {
+    if (kind === 'qr') return 'QR';
+    if (kind === 'bluetooth') return 'Bluetooth';
+    return 'Nearby';
+  }
+
+  function deviceStatusText() {
+    var q = state.quick;
+    if (q.busy) {
+      if (q.action === 'discover') return 'Starting discovery…';
+      if (q.action === 'qr') return 'Preparing QR code…';
+      if (q.action === 'stop') return 'Stopping…';
+      if (q.action === 'send') return 'Starting transfer…';
+      if (q.action === 'cancel') return 'Cancelling…';
+    }
+    if (q.status === 'loading') return 'Checking Quick Share…';
+    if (transferActive()) return 'Transfer in progress';
+    if (q.transfer && q.transfer.done) return '';
+    if (q.discovering) return 'Looking for devices on this network…';
+    if (!q.available) return 'Quick Share is off';
+    return '';
+  }
+
+  function deviceHintText() {
+    var q = state.quick;
+    if (q.status === 'error') return 'Quick Share status is unavailable right now. Try again.';
+    if (q.status === 'loading') return 'Checking whether Quick Share is available…';
+    if (!q.available) return 'Quick Share is off on the host. Turn it on there, then try again.';
+    if (transferActive()) return '';
+    if (q.transfer && q.transfer.done) return 'Transfer finished. Send more files or find another device.';
+    if (q.discovering) {
+      if (!q.devices.length) {
+        if (q.qrUrl) return 'Scan the QR code with the phone, or pick a nearby device below.';
+        return 'No devices yet. Open Quick Share on the other device, keep both devices on this network, and make sure it can be discovered.';
+      }
+      return 'Select a device, then send the files in your outbox.';
+    }
+    return 'Find nearby Android devices to send files with Quick Share.';
+  }
+
+  function sendButtonLabel() {
+    var staged = state.quick.staged;
+    if (!staged.length) return 'Send files';
+    return 'Send ' + formatCount(staged.length) + (staged.length === 1 ? ' file' : ' files') + ' (' + formatBytes(stagedTotal()) + ')';
+  }
+
+  function sendActionButton(action, label, iconName, className, disabled) {
+    var button = el('button', 'btn ' + className);
+    button.type = 'button';
+    button.setAttribute('data-quick-action', action);
+    button.disabled = !!disabled;
+    if (iconName) button.appendChild(svgIcon(iconName));
+    button.appendChild(document.createTextNode(label));
+    return button;
+  }
+
+  function buildDeviceRow(device) {
+    var q = state.quick;
+    var selected = q.selectedId === device.id;
+    var button = el('button', 'device');
+    button.type = 'button';
+    button.setAttribute('data-device-id', device.id);
+    button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    button.title = device.label || device.name;
+
+    var radio = el('span', 'device-radio');
+    radio.setAttribute('aria-hidden', 'true');
+    radio.appendChild(svgIcon('check', 'icon-xs'));
+
+    var main = el('span', 'device-main');
+    main.appendChild(el('span', 'device-name', device.name));
+
+    var tag = el('span', 'device-tag device-tag--' + device.kind, kindLabel(device.kind));
+
+    button.appendChild(radio);
+    button.appendChild(main);
+    button.appendChild(tag);
+    return button;
+  }
+
+  function buildOutboxItem(item) {
+    var li = el('li', 'outbox-item');
+    var main = el('div', 'outbox-main');
+    var name = el('span', 'outbox-name', item.name);
+    name.title = item.path;
+    var meta = el('span', 'outbox-meta', formatBytes(item.size) + ' · ' + item.path);
+    main.appendChild(name);
+    main.appendChild(meta);
+
+    var remove = el('button', 'icon-btn outbox-remove');
+    remove.type = 'button';
+    remove.setAttribute('data-outbox-path', item.path);
+    remove.setAttribute('aria-label', 'Remove ' + item.name + ' from the Quick Share outbox');
+    remove.title = 'Remove from outbox';
+    remove.appendChild(svgIcon('x', 'icon-sm'));
+
+    li.appendChild(main);
+    li.appendChild(remove);
+    return li;
+  }
+
+  function renderOutbox() {
+    var q = state.quick;
+    var staged = q.staged;
+    els.outboxMeta.hidden = staged.length === 0;
+    els.outboxMeta.textContent = staged.length
+      ? formatCount(staged.length) + (staged.length === 1 ? ' file' : ' files') + ' · ' + formatBytes(stagedTotal())
+      : '';
+    els.outboxEmpty.hidden = staged.length > 0;
+
+    clearNode(els.outbox);
+    if (!staged.length) return;
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < staged.length; i++) frag.appendChild(buildOutboxItem(staged[i]));
+    els.outbox.appendChild(frag);
+  }
+
+  function renderDevices() {
+    var q = state.quick;
+    els.deviceStatus.textContent = deviceStatusText();
+
+    clearNode(els.deviceList);
+    var showList = q.discovering && q.devices.length > 0 && !q.transfer;
+    els.deviceList.hidden = !showList;
+    if (showList) {
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < q.devices.length; i++) frag.appendChild(buildDeviceRow(q.devices[i]));
+      els.deviceList.appendChild(frag);
+    }
+
+    var hint = deviceHintText();
+    els.deviceHint.textContent = hint;
+    els.deviceHint.hidden = !hint;
+    renderDeviceActions();
+  }
+
+  function renderDeviceActions() {
+    var q = state.quick;
+    clearNode(els.deviceActions);
+    if (transferActive()) return;
+    var busy = q.busy;
+    var blocked = busy || !q.available || q.status === 'loading';
+    if (q.transfer && q.transfer.done) {
+      els.deviceActions.appendChild(sendActionButton('discover', 'Send more', 'radar', 'btn-primary', blocked));
+      return;
+    }
+    if (q.discovering) {
+      els.deviceActions.appendChild(sendActionButton('qr', 'Show QR code', 'qr', 'btn-secondary', busy || !q.available));
+      els.deviceActions.appendChild(sendActionButton('stop', 'Stop', 'stop', 'btn-ghost', busy || !q.available));
+      els.deviceActions.appendChild(sendActionButton('send', sendButtonLabel(), 'send', 'btn-primary', busy || !canSend()));
+      return;
+    }
+    els.deviceActions.appendChild(sendActionButton('discover', 'Find nearby devices', 'radar', 'btn-primary', blocked));
+  }
+
+  function renderQr() {
+    var q = state.quick;
+    if (!els.qrBox || !els.qrImg) return;
+    var show = !!q.qrUrl;
+    els.qrBox.hidden = !show;
+    if (!show) return;
+    var src = 'api/quick/qr.svg?v=' + q.qrStamp;
+    if (q.qrSrc !== src) {
+      q.qrSrc = src;
+      els.qrImg.src = src;
+    }
+  }
+
+  function renderSendAlert() {
+    var q = state.quick;
+    var message = q.error && q.error.message ? q.error.message : '';
+    els.sendAlert.hidden = !message;
+    els.sendAlertText.textContent = message;
+  }
+
+  function transferStateText(transfer, name) {
+    var count = transfer.files.length;
+    var filesLabel = formatCount(count) + (count === 1 ? ' file' : ' files');
+    if (transfer.state === 'connecting') return 'Connecting to ' + name + '…';
+    if (transfer.state === 'waiting') return 'Waiting for ' + name + ' to accept…';
+    if (transfer.state === 'sending') return 'Sending ' + filesLabel + ' to ' + name + '…';
+    if (transfer.state === 'cancelling') return 'Cancelling…';
+    if (transfer.state === 'finished') {
+      if (transfer.ok) return 'Sent ' + filesLabel + ' to ' + name + '.';
+      return transfer.error || 'The transfer finished but didn’t complete.';
+    }
+    if (transfer.state === 'rejected') return name + ' declined the transfer.';
+    if (transfer.state === 'cancelled') return 'Transfer cancelled.';
+    if (transfer.state === 'disconnected') return 'The connection to ' + name + ' dropped.';
+    if (transfer.state === 'failed') return transfer.error || 'Transfer failed.';
+    return 'Transferring to ' + name + '…';
+  }
+
+  function buildTransferView(transfer) {
+    var root = el('div', 'transfer');
+
+    var head = el('div', 'transfer-head');
+    var iconWrap = el('span', 'transfer-icon');
+    iconWrap.setAttribute('aria-hidden', 'true');
+    var icon = svgIcon('zap');
+    iconWrap.appendChild(icon);
+    var main = el('div', 'transfer-main');
+    var target = el('p', 'transfer-target');
+    var stateText = el('p', 'transfer-state');
+    stateText.setAttribute('role', 'status');
+    stateText.setAttribute('aria-live', 'polite');
+    main.appendChild(target);
+    main.appendChild(stateText);
+    head.appendChild(iconWrap);
+    head.appendChild(main);
+    root.appendChild(head);
+
+    var pin = el('div', 'pin-callout');
+    pin.hidden = true;
+    pin.appendChild(svgIcon('lock', 'icon-sm'));
+    var pinText = el('p');
+    pin.appendChild(pinText);
+    root.appendChild(pin);
+
+    var bar = document.createElement('progress');
+    bar.className = 'qbar transfer-bar';
+    bar.max = 100;
+    bar.value = 0;
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-valuenow', '0');
+    bar.setAttribute('aria-label', 'Transfer progress');
+    root.appendChild(bar);
+
+    var meta = el('div', 'transfer-meta');
+    var pct = el('span', 'transfer-pct');
+    var size = el('span', 'transfer-size');
+    meta.appendChild(pct);
+    meta.appendChild(size);
+    root.appendChild(meta);
+
+    var files = el('ul', 'transfer-files');
+    files.setAttribute('aria-label', 'Files in this transfer');
+    for (var i = 0; i < transfer.files.length; i++) {
+      var file = transfer.files[i];
+      var li = el('li', 'transfer-file');
+      var fileName = el('span', 'transfer-file-name', file.name);
+      fileName.title = file.path || file.name;
+      li.appendChild(fileName);
+      li.appendChild(el('span', 'transfer-file-size', formatBytes(file.size)));
+      files.appendChild(li);
+    }
+    root.appendChild(files);
+
+    var actions = el('div', 'transfer-actions');
+    var cancel = el('button', 'btn btn-secondary');
+    cancel.type = 'button';
+    cancel.setAttribute('data-quick-action', 'cancel');
+    cancel.appendChild(svgIcon('x'));
+    var cancelText = document.createTextNode('Cancel transfer');
+    cancel.appendChild(cancelText);
+    actions.appendChild(cancel);
+    root.appendChild(actions);
+
+    return {
+      id: transfer.id,
+      root: root,
+      iconUse: icon.querySelector('use'),
+      target: target,
+      state: stateText,
+      stateValue: '',
+      pin: pin,
+      pinText: pinText,
+      bar: bar,
+      pct: pct,
+      size: size,
+      cancel: cancel,
+      cancelText: cancelText
+    };
+  }
+
+  function updateTransferView(view, transfer) {
+    var name = transfer.deviceName || transfer.label || 'the device';
+    view.target.textContent = name;
+
+    var text = transferStateText(transfer, name);
+    if (view.stateValue !== text) {
+      view.stateValue = text;
+      view.state.textContent = text;
+    }
+    var stateClass = 'transfer-state';
+    if (transfer.done) {
+      if (transfer.ok) stateClass += ' is-ok';
+      else if (transfer.state === 'cancelled') stateClass += ' is-muted';
+      else stateClass += ' is-error';
+    }
+    view.state.className = stateClass;
+
+    if (transfer.pin) {
+      view.pin.hidden = false;
+      clearNode(view.pinText);
+      view.pinText.appendChild(document.createTextNode('Check this PIN on the phone: '));
+      view.pinText.appendChild(el('strong', null, String(transfer.pin)));
+    } else {
+      view.pin.hidden = true;
+    }
+
+    var total = transfer.totalBytes;
+    var sent = transfer.sentBytes;
+    if (total > 0 && sent > total) sent = total;
+    var percent;
+    if (total > 0) percent = Math.max(0, Math.min(100, Math.round((sent / total) * 100)));
+    else percent = transfer.done && transfer.ok ? 100 : 0;
+    if (transfer.done && transfer.ok) percent = 100;
+    view.bar.value = percent;
+    view.bar.setAttribute('aria-valuenow', String(percent));
+    view.pct.textContent = percent + '%';
+    view.size.textContent = total > 0
+      ? formatBytes(sent) + ' of ' + formatBytes(total)
+      : formatBytes(sent) + ' sent';
+
+    var cancelling = transfer.state === 'cancelling';
+    view.cancel.hidden = transfer.done;
+    view.cancel.disabled = cancelling || state.quick.busy;
+    view.cancelText.nodeValue = cancelling ? 'Cancelling…' : 'Cancel transfer';
+
+    var iconName = transfer.done
+      ? (transfer.ok ? 'check' : (transfer.state === 'cancelled' ? 'x' : 'alert'))
+      : 'zap';
+    applyIcon(view.iconUse, iconName);
+  }
+
+  function renderTransfer() {
+    var q = state.quick;
+    var transfer = q.transfer;
+    if (!els.transferRegion) return;
+    if (!transfer) {
+      els.transferRegion.hidden = true;
+      if (transferView) {
+        clearNode(els.transferRegion);
+        transferView = null;
+      }
+      return;
+    }
+    if (!transferView || transferView.id !== transfer.id) {
+      clearNode(els.transferRegion);
+      transferView = buildTransferView(transfer);
+      els.transferRegion.appendChild(transferView.root);
+    }
+    updateTransferView(transferView, transfer);
+    els.transferRegion.hidden = false;
+  }
+
+  function renderSend() {
+    var q = state.quick;
+    if (!els.sendCard) return;
+    if (!q.enabled) {
+      els.sendCard.hidden = true;
+      return;
+    }
+    els.sendCard.hidden = false;
+    var focusToken = captureSendFocus();
+    renderOutbox();
+    renderDevices();
+    renderQr();
+    renderSendAlert();
+    renderTransfer();
+    restoreSendFocus(focusToken);
+  }
+
   /* ---------- drag & drop ---------- */
 
   function readDirectoryBatch(reader) {
@@ -2036,6 +2866,16 @@
   /* ---------- events ---------- */
 
   function onListClick(event) {
+    var send = closestEl(event.target, 'button[data-send-path]');
+    if (send) {
+      event.preventDefault();
+      toggleStaged(
+        send.getAttribute('data-send-path'),
+        send.getAttribute('data-send-name') || '',
+        Number(send.getAttribute('data-send-size')) || 0
+      );
+      return;
+    }
     var link = closestEl(event.target, 'a[data-path]');
     if (!link) return;
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2135,6 +2975,7 @@
 
     els.queue.addEventListener('click', onQueueClick);
     els.clearCompletedBtn.addEventListener('click', clearCompleted);
+    if (els.sendCard) els.sendCard.addEventListener('click', onSendClick);
     els.skipDismiss.addEventListener('click', function () {
       els.skipNote.hidden = true;
       state.skipped = [];
@@ -2195,6 +3036,20 @@
     els.fileInput = document.getElementById('file-input');
     els.folderInput = document.getElementById('folder-input');
 
+    els.sendCard = document.getElementById('send');
+    els.outbox = document.getElementById('outbox');
+    els.outboxMeta = document.getElementById('outbox-meta');
+    els.outboxEmpty = document.getElementById('outbox-empty');
+    els.deviceStatus = document.getElementById('device-status');
+    els.deviceList = document.getElementById('device-list');
+    els.deviceHint = document.getElementById('device-hint');
+    els.qrBox = document.getElementById('qr-box');
+    els.qrImg = document.getElementById('qr-img');
+    els.deviceActions = document.getElementById('device-actions');
+    els.sendAlert = document.getElementById('send-alert');
+    els.sendAlertText = document.getElementById('send-alert-text');
+    els.transferRegion = document.getElementById('transfer-region');
+
     els.toasts = document.getElementById('toasts');
     els.srLive = document.getElementById('sr-live');
   }
@@ -2218,6 +3073,7 @@
     updateUploadTarget();
     updateFilterClear();
     renderQueue();
+    syncQuickCard();
     loadInfo();
     loadList(state.path);
   }

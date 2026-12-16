@@ -141,6 +141,37 @@
     <symbol id="i-zap" viewBox="0 0 24 24">
       <path d="M13.4 2.4L4.6 13.6h5.9l-1 8 8.9-11.4h-5.9z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
     </symbol>
+    <symbol id="i-send" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20.6 3.4L3.6 10.1l6.2 2.6 2.6 6.2z"/>
+        <path d="M9.8 12.7l4.8-4.8"/>
+      </g>
+    </symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.4" y="3.4" width="6.2" height="6.2" rx="1.2"/>
+        <rect x="14.4" y="3.4" width="6.2" height="6.2" rx="1.2"/>
+        <rect x="3.4" y="14.4" width="6.2" height="6.2" rx="1.2"/>
+        <path d="M14.4 14.4h2.4v2.4h-2.4z"/>
+        <path d="M20.6 14.4v2.6"/>
+        <path d="M17.2 20.6h3.4"/>
+        <path d="M14.4 20.6h.01"/>
+        <path d="M20.6 20.6h.01"/>
+      </g>
+    </symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="1.7"/>
+        <path d="M12 5.6a6.4 6.4 0 0 1 6.4 6.4"/>
+        <path d="M12 2.2a9.8 9.8 0 0 1 9.8 9.8"/>
+        <path d="M6.4 17.6L12 12"/>
+      </g>
+    </symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6.4" y="6.4" width="11.2" height="11.2" rx="2.2"/>
+      </g>
+    </symbol>
     <symbol id="i-check" viewBox="0 0 24 24">
       <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M5 12.6l4.6 4.6L19 7.6"/>
@@ -363,6 +394,49 @@
       <ul class="queue" id="queue" aria-label="Upload queue"></ul>
       <input class="visually-hidden" id="file-input" type="file" multiple tabindex="-1" aria-hidden="true">
       <input class="visually-hidden" id="folder-input" type="file" webkitdirectory multiple tabindex="-1" aria-hidden="true">
+    </section>
+
+    <section class="card send-card" id="send" aria-labelledby="send-title" hidden>
+      <header class="card-head">
+        <div class="card-heading">
+          <span class="card-num" aria-hidden="true">03</span>
+          <h2 class="card-title" id="send-title">Send</h2>
+        </div>
+        <span class="pill-qs" title="Send files to nearby Android devices with Quick Share">
+          <svg class="icon icon-xs" aria-hidden="true" focusable="false"><use href="#i-zap"></use></svg>
+          Quick Share
+        </span>
+      </header>
+
+      <div class="send-block">
+        <div class="block-head">
+          <h3 class="block-title" id="outbox-title">Outbox</h3>
+          <span class="block-meta" id="outbox-meta" hidden></span>
+        </div>
+        <ul class="outbox" id="outbox" aria-labelledby="outbox-title"></ul>
+        <p class="send-hint" id="outbox-empty">Stage files with the send button beside any file in the list.</p>
+      </div>
+
+      <div class="send-block">
+        <div class="block-head">
+          <h3 class="block-title" id="devices-title">Nearby devices</h3>
+          <span class="send-status" id="device-status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="device-list" id="device-list" aria-labelledby="devices-title"></div>
+        <p class="send-hint" id="device-hint" hidden></p>
+        <div class="qr-box" id="qr-box" hidden>
+          <img class="qr-img" id="qr-img" width="220" height="220" alt="Quick Share QR code" decoding="async">
+          <p class="qr-caption">Scan this code with the Android camera or the Quick Share scanner. Keep both devices on the same network.</p>
+        </div>
+        <div class="send-actions" id="device-actions"></div>
+      </div>
+
+      <div class="send-alert" id="send-alert" role="alert" hidden>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
+        <p id="send-alert-text"></p>
+      </div>
+
+      <div class="transfer-region" id="transfer-region" hidden></div>
     </section>
   </div>
 </main>
