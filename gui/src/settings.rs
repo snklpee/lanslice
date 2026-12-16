@@ -236,6 +236,12 @@ mod tests {
         assert_eq!(round.folder, s.folder);
         assert_eq!(round.read_only, s.read_only);
         assert!(!round.onboarded);
+
+        // A partial file that omits quick_share keeps the default (on), not
+        // bool::default() (off).
+        let partial: GuiSettings = serde_json::from_str(r#"{"folder":"/tmp/share"}"#).unwrap();
+        assert!(partial.quick_share);
+        assert!(!partial.read_only);
     }
 
     #[test]

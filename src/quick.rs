@@ -100,6 +100,7 @@ fn prompt_user(prompt: &str) {
 pub struct QuickReceiver {
     service: Arc<QuickService>,
     ui_task: JoinHandle<()>,
+    reannounce_task: JoinHandle<()>,
 }
 
 impl QuickReceiver {
@@ -153,7 +154,29 @@ impl QuickReceiver {
         let ui = ReceiveUi::new(share_dir, auto_accept, interactive, quiet, stats);
         let ui_task = tokio::spawn(async move { ui.run(state_rx, action_tx).await });
 
-        Ok(Self { service, ui_task })
+        // Android Quick Share can miss an mDNS record that was announced before
+        // it started browsing (rqs_lib documents this alongside its BLE-triggered
+        // re-announce). The BLE listener is only a trigger when Bluetooth is
+        // available and permitted, so refresh the record periodically as well.
+        let reannounce_service = Arc::downgrade(&service);
+        let reannounce_task = tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let delay = if first { 2 } else { 8 };
+                first = false;
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                let Some(svc) = reannounce_service.upgrade() else {
+                    break;
+                };
+                svc.reannounce().await;
+            }
+        });
+
+        Ok(Self {
+            service,
+            ui_task,
+            reannounce_task,
+        })
     }
 
     /// Shared handle used by the web API to discover devices and send files.
@@ -165,7 +188,9 @@ impl QuickReceiver {
     /// teardown can never wedge the process.
     pub async fn stop(mut self) {
         self.ui_task.abort();
+        self.reannounce_task.abort();
         let _ = (&mut self.ui_task).await;
+        let _ = (&mut self.reannounce_task).await;
         self.service.stop_engine().await;
     }
 }
@@ -678,6 +703,13 @@ impl QuickService {
                 stats.cancel(&sid);
             }
         }
+    }
+
+    /// Re-announce the mDNS service record (used for Android Quick Share
+    /// devices that began discovery after this host registered).
+    pub async fn reannounce(&self) {
+        let rqs = self.rqs.lock().await;
+        rqs.reannounce();
     }
 
     pub async fn stop_engine(&self) {
