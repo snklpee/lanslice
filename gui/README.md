@@ -24,8 +24,8 @@ The GUI is currently verified on macOS only. Linux and Windows are untested.
   include hidden files, and the Quick Share toggle. Changes apply the next time
   you press Start.
 - **Start / Stop sharing** — while sharing, the window shows the QR code and
-  URL, with **Copy link**, **Open in browser**, and **Reveal folder**, plus a
-  live listing of the shared folder.
+  URL with **Copy link** and **Open in browser**, plus a live listing of the
+  shared folder with **Reveal** and **Refresh** actions.
 - **Quick Share send** — discover nearby devices or show a QR code, choose a
   device, stage files, and watch the transfer PIN and progress (with cancel).
 - **Read-only** disables uploads and Quick Share. Incoming Quick Share
@@ -43,13 +43,17 @@ Preferences are saved to the platform config path and reloaded on launch:
 
 ## Headless snapshots
 
-Render deterministic UI scenes to a PNG for visual checks:
+Render deterministic UI scenes to a PNG for visual checks, or run the bundled
+verification script:
 
 ```sh
 cargo run -p lanslice-gui -- --snap out.png --scene idle
 cargo run -p lanslice-gui -- --snap out.png --scene sharing
 cargo run -p lanslice-gui -- --snap out.png --scene send
+bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 ```
+
+Packaging notes for a macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md).
 
 ## Limitations and follow-ups
 

@@ -130,17 +130,19 @@ Feature contract:
   Quick Share device name, port, per-file upload limit, read-only, include
   hidden, Quick Share toggle. Changes in Settings apply on the next Start.
 - **Start/Stop sharing**: drives the same lanslice share session as the CLI.
-  While sharing: QR code + URL with Copy link / Open in browser / Reveal
-  folder, and a live listing of the shared folder.
+  While sharing: QR code + URL with Copy link / Open in browser, and a live
+  listing of the shared folder with Reveal / Refresh.
 - **Quick Share send card**: discover devices / show QR, device list, stage
-  files, transfer PIN, progress, cancel.
+  arbitrary local files via the native file picker, transfer PIN, progress,
+  cancel.
 - **Read-only** disables uploads and Quick Share (including the send card and
   incoming receives). Incoming Quick Share transfers are auto-accepted in the
-  GUI.
+  GUI; the UI states this explicitly.
 - Run with `cargo run -p lanslice-gui` (requires `protoc` in `PATH` and one
   network fetch of the pinned Rune git dependency).
 - Headless snapshots: `cargo run -p lanslice-gui -- --snap out.png --scene
-  idle|sharing|send`.
+  idle|sharing|send`; `gui/scripts/verify.sh` reruns the snapshot checks.
+- Packaging notes for a macOS `.app` bundle: `gui/PACKAGING.md`.
 - Honest limits: real-device Quick Share transfer is unverified on hardware;
   the GUI is unverified on Linux and Windows.
 

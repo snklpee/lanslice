@@ -9,15 +9,17 @@ mod settings;
 mod ui;
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lanslice::qr::render_svg;
 use lanslice::quick::{QuickService, QuickStateView};
 use lanslice::session::{list_folder, FolderItem, ShareInfo};
-use rune::{AppSpec, Image, ImageCache, TextEdit, Tx, Waker, WakeKey};
+use rune::{AppSpec, Image, ImageCache, TextEdit, Tx, WakeKey, Waker};
 
 use backend::{Backend, Command, Event};
 use settings::{display_path, GuiSettings};
@@ -61,6 +63,12 @@ pub enum QuickPending {
     Cancel,
 }
 
+struct FolderScan {
+    root: PathBuf,
+    include_hidden: bool,
+    result: std::io::Result<Vec<FolderItem>>,
+}
+
 pub struct State {
     // Settings being edited
     pub folder: String,
@@ -89,10 +97,20 @@ pub struct State {
     pub items: Vec<FolderItem>,
     pub items_error: Option<String>,
     pub items_fp: u64,
+    /// Scene snapshots use a demo folder that does not exist on disk; keep the
+    /// demo listing instead of refreshing it from the filesystem.
+    pub frozen_listing: bool,
+    waker: Option<Waker>,
+    folder_tx: Option<Sender<FolderScan>>,
+    folder_rx: Option<Receiver<FolderScan>>,
+    folder_scan_inflight: bool,
+    last_folder_scan: Option<Instant>,
 
     // Quick Share send staging
     pub send_files: Vec<PathBuf>,
+    pub send_sizes: HashMap<PathBuf, u64>,
     pub send_selected: Option<String>,
+    quick_submitted: Vec<PathBuf>,
     pub quick_pending: Option<QuickPending>,
     pub send_error: Option<String>,
 
@@ -104,7 +122,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let settings = GuiSettings::load();
+        let (settings, settings_warning) = GuiSettings::load_with_warning();
         let mut state = Self {
             folder: settings.folder,
             device_input: TextEdit::new(settings.device_name),
@@ -128,12 +146,20 @@ impl Default for State {
             items: Vec::new(),
             items_error: None,
             items_fp: 0,
+            frozen_listing: false,
+            waker: None,
+            folder_tx: None,
+            folder_rx: None,
+            folder_scan_inflight: false,
+            last_folder_scan: None,
             send_files: Vec::new(),
+            send_sizes: HashMap::new(),
             send_selected: None,
+            quick_submitted: Vec::new(),
             quick_pending: None,
             send_error: None,
             busy: Busy::Idle,
-            banner: None,
+            banner: settings_warning.map(Banner::error),
             copy_status: None,
         };
         state.refresh_folder();
@@ -157,7 +183,8 @@ impl State {
     pub fn active_root(&self) -> PathBuf {
         match &self.sharing {
             Some(info) => info.root.clone(),
-            None => PathBuf::from(self.folder.trim()),
+            None if self.folder.trim().is_empty() => PathBuf::new(),
+            None => PathBuf::from(&self.folder),
         }
     }
 
@@ -226,8 +253,8 @@ impl State {
             }
             Err(e) => {
                 let msg = format!("Cannot read this folder: {e}");
-                let changed = self.items_error.as_deref() != Some(msg.as_str())
-                    || !self.items.is_empty();
+                let changed =
+                    self.items_error.as_deref() != Some(msg.as_str()) || !self.items.is_empty();
                 self.items.clear();
                 self.items_error = Some(msg);
                 self.items_fp = 0;
@@ -243,8 +270,8 @@ impl State {
     pub fn send_total_bytes(&self) -> u64 {
         self.send_files
             .iter()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
+            .filter_map(|p| self.send_sizes.get(p))
+            .copied()
             .sum()
     }
 
@@ -276,11 +303,14 @@ fn quick_fingerprint(q: &QuickStateView) -> u64 {
     q.qr_url.hash(&mut h);
     for d in &q.devices {
         d.id.hash(&mut h);
+        d.name.hash(&mut h);
         d.label.hash(&mut h);
         d.kind.hash(&mut h);
     }
     if let Some(t) = &q.transfer {
         t.id.hash(&mut h);
+        t.device_name.hash(&mut h);
+        t.label.hash(&mut h);
         t.state.hash(&mut h);
         t.done.hash(&mut h);
         t.ok.hash(&mut h);
@@ -288,6 +318,11 @@ fn quick_fingerprint(q: &QuickStateView) -> u64 {
         t.total_bytes.hash(&mut h);
         t.sent_bytes.hash(&mut h);
         t.error.hash(&mut h);
+        for f in &t.files {
+            f.path.hash(&mut h);
+            f.name.hash(&mut h);
+            f.size.hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -337,7 +372,7 @@ pub fn refresh_listing(s: &mut State) {
     }
 }
 
-pub fn choose_folder(s: &mut State, tx: &mut Tx) {
+pub fn choose_folder(_s: &mut State, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         title: "Choose a folder to share".into(),
         ..Default::default()
@@ -400,6 +435,7 @@ pub fn quick_send(s: &mut State) {
     }
     let Some(backend) = &s.backend else { return };
     s.send_error = None;
+    s.quick_submitted = s.send_files.clone();
     s.quick_pending = Some(QuickPending::Send);
     backend.send(Command::QuickSend {
         device_id,
@@ -407,7 +443,7 @@ pub fn quick_send(s: &mut State) {
     });
 }
 
-pub fn quick_choose_files(s: &mut State, tx: &mut Tx) {
+pub fn quick_choose_files(_s: &mut State, tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         title: "Choose files to send with Quick Share".into(),
         ..Default::default()
@@ -416,6 +452,8 @@ pub fn quick_choose_files(s: &mut State, tx: &mut Tx) {
         Ok(Some(files)) => {
             for path in files {
                 if !s.send_files.contains(&path) {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    s.send_sizes.insert(path.clone(), size);
                     s.send_files.push(path);
                 }
             }
@@ -439,7 +477,7 @@ fn handle_event(s: &mut State, ev: Event) {
                 .map(|q| q.snapshot())
                 .unwrap_or_else(QuickStateView::unavailable);
             s.quick_fp = quick_fingerprint(&s.quick_state);
-            s.sharing = Some(info);
+            s.sharing = Some(*info);
             s.quick = quick;
             s.qr_image = None;
             s.qr_settled = false;
@@ -448,11 +486,15 @@ fn handle_event(s: &mut State, ev: Event) {
             s.quick_qr_settled = false;
             s.quick_pending = None;
             s.send_files.clear();
+            s.send_sizes.clear();
             s.send_selected = None;
+            s.quick_submitted.clear();
             s.send_error = None;
             s.copy_status = None;
             s.banner = None;
             s.items_fp = 0;
+            s.frozen_listing = false;
+            s.folder_scan_inflight = false;
             s.refresh_folder();
         }
         Event::StartFailed(msg) => {
@@ -472,11 +514,14 @@ fn handle_event(s: &mut State, ev: Event) {
             s.quick_qr_settled = false;
             s.quick_pending = None;
             s.send_files.clear();
+            s.send_sizes.clear();
             s.send_selected = None;
+            s.quick_submitted.clear();
             s.send_error = None;
             s.copy_status = None;
             s.banner = None;
             s.items_fp = 0;
+            s.folder_scan_inflight = false;
             s.refresh_folder();
         }
         Event::QuickResult(result) => {
@@ -485,11 +530,18 @@ fn handle_event(s: &mut State, ev: Event) {
                 Ok(()) => {
                     s.send_error = None;
                     if pending == Some(QuickPending::Send) {
-                        s.send_files.clear();
+                        // Only remove the files that were actually submitted;
+                        // anything added while the start was in flight stays.
+                        let submitted = std::mem::take(&mut s.quick_submitted);
+                        s.send_files.retain(|p| !submitted.contains(p));
+                        for p in &submitted {
+                            s.send_sizes.remove(p);
+                        }
                         s.send_selected = None;
                     }
                 }
                 Err(e) => {
+                    s.quick_submitted.clear();
                     s.send_error = Some(e);
                 }
             }
@@ -502,18 +554,34 @@ pub fn setup(s: &mut State, waker: Waker) {
         s.backend = Some(backend::spawn(waker.clone()));
     }
     if s.cache.is_none() {
-        s.cache = Some(ImageCache::new(waker));
+        s.cache = Some(ImageCache::new(waker.clone()));
+    }
+    if s.waker.is_none() {
+        s.waker = Some(waker);
+    }
+    if s.folder_tx.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.folder_tx = Some(tx);
+        s.folder_rx = Some(rx);
     }
 }
 
 pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
+    let mut backend_dead = false;
     let events: Vec<Event> = match &s.backend {
         Some(backend) => {
             let mut out = Vec::new();
-            while let Ok(ev) = backend.events.try_recv() {
-                out.push(ev);
+            loop {
+                match backend.events.try_recv() {
+                    Ok(ev) => out.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        backend_dead = true;
+                        break;
+                    }
+                }
             }
             out
         }
@@ -522,6 +590,50 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     for ev in events {
         handle_event(s, ev);
         changed = true;
+    }
+    if backend_dead {
+        s.backend = None;
+        s.busy = Busy::Idle;
+        s.quick_pending = None;
+        s.quick_submitted.clear();
+        if !matches!(&s.banner, Some(b) if b.is_error) {
+            s.banner = Some(Banner::error(
+                "The background service stopped unexpectedly. Restart lanslice-gui.",
+            ));
+        }
+        changed = true;
+    }
+
+    // Apply completed off-thread folder scans.
+    let scans: Vec<FolderScan> = match &s.folder_rx {
+        Some(rx) => rx.try_iter().collect(),
+        None => Vec::new(),
+    };
+    for scan in scans {
+        s.folder_scan_inflight = false;
+        if scan.root != s.active_root() || scan.include_hidden != s.active_include_hidden() {
+            continue;
+        }
+        match scan.result {
+            Ok(items) => {
+                let fp = items_fingerprint(&items);
+                if fp != s.items_fp || s.items_error.is_some() {
+                    s.items = items;
+                    s.items_error = None;
+                    s.items_fp = fp;
+                    changed = true;
+                }
+            }
+            Err(e) => {
+                let msg = format!("Cannot read this folder: {e}");
+                if s.items_error.as_deref() != Some(msg.as_str()) || !s.items.is_empty() {
+                    s.items.clear();
+                    s.items_error = Some(msg);
+                    s.items_fp = 0;
+                    changed = true;
+                }
+            }
+        }
     }
 
     if s.dirty {
@@ -593,16 +705,45 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             }
         }
 
-        if s.refresh_folder() {
-            changed = true;
+        if !s.frozen_listing && !s.folder_scan_inflight {
+            let due = s
+                .last_folder_scan
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(800));
+            if due {
+                if let (Some(tx), Some(waker)) = (s.folder_tx.clone(), s.waker.clone()) {
+                    let root = s.active_root();
+                    let include_hidden = s.active_include_hidden();
+                    s.folder_scan_inflight = true;
+                    s.last_folder_scan = Some(Instant::now());
+                    let send_tx = tx.clone();
+                    let spawned = rune::task::spawn("lanslice-gui list folder", move || {
+                        let result = list_folder(&root, include_hidden);
+                        let _ = send_tx.send(FolderScan {
+                            root,
+                            include_hidden,
+                            result,
+                        });
+                        waker();
+                    });
+                    if spawned.is_err() {
+                        // Could not get a worker thread: fall back to a direct
+                        // scan rather than never refreshing the list.
+                        let root = s.active_root();
+                        let include_hidden = s.active_include_hidden();
+                        let _ = tx.send(FolderScan {
+                            root: root.clone(),
+                            include_hidden,
+                            result: list_folder(&root, include_hidden),
+                        });
+                    }
+                } else if s.refresh_folder() {
+                    changed = true;
+                }
+            }
         }
 
         let hot = s.quick_state.discovering
-            || s
-                .quick_state
-                .transfer
-                .as_ref()
-                .is_some_and(|t| !t.done)
+            || s.quick_state.transfer.as_ref().is_some_and(|t| !t.done)
             || s.quick_qr_url.is_some()
             || !s.qr_settled;
         let interval = if hot { 250 } else { 900 };
@@ -696,8 +837,11 @@ fn scene_idle(s: &mut State) {
     s.items = demo_items();
     s.items_error = None;
     s.items_fp = 1;
+    s.frozen_listing = true;
     s.send_files.clear();
+    s.send_sizes.clear();
     s.send_selected = None;
+    s.quick_submitted.clear();
     s.quick_pending = None;
     s.send_error = None;
     s.busy = Busy::Idle;
@@ -737,6 +881,14 @@ fn scene_send(s: &mut State) {
         PathBuf::from("/Users/you/Downloads/invoice-2026-12.pdf"),
         PathBuf::from("/Users/you/Downloads/archive.zip"),
     ];
+    s.send_sizes.insert(
+        PathBuf::from("/Users/you/Downloads/invoice-2026-12.pdf"),
+        254_812,
+    );
+    s.send_sizes.insert(
+        PathBuf::from("/Users/you/Downloads/archive.zip"),
+        18_642_944,
+    );
     s.send_selected = Some("pixel-9".into());
     s.quick_state.discovering = false;
     s.quick_state.devices.clear();

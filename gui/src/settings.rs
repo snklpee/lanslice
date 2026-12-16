@@ -39,12 +39,34 @@ impl Default for GuiSettings {
 
 impl GuiSettings {
     pub fn load() -> Self {
+        Self::load_with_warning().0
+    }
+
+    /// Load settings, preserving an unreadable file instead of silently
+    /// overwriting it on the next save.
+    pub fn load_with_warning() -> (Self, Option<String>) {
         let Some(path) = config_path() else {
-            return Self::default();
+            return (Self::default(), None);
         };
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => return (Self::default(), None),
+        };
+        match serde_json::from_str::<GuiSettings>(&raw) {
+            Ok(settings) => (settings, None),
+            Err(e) => {
+                let backup = path.with_extension("json.bak");
+                let kept = std::fs::rename(&path, &backup).is_ok();
+                let warning = if kept {
+                    format!(
+                        "Saved settings could not be read ({e}). The old file was kept as {} and defaults were loaded.",
+                        backup.display()
+                    )
+                } else {
+                    format!("Saved settings could not be read ({e}); defaults were loaded.")
+                };
+                (Self::default(), Some(warning))
+            }
         }
     }
 
@@ -53,15 +75,25 @@ impl GuiSettings {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        let Ok(json) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        // Write to a sibling temp file and rename so a crash mid-write never
+        // leaves a truncated settings file behind.
+        let tmp = path.with_extension("json.tmp");
+        let saved = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::write(
+                &path,
+                serde_json::to_string_pretty(self).unwrap_or_default(),
+            );
         }
     }
 
     /// Validate the text fields and build a share session request.
     pub fn to_share_settings(&self) -> Result<ShareSettings, String> {
-        let folder = self.folder.trim();
-        if folder.is_empty() {
+        if self.folder.trim().is_empty() {
             return Err("Choose a folder to share first".to_string());
         }
         let port_text = self.port.trim();
@@ -76,14 +108,14 @@ impl GuiSettings {
         let max_upload = if max_text.is_empty() {
             None
         } else {
-            Some(
-                lanslice::cli::parse_size(max_text)
-                    .map_err(|e| format!("Upload limit: {e}"))?,
-            )
+            Some(lanslice::cli::parse_size(max_text).map_err(|e| format!("Upload limit: {e}"))?)
         };
         let device = self.device_name.trim();
+        if device.chars().any(|c| c.is_control()) {
+            return Err("Device name cannot contain control characters or newlines".to_string());
+        }
         Ok(ShareSettings {
-            dir: PathBuf::from(folder),
+            dir: PathBuf::from(&self.folder),
             device_name: if device.is_empty() {
                 None
             } else {

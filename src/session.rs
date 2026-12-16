@@ -193,8 +193,13 @@ pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle>
     });
 
     // If the server task fails immediately (rare: the listener was already
-    // bound), surface that before reporting success.
+    // bound), surface that before reporting success. Stop the Quick Share
+    // engine we just started so a retry does not stack listeners and mDNS
+    // advertisements.
     if let Ok(joined) = tokio::time::timeout(Duration::from_millis(50), &mut server).await {
+        if let Some(q) = quick_receiver.take() {
+            q.stop().await;
+        }
         return match joined {
             Ok(()) => Err(anyhow::anyhow!("the web server stopped unexpectedly")),
             Err(e) => Err(anyhow::anyhow!("the web server task failed: {e}")),
@@ -249,7 +254,7 @@ pub fn list_folder(root: &Path, include_hidden: bool) -> std::io::Result<Vec<Fol
         let Some(name) = name_os.to_str() else {
             continue;
         };
-        if name.starts_with(".lanslice-") || (!include_hidden && name.starts_with('.')) {
+        if crate::web::validate_segment(name, include_hidden).is_err() {
             continue;
         }
         let Ok(md) = std::fs::symlink_metadata(entry.path()) else {
@@ -273,6 +278,9 @@ pub fn list_folder(root: &Path, include_hidden: bool) -> std::io::Result<Vec<Fol
             size: if is_dir { 0 } else { md.len() },
             modified_ms,
         });
+        if items.len() >= crate::web::MAX_LIST_ENTRIES {
+            break;
+        }
     }
     items.sort_by(|a, b| {
         b.is_dir

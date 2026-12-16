@@ -114,10 +114,16 @@ impl QuickReceiver {
     ) -> anyhow::Result<Self> {
         let mut rqs = RQS::new(Visibility::Visible, None, Some(share_dir.clone()));
         rqs.set_device_name(Some(device_name));
-        let (send_tx, _ble_rx) = rqs
-            .run()
-            .await
-            .context("could not start the Quick Share receiver")?;
+        let (send_tx, _ble_rx) = match rqs.run().await {
+            Ok(v) => v,
+            Err(e) => {
+                // `run` may have spawned the TCP/mDNS tasks before failing;
+                // cancel and reap them so a retry does not stack engines.
+                rqs.stop_discovery();
+                let _ = tokio::time::timeout(Duration::from_secs(5), rqs.stop()).await;
+                return Err(e).context("could not start the Quick Share receiver");
+            }
+        };
 
         let service = QuickService::new(rqs, send_tx);
         let action_tx = service.msg_tx.clone();
@@ -479,9 +485,24 @@ impl QuickService {
         let state_rx = self.msg_tx.subscribe();
         let progress_rx = subscribe_progress();
 
-        {
+        let stop_ok = tokio::time::timeout(Duration::from_secs(5), async {
             let mut rqs = self.rqs.lock().await;
             rqs.stop_discovery();
+        })
+        .await
+        .is_ok();
+        if !stop_ok {
+            with_transfer(self, &sid, |v| {
+                finish_transfer(
+                    v,
+                    "failed",
+                    false,
+                    Some("Quick Share did not respond. Try again in a moment.".to_string()),
+                );
+            });
+            return Err(QuickErr::Internal(
+                "Quick Share did not respond. Try again in a moment.".to_string(),
+            ));
         }
 
         let si = SendInfo {
@@ -499,7 +520,8 @@ impl QuickService {
                     .collect(),
             ),
         };
-        if self.send_tx.send(si).await.is_err() {
+        let queued = tokio::time::timeout(Duration::from_secs(5), self.send_tx.send(si)).await;
+        if !matches!(queued, Ok(Ok(()))) {
             with_transfer(self, &sid, |v| {
                 finish_transfer(
                     v,
@@ -684,7 +706,23 @@ async fn monitor_send(
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Do not wait out the inactivity timeout when a terminal
+                        // event may have been dropped from the broadcast buffer.
+                        if let Some(svc) = weak.upgrade() {
+                            with_transfer(&svc, &sid, |v| {
+                                if !v.done {
+                                    finish_transfer(
+                                        v,
+                                        "failed",
+                                        false,
+                                        Some("Quick Share event stream fell behind. Check the phone and try again.".to_string()),
+                                    );
+                                }
+                            });
+                        }
+                        break;
+                    }
                     Err(broadcast::error::RecvError::Closed) => {
                         if let Some(svc) = weak.upgrade() {
                             with_transfer(&svc, &sid, |v| {

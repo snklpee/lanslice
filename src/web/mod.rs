@@ -29,13 +29,13 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
-pub use path::{Entry, FsError, Listing};
+pub use path::{validate_segment, Entry, FsError, Listing, MAX_LIST_ENTRIES};
 
 use crate::quick::{QuickErr, QuickService, QuickStateView, SendFileSpec};
 use crate::util::human_size;
 use path::{
     create_temp_upload, ensure_upload_dir, list_dir, parse_rel, rel_string, resolve_dir,
-    resolve_file, unique_name, validate_segment,
+    resolve_file, unique_name,
 };
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");

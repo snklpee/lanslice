@@ -15,7 +15,9 @@ use tokio::sync::mpsc::UnboundedSender;
 pub enum Command {
     Start(ShareSettings),
     Stop,
-    QuickDiscover { with_qr: bool },
+    QuickDiscover {
+        with_qr: bool,
+    },
     QuickStop,
     QuickCancel,
     QuickSend {
@@ -26,7 +28,7 @@ pub enum Command {
 
 pub enum Event {
     Started {
-        info: ShareInfo,
+        info: Box<ShareInfo>,
         quick: Option<Arc<QuickService>>,
     },
     StartFailed(String),
@@ -85,7 +87,10 @@ pub fn spawn(waker: Waker) -> Backend {
                                     let info = new_handle.info().clone();
                                     let quick = new_handle.quick();
                                     handle = Some(new_handle);
-                                    emit(Event::Started { info, quick });
+                                    emit(Event::Started {
+                                        info: Box::new(info),
+                                        quick,
+                                    });
                                 }
                                 Err(e) => emit(Event::StartFailed(format!("{e:#}"))),
                             }
@@ -129,13 +134,16 @@ pub fn spawn(waker: Waker) -> Backend {
                                 )));
                                 continue;
                             };
-                            let result = match build_specs(paths) {
-                                Ok(specs) => quick
+                            let specs_result =
+                                tokio::task::spawn_blocking(move || build_specs(paths)).await;
+                            let result = match specs_result {
+                                Ok(Ok(specs)) => quick
                                     .send(&device_id, specs)
                                     .await
                                     .map(|_| ())
                                     .map_err(|e| e.message().to_string()),
-                                Err(e) => Err(e),
+                                Ok(Err(e)) => Err(e),
+                                Err(_) => Err("Could not inspect the selected files.".to_string()),
                             };
                             emit(Event::QuickResult(result));
                         }
@@ -196,4 +204,110 @@ fn build_specs(paths: Vec<PathBuf>) -> Result<Vec<SendFileSpec>, String> {
         });
     }
     Ok(specs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn touch(dir: &std::path::Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, b"hello").unwrap();
+        path
+    }
+
+    #[test]
+    fn build_specs_validates_and_fills_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = touch(dir.path(), "a.txt");
+        let specs = build_specs(vec![a.clone()]).unwrap();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "a.txt");
+        assert_eq!(specs[0].size, 5);
+        assert_eq!(specs[0].abs_path, std::fs::canonicalize(&a).unwrap());
+
+        assert!(build_specs(Vec::new()).is_err());
+        assert!(build_specs(vec![dir.path().join("missing.txt")]).is_err());
+        assert!(build_specs(vec![dir.path().to_path_buf()]).is_err());
+
+        let too_many: Vec<PathBuf> = (0..201)
+            .map(|i| dir.path().join(format!("f{i}.txt")))
+            .collect();
+        assert!(build_specs(too_many).is_err());
+
+        // Duplicate basenames are refused case-insensitively.
+        let upper = touch(dir.path(), "A.txt");
+        assert!(build_specs(vec![a, upper]).is_err());
+    }
+
+    #[test]
+    fn backend_thread_starts_and_stops_a_share() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("shared.txt"), b"data").unwrap();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        backend.send(Command::Start(ShareSettings {
+            dir: dir.path().to_path_buf(),
+            device_name: Some("lanslice (Test)".into()),
+            read_only: true,
+            include_hidden: false,
+            max_upload: None,
+            port: 0,
+            host: None,
+            quick_share: false,
+        }));
+        let started = backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("backend should report Started");
+        match started {
+            Event::Started { info, quick } => {
+                assert!(info.url.contains("/s/"));
+                assert!(info.qr_svg.contains("<svg"));
+                assert!(info.read_only);
+                assert!(!info.quick_ready);
+                assert!(info.quick_warning.is_none());
+                assert!(quick.is_none());
+            }
+            _ => panic!("expected Started event"),
+        }
+
+        // Quick actions without an engine return a friendly error instead of hanging.
+        backend.send(Command::QuickDiscover { with_qr: false });
+        match backend.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::QuickResult(Err(msg)) => assert!(msg.contains("not available")),
+            _ => panic!("expected a QuickResult error"),
+        }
+
+        backend.send(Command::Stop);
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Event::Stopped => {}
+            _ => panic!("expected Stopped event"),
+        }
+
+        // Invalid folder reports StartFailed rather than crashing the backend.
+        backend.send(Command::Start(ShareSettings {
+            dir: dir.path().join("does-not-exist"),
+            device_name: None,
+            read_only: false,
+            include_hidden: false,
+            max_upload: None,
+            port: 0,
+            host: None,
+            quick_share: false,
+        }));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Event::StartFailed(msg) => assert!(msg.contains("Directory not found")),
+            _ => panic!("expected StartFailed event"),
+        }
+    }
 }

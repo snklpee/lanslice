@@ -147,12 +147,12 @@ What it does:
   on macOS, `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
   `%APPDATA%\lanslice\gui-settings.json` on Windows) and reloaded on launch.
 - **Start / Stop sharing** — runs the same share session as the CLI. Once
-  started, the window shows the QR code and URL with **Copy link**, **Open in
-  browser**, and **Reveal folder** actions, plus a live listing of the shared
-  folder.
+  started, the window shows the QR code and URL with **Copy link** and **Open in
+  browser** actions, plus a live listing of the shared folder with **Reveal**
+  and **Refresh**.
 - **Quick Share send** — a send card lets you discover nearby devices or show a
-  Quick Share QR code, pick a device, stage files, and follow the transfer PIN,
-  progress, and cancel action.
+  Quick Share QR code, pick a device, choose any local files (not just the
+  shared folder), and follow the transfer PIN, progress, and cancel action.
 - All settings changes apply the next time sharing is started. In read-only
   mode both uploads and Quick Share are disabled. Incoming Quick Share
   transfers are auto-accepted by the GUI.
@@ -257,9 +257,9 @@ speak Quick Share, and the Quick Share tools are GUI-first and single-platform.
 - HTTP only, token in the URL. Treat the QR code as the password.
 - No resume for interrupted browser uploads; a failed upload is retried from
   scratch.
-- Sending via Quick Share is files-only (no folders) and starts from files
-  already in the shared folder; picking arbitrary files from the host desktop
-  uses `lanslice send <files>` on the CLI instead.
+- Sending via Quick Share is files-only (no folders). The web Send card sends
+  files already in the shared folder; the desktop GUI's file picker and
+  `lanslice send <files>` on the CLI can send arbitrary local files.
 - The UI is intentionally single-folder. There is no multi-root or user system.
 - The desktop GUI (`lanslice-gui`) is unverified on Linux and Windows, and real
   device-to-device Quick Share transfers from the GUI still need a hardware

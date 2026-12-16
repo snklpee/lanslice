@@ -2,12 +2,10 @@
 
 use std::path::PathBuf;
 
-use lanslice::quick::{TransferView};
+use lanslice::quick::TransferView;
 use lanslice::util::human_size;
 use rune::tok::motion;
-use rune::{
-    col, el, row, text, text_input, Color, Cursor, Cx, El, ScrollSpec, TextStyle, Tx,
-};
+use rune::{col, el, row, text, text_input, Color, Cursor, Cx, El, ScrollSpec, TextStyle, Tx};
 
 use crate::settings::display_path;
 use crate::{
@@ -89,7 +87,6 @@ enum Btn {
     Primary,
     Secondary,
     Ghost,
-    Soft,
     Light,
     GhostLight,
     Danger,
@@ -125,13 +122,6 @@ where
                 t.hover,
                 t.press,
             ),
-            Btn::Soft => (
-                t.orange_soft,
-                t.orange_dark,
-                Color::TRANSPARENT,
-                Color::srgb(0xFFD5C2),
-                Color::srgb(0xFFC8B0),
-            ),
             Btn::Light => (
                 t.cream,
                 t.ink,
@@ -146,7 +136,13 @@ where
                 t.cream.alpha(0.12),
                 t.cream.alpha(0.18),
             ),
-            Btn::Danger => (t.red_soft, t.red, t.red.alpha(0.20), Color::srgb(0xF3D3CB), Color::srgb(0xEDC5BB)),
+            Btn::Danger => (
+                t.red_soft,
+                t.red,
+                t.red.alpha(0.20),
+                Color::srgb(0xF3D3CB),
+                Color::srgb(0xEDC5BB),
+            ),
         }
     };
     let mut b = el()
@@ -223,6 +219,7 @@ fn card(key: &str, t: &Palette, children: Vec<El>) -> El {
 fn notice(text_value: impl Into<String>, fg: Color, bg: Color, t: &Palette) -> El {
     row()
         .w_full()
+        .role("status")
         .padding(10.0)
         .gap(8.0)
         .radius(10.0)
@@ -240,15 +237,14 @@ fn notice(text_value: impl Into<String>, fg: Color, bg: Color, t: &Palette) -> E
 }
 
 fn field_label(label: &str, t: &Palette) -> El {
-    text(label)
-        .font(mono(9.5, 650.0))
-        .color(t.muted)
+    text(label).font(mono(9.5, 650.0)).color(t.muted)
 }
 
 fn input_box(input: &rune::TextEdit, key: &str, label: &str, placeholder: &str, t: &Palette) -> El {
     text_input(input, sans(12.5, 500.0))
         .key(key)
         .label(label)
+        .single_line()
         .placeholder(placeholder, t.muted.alpha(0.65))
         .color(t.text)
         .w_full()
@@ -262,16 +258,14 @@ fn input_box(input: &rune::TextEdit, key: &str, label: &str, placeholder: &str, 
 fn toggle_visual(on: bool, t: &Palette) -> El {
     let (w, h, k) = (38.0, 22.0, 16.0);
     let inset = (h - k) / 2.0;
-    el()
-        .key("switch")
+    el().key("switch")
         .size(w, h)
         .radius(h / 2.0)
-        .fill(if on { t.orange } else { t.control_off(t) })
+        .fill(if on { t.orange } else { Color::srgb(0xCFC3B0) })
         .motion(motion::SNAPPY)
         .a11y_hidden()
         .child(
-            el()
-                .key("knob")
+            el().key("knob")
                 .size(k, k)
                 .absolute(if on { w - k - inset } else { inset }, inset)
                 .radius(k / 2.0)
@@ -281,13 +275,15 @@ fn toggle_visual(on: bool, t: &Palette) -> El {
         )
 }
 
-impl Palette {
-    fn control_off(&self, _t: &Palette) -> Color {
-        Color::srgb(0xCFC3B0)
-    }
-}
-
-fn toggle_row<F>(key: &str, title: &str, subtitle: &str, on: bool, enabled: bool, t: &Palette, flip: F) -> El
+fn toggle_row<F>(
+    key: &str,
+    title: &str,
+    subtitle: &str,
+    on: bool,
+    enabled: bool,
+    t: &Palette,
+    flip: F,
+) -> El
 where
     F: Fn(&mut State) + 'static,
 {
@@ -297,12 +293,7 @@ where
             .color(if enabled { t.text } else { t.muted }),
     );
     if !subtitle.is_empty() {
-        body = body.child(
-            text(subtitle)
-                .font(sans(10.5, 500.0))
-                .color(t.muted)
-                .wrap(),
-        );
+        body = body.child(text(subtitle).font(sans(10.5, 500.0)).color(t.muted).wrap());
     }
     let mut r = row()
         .key(key)
@@ -316,6 +307,7 @@ where
         .fill(t.row_bg)
         .role("switch")
         .label(title)
+        .role_description(subtitle)
         .checked(on)
         .child(body)
         .child(toggle_visual(on, t));
@@ -346,7 +338,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(26.0)
         .pt(14.0)
         .pb(30.0)
-        .gap(16.0)
+        .gap(16.0);
+    if let Some(banner) = &s.banner {
+        content = content.child(banner_view(banner, &t));
+    }
+    content = content
         .child(hero(s, &t))
         .child(
             row()
@@ -373,10 +369,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
         .child(footer(&t));
-
-    if let Some(banner) = &s.banner {
-        content = content.child(0, banner_view(banner, &t));
-    }
 
     col()
         .key("window")
@@ -409,6 +401,7 @@ fn banner_view(banner: &Banner, t: &Palette) -> El {
     };
     row()
         .key("banner")
+        .role("alert")
         .w_full()
         .padding(11.0)
         .gap(8.0)
@@ -446,14 +439,12 @@ fn header(s: &State, t: &Palette) -> El {
                 .gap(11.0)
                 .items_center()
                 .child(
-                    el()
-                        .size(34.0, 34.0)
+                    el().size(34.0, 34.0)
                         .radius(11.0)
                         .fill(t.ink)
                         .center()
                         .child(
-                            el()
-                                .size(18.0, 18.0)
+                            el().size(18.0, 18.0)
                                 .radius(9.0)
                                 .border(2.0, t.cream)
                                 .center()
@@ -564,12 +555,19 @@ fn hero(s: &State, t: &Palette) -> El {
         .child(if sharing {
             chip("Sharing", t.green_dark, t.cream, Some(t.green))
         } else {
-            chip("Not sharing", t.muted, t.cream.alpha(0.9), Some(t.muted.alpha(0.55)))
+            chip(
+                "Not sharing",
+                t.muted,
+                t.cream.alpha(0.9),
+                Some(t.muted.alpha(0.55)),
+            )
         })
         .child(
             text(if sharing {
                 match &s.sharing {
-                    Some(info) if info.quick_ready => "Quick Share is ready for nearby Android devices.".to_string(),
+                    Some(info) if info.quick_ready => {
+                        "Quick Share is ready for nearby Android devices.".to_string()
+                    }
                     _ => "Browser and QR sharing only.".to_string(),
                 }
             } else {
@@ -654,6 +652,25 @@ fn idle_share_card(s: &State, t: &Palette) -> El {
                     .child(text(detail).font(sans(11.0, 500.0)).color(t.muted).wrap()),
             )
     };
+    let mut bullets = col().gap(9.0).pt(2.0).child(bullet(
+        "QR + browser for anything",
+        "Scan with a phone camera — no app on the remote device.",
+    ));
+    if s.quick_share && !s.read_only {
+        bullets = bullets.child(bullet(
+            "Native Android Quick Share",
+            "Receive files from the share sheet (auto-accepted) and send files back to nearby phones.",
+        ));
+    } else {
+        bullets = bullets.child(bullet(
+            "Quick Share is off",
+            "Turn it on in Settings to receive from and send to nearby Android devices.",
+        ));
+    }
+    bullets = bullets.child(bullet(
+        "Works offline",
+        "A normal LAN, a phone hotspot, or this computer's Internet Sharing.",
+    ));
     card(
         "share-card",
         t,
@@ -669,21 +686,7 @@ fn idle_share_card(s: &State, t: &Palette) -> El {
             .font(sans(12.5, 500.0))
             .color(t.muted)
             .wrap(),
-            col()
-                .gap(9.0)
-                .pt(2.0)
-                .child(bullet(
-                    "QR + browser for anything",
-                    "Scan with a phone camera — no app on the remote device.",
-                ))
-                .child(bullet(
-                    "Native Android Quick Share",
-                    "Receive from the share sheet and send back to nearby phones.",
-                ))
-                .child(bullet(
-                    "Works offline",
-                    "A normal LAN, a phone hotspot, or this computer's Internet Sharing.",
-                )),
+            bullets,
             row().gap(9.0).pt(2.0).child(button(
                 "idle-start",
                 start_label,
@@ -709,30 +712,49 @@ fn active_share_card(s: &State, info: &lanslice::session::ShareInfo, t: &Palette
     let qr_box = if let Some(img) = &s.qr_image {
         if img.size().is_some() {
             qr_box.child(
-                el()
-                    .key("qr-image")
+                el().key("qr-image")
                     .w_full()
                     .h_full()
                     .pixels(img.pixels())
                     .radius(10.0),
             )
+        } else if s.qr_settled {
+            qr_box.child(
+                text("Couldn't render the QR code")
+                    .font(sans(10.5, 600.0))
+                    .color(t.red)
+                    .wrap(),
+            )
         } else {
             qr_box.child(text("Rendering QR…").font(sans(11.0, 500.0)).color(t.muted))
         }
+    } else if s.qr_settled {
+        qr_box.child(
+            text("Couldn't render the QR code")
+                .font(sans(10.5, 600.0))
+                .color(t.red)
+                .wrap(),
+        )
     } else {
         qr_box.child(text("Rendering QR…").font(sans(11.0, 500.0)).color(t.muted))
     };
 
     let url = info.url.clone();
     let open_url = info.url.clone();
-    let root = info.root.clone();
     let actions = row()
         .gap(8.0)
         .flex_wrap()
-        .child(button("copy-link", "Copy link", Btn::Primary, true, 38.0, move |s, tx| {
-            tx.copy(url.clone());
-            s.copy_status = Some("Link copied to clipboard".to_string());
-        }))
+        .child(button(
+            "copy-link",
+            "Copy link",
+            Btn::Primary,
+            true,
+            38.0,
+            move |s, tx| {
+                tx.copy(url.clone());
+                s.copy_status = Some("Link copied to clipboard".to_string());
+            },
+        ))
         .child(button(
             "open-browser",
             "Open in browser",
@@ -742,18 +764,6 @@ fn active_share_card(s: &State, info: &lanslice::session::ShareInfo, t: &Palette
             move |s, tx| {
                 if let Err(e) = tx.open_url(&open_url) {
                     s.banner = Some(Banner::error(format!("Could not open the browser: {e}")));
-                }
-            },
-        ))
-        .child(button(
-            "reveal-folder",
-            "Reveal folder",
-            Btn::Ghost,
-            true,
-            38.0,
-            move |s, tx| {
-                if let Err(e) = tx.reveal_path(&root) {
-                    s.banner = Some(Banner::error(format!("Could not reveal the folder: {e}")));
                 }
             },
         ));
@@ -798,7 +808,7 @@ fn active_share_card(s: &State, info: &lanslice::session::ShareInfo, t: &Palette
             .items_center()
             .child(el().size(7.0, 7.0).radius(3.5).fill(t.green))
             .child(
-                text("Quick Share ready — Android can send from its share sheet.")
+                text("Quick Share ready — nearby Android devices can send files here; incoming transfers are accepted automatically.")
                     .font(sans(11.5, 550.0))
                     .color(t.green_dark)
                     .wrap(),
@@ -831,16 +841,31 @@ fn active_share_card(s: &State, info: &lanslice::session::ShareInfo, t: &Palette
             .items_center()
             .child(text(via).font(mono(10.5, 500.0)).color(t.muted))
             .child(el().size(3.0, 3.0).radius(1.5).fill(t.muted.alpha(0.5)))
-            .child(text(format!("port {}", info.port)).font(mono(10.5, 500.0)).color(t.muted))
+            .child(
+                text(format!("port {}", info.port))
+                    .font(mono(10.5, 500.0))
+                    .color(t.muted),
+            )
             .children(info.read_only.then(|| {
-                row().ml(4.0).child(chip("Read-only", t.amber, t.amber_soft, None))
+                row()
+                    .ml(4.0)
+                    .child(chip("Read-only", t.amber, t.amber_soft, None))
             })),
     );
 
     let mut children = vec![
         card_head(
             "Scan to open",
-            Some(chip(if info.quick_ready { "Browser + Quick Share" } else { "Browser only" }, t.green_dark, t.green_soft, Some(t.green))),
+            Some(chip(
+                if info.quick_ready {
+                    "Browser + Quick Share"
+                } else {
+                    "Browser only"
+                },
+                t.green_dark,
+                t.green_soft,
+                Some(t.green),
+            )),
             t,
         ),
         row().gap(16.0).items_start().child(qr_box).child(details),
@@ -870,11 +895,25 @@ fn files_card(s: &State, t: &Palette) -> El {
     } else {
         format!("{count} items")
     };
-    let mut head_right = row().gap(8.0).items_center().child(chip(
-        &count_label,
-        t.muted,
-        t.row_bg,
-        None,
+    let mut head_right =
+        row()
+            .gap(8.0)
+            .items_center()
+            .child(chip(&count_label, t.muted, t.row_bg, None));
+    let reveal_root = s.active_root();
+    let can_reveal =
+        s.sharing.is_some() || (!reveal_root.as_os_str().is_empty() && reveal_root.exists());
+    head_right = head_right.child(button(
+        "reveal-folder",
+        "Reveal",
+        Btn::Ghost,
+        can_reveal,
+        30.0,
+        move |s, tx| {
+            if let Err(e) = tx.reveal_path(&reveal_root) {
+                s.banner = Some(Banner::error(format!("Could not reveal the folder: {e}")));
+            }
+        },
     ));
     head_right = head_right.child(button(
         "refresh-files",
@@ -897,7 +936,11 @@ fn files_card(s: &State, t: &Palette) -> El {
                 .radius(14.0)
                 .fill(t.row_bg)
                 .items_center()
-                .child(text("This folder is empty").font(sans(13.0, 650.0)).color(t.text))
+                .child(
+                    text("This folder is empty")
+                        .font(sans(13.0, 650.0))
+                        .color(t.text),
+                )
                 .child(
                     text("Files uploaded from a phone or sent with Quick Share will appear here.")
                         .font(sans(11.0, 500.0))
@@ -930,7 +973,9 @@ fn files_card(s: &State, t: &Palette) -> El {
         vec![
             card_head("In this folder", Some(head_right), t),
             body,
-            text(hint).font(sans(10.5, 500.0)).color(t.muted.alpha(0.85)),
+            text(hint)
+                .font(sans(10.5, 500.0))
+                .color(t.muted.alpha(0.85)),
         ],
     )
 }
@@ -944,14 +989,20 @@ fn file_category(name: &str, is_dir: bool, t: &Palette) -> (Color, Color, String
         .map(|(_, e)| e.to_ascii_uppercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_default();
-    let tag = if ext.len() > 3 { ext[..3].to_string() } else if ext.is_empty() { "FILE".to_string() } else { ext.clone() };
+    let tag = if ext.is_empty() {
+        "FILE".to_string()
+    } else {
+        ext.chars().take(3).collect::<String>()
+    };
     let (fg, bg) = match ext.as_str() {
-        "JPG" | "JPEG" | "PNG" | "HEIC" | "GIF" | "WEBP" | "SVG" => (Color::srgb(0x1F6F6B), Color::srgb(0xDDF0EE)),
+        "JPG" | "JPEG" | "PNG" | "HEIC" | "GIF" | "WEBP" | "SVG" => {
+            (Color::srgb(0x1F6F6B), Color::srgb(0xDDF0EE))
+        }
         "PDF" => (Color::srgb(0xB23A2A), Color::srgb(0xF9E2DC)),
         "ZIP" | "TAR" | "GZ" | "7Z" | "RAR" => (Color::srgb(0x8A5A12), Color::srgb(0xF8EBCF)),
         "MP4" | "MOV" | "MKV" | "WEBM" => (Color::srgb(0x8A3B6B), Color::srgb(0xF4E0EC)),
         "MP3" | "WAV" | "M4A" | "FLAC" | "OGG" => (Color::srgb(0x5A4A9E), Color::srgb(0xE8E4F7)),
-        "MD" | "TXT" | "PDF2" => (Color::srgb(0x3E5F8A), Color::srgb(0xE1EAF4)),
+        "MD" | "TXT" => (Color::srgb(0x3E5F8A), Color::srgb(0xE1EAF4)),
         _ => (t.muted, t.code_bg),
     };
     (fg, bg, tag)
@@ -974,8 +1025,7 @@ fn file_row(item: &lanslice::session::FolderItem, t: &Palette) -> El {
         .items_center()
         .fill(t.row_bg)
         .child(
-            el()
-                .size(32.0, 32.0)
+            el().size(32.0, 32.0)
                 .radius(9.0)
                 .fill(bg)
                 .center()
@@ -1034,11 +1084,10 @@ fn settings_card(s: &State, t: &Palette) -> El {
     };
 
     let folder_name = {
-        let folder = s.folder.trim();
-        if folder.is_empty() {
+        if s.folder.trim().is_empty() {
             "No folder selected".to_string()
         } else {
-            PathBuf::from(folder)
+            PathBuf::from(&s.folder)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|n| !n.is_empty())
@@ -1047,11 +1096,10 @@ fn settings_card(s: &State, t: &Palette) -> El {
         }
     };
     let folder_detail = {
-        let folder = s.folder.trim();
-        if folder.is_empty() {
+        if s.folder.trim().is_empty() {
             "Choose a folder to share".to_string()
         } else {
-            display_path(&PathBuf::from(folder))
+            display_path(&PathBuf::from(&s.folder))
         }
     };
     let folder_row = row()
@@ -1062,8 +1110,7 @@ fn settings_card(s: &State, t: &Palette) -> El {
         .items_center()
         .fill(t.row_bg)
         .child(
-            el()
-                .size(32.0, 32.0)
+            el().size(32.0, 32.0)
                 .radius(9.0)
                 .fill(t.orange_soft)
                 .center()
@@ -1108,10 +1155,11 @@ fn settings_card(s: &State, t: &Palette) -> El {
         &mut s.device_input
     });
 
-    let port_input = input_box(&s.port_input, "port", "Port", "Auto", t).on_edit(|s: &mut State| {
-        s.dirty = true;
-        &mut s.port_input
-    });
+    let port_input =
+        input_box(&s.port_input, "port", "Port", "Auto", t).on_edit(|s: &mut State| {
+            s.dirty = true;
+            &mut s.port_input
+        });
     let limit_input = input_box(
         &s.limit_input,
         "max-upload",
@@ -1127,7 +1175,7 @@ fn settings_card(s: &State, t: &Palette) -> El {
     let quick_subtitle = if s.read_only {
         "Off while read-only is on"
     } else {
-        "Nearby Android receive and send"
+        "Receive (auto-accepted) and send nearby"
     };
 
     card(
@@ -1294,8 +1342,16 @@ fn devices_block(s: &State, t: &Palette) -> El {
                     "bluetooth" => "Bluetooth",
                     _ => "LAN",
                 };
-                let kind_fg = if device.kind == "qr" { t.orange_dark } else { t.muted };
-                let kind_bg = if device.kind == "qr" { t.orange_soft } else { t.code_bg };
+                let kind_fg = if device.kind == "qr" {
+                    t.orange_dark
+                } else {
+                    t.muted
+                };
+                let kind_bg = if device.kind == "qr" {
+                    t.orange_soft
+                } else {
+                    t.code_bg
+                };
                 let row_el = row()
                     .key(format!("device-{}", device.id))
                     .w_full()
@@ -1305,7 +1361,10 @@ fn devices_block(s: &State, t: &Palette) -> El {
                     .radius(11.0)
                     .items_center()
                     .fill(if selected { t.orange_soft } else { t.row_bg })
-                    .border(if selected { 1.5 } else { 1.0 }, if selected { t.orange } else { t.card_border })
+                    .border(
+                        if selected { 1.5 } else { 1.0 },
+                        if selected { t.orange } else { t.card_border },
+                    )
                     .role("radio")
                     .label(format!("Send to {}", device.name))
                     .checked(selected)
@@ -1317,8 +1376,7 @@ fn devices_block(s: &State, t: &Palette) -> El {
                         s.send_error = None;
                     })
                     .child(
-                        el()
-                            .size(22.0, 22.0)
+                        el().size(22.0, 22.0)
                             .radius(11.0)
                             .fill(if selected { t.orange } else { t.card })
                             .border(1.0, if selected { t.orange } else { t.card_border })
@@ -1339,7 +1397,7 @@ fn devices_block(s: &State, t: &Palette) -> El {
             block = block.child(list);
         }
 
-        if let Some(url) = &s.quick_state.qr_url {
+        if s.quick_state.qr_url.is_some() {
             let qr = qr_thumb(s, t, 122.0);
             block = block.child(
                 row()
@@ -1374,13 +1432,16 @@ fn devices_block(s: &State, t: &Palette) -> El {
                             ),
                     ),
             );
-            let _ = url;
         }
 
         let mut actions = row().gap(8.0);
         actions = actions.child(button(
             "quick-show-qr",
-            if s.quick_state.qr_url.is_some() { "New QR code" } else { "Show QR code" },
+            if s.quick_state.qr_url.is_some() {
+                "New QR code"
+            } else {
+                "Show QR code"
+            },
             Btn::Secondary,
             s.quick_pending.is_none(),
             34.0,
@@ -1430,10 +1491,20 @@ fn qr_thumb(s: &State, t: &Palette, size: f32) -> El {
     if s.quick_qr_url.is_some() {
         if let Some(img) = &s.quick_qr_image {
             if img.size().is_some() {
-                return base.child(el().key("quick-qr-img").w_full().h_full().pixels(img.pixels()).radius(8.0));
+                return base.child(
+                    el().key("quick-qr-img")
+                        .w_full()
+                        .h_full()
+                        .pixels(img.pixels())
+                        .radius(8.0),
+                );
             }
         }
-        base.child(text("Rendering…").font(sans(9.5, 500.0)).color(t.muted))
+        if s.quick_qr_settled {
+            base.child(text("QR failed").font(sans(9.5, 600.0)).color(t.red).wrap())
+        } else {
+            base.child(text("Rendering…").font(sans(9.5, 500.0)).color(t.muted))
+        }
     } else {
         base
     }
@@ -1466,14 +1537,40 @@ fn outbox_block(s: &State, t: &Palette) -> El {
                 .color(t.muted),
         );
     } else {
+        let editing_locked = s.quick_pending == Some(QuickPending::Send);
         let mut list = col().gap(5.0);
         for (idx, path) in s.send_files.iter().enumerate() {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let size = s.send_sizes.get(path).copied().unwrap_or(0);
             let (fg, bg, tag) = file_category(&name, false, t);
+            let remove = if editing_locked {
+                el().key(format!("remove-send-file-{idx}"))
+                    .size(26.0, 26.0)
+                    .center()
+                    .disabled(true)
+                    .child(text("×").font(sans(15.0, 600.0)).color(t.muted.alpha(0.35)))
+            } else {
+                el().key(format!("remove-send-file-{idx}"))
+                    .role("button")
+                    .label(format!("Remove {name} from files to send"))
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .size(26.0, 26.0)
+                    .radius(13.0)
+                    .center()
+                    .hover(t.press)
+                    .on_press(move |s: &mut State| {
+                        if idx < s.send_files.len() {
+                            let removed = s.send_files.remove(idx);
+                            s.send_sizes.remove(&removed);
+                        }
+                        s.send_error = None;
+                    })
+                    .child(text("×").font(sans(15.0, 600.0)).color(t.muted))
+            };
             list = list.child(
                 row()
                     .key(format!("send-file-{idx}"))
@@ -1485,8 +1582,7 @@ fn outbox_block(s: &State, t: &Palette) -> El {
                     .items_center()
                     .fill(t.row_bg)
                     .child(
-                        el()
-                            .size(26.0, 26.0)
+                        el().size(26.0, 26.0)
                             .radius(8.0)
                             .fill(bg)
                             .center()
@@ -1500,25 +1596,7 @@ fn outbox_block(s: &State, t: &Palette) -> El {
                             .truncate(),
                     )
                     .child(text(human_size(size)).font(mono(9.0, 500.0)).color(t.muted))
-                    .child(
-                        el()
-                            .key(format!("remove-send-file-{idx}"))
-                            .role("button")
-                            .label(format!("Remove {name} from files to send"))
-                            .focusable(true)
-                            .cursor(Cursor::Pointer)
-                            .size(26.0, 26.0)
-                            .radius(13.0)
-                            .center()
-                            .hover(t.press)
-                            .on_press(move |s: &mut State| {
-                                if idx < s.send_files.len() {
-                                    s.send_files.remove(idx);
-                                }
-                                s.send_error = None;
-                            })
-                            .child(text("×").font(sans(15.0, 600.0)).color(t.muted)),
-                    ),
+                    .child(remove),
             );
         }
         block = block.child(
@@ -1549,7 +1627,7 @@ fn outbox_block(s: &State, t: &Palette) -> El {
                 "quick-choose-files",
                 "Choose files…",
                 Btn::Secondary,
-                true,
+                s.quick_pending != Some(QuickPending::Send),
                 36.0,
                 quick_choose_files,
             ))
@@ -1609,12 +1687,15 @@ fn transfer_panel(s: &State, tr: &TransferView, t: &Palette) -> El {
             .gap(10.0)
             .items_center()
             .child(
-                el()
-                    .size(32.0, 32.0)
+                el().size(32.0, 32.0)
                     .radius(9.0)
                     .fill(if tr.ok { t.green_soft } else { t.orange_soft })
                     .center()
-                    .child(text("QS").font(mono(10.0, 750.0)).color(if tr.ok { t.green_dark } else { t.orange_dark })),
+                    .child(text("QS").font(mono(10.0, 750.0)).color(if tr.ok {
+                        t.green_dark
+                    } else {
+                        t.orange_dark
+                    })),
             )
             .child(
                 col()
@@ -1659,15 +1740,25 @@ fn transfer_panel(s: &State, tr: &TransferView, t: &Palette) -> El {
         }
     }
 
-    let bar_fg = if tr.ok { t.green } else if tr.done { t.muted } else { t.orange };
-    let bar = el().key("transfer-bar").h(8.0).radius(4.0).w_frac(frac).fill(bar_fg);
+    let bar_fg = if tr.ok {
+        t.green
+    } else if tr.done {
+        t.muted
+    } else {
+        t.orange
+    };
+    let bar = el()
+        .key("transfer-bar")
+        .h(8.0)
+        .radius(4.0)
+        .w_frac(frac)
+        .fill(bar_fg);
     panel = panel.child(
         col()
             .w_full()
             .gap(5.0)
             .child(
-                el()
-                    .key("transfer-track")
+                el().key("transfer-track")
                     .w_full()
                     .h(8.0)
                     .radius(4.0)
@@ -1710,7 +1801,11 @@ fn transfer_panel(s: &State, tr: &TransferView, t: &Palette) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
-                .child(text(human_size(file.size)).font(mono(9.5, 500.0)).color(t.muted)),
+                .child(
+                    text(human_size(file.size))
+                        .font(mono(9.5, 500.0))
+                        .color(t.muted),
+                ),
         );
     }
     panel = panel.child(
@@ -1738,37 +1833,53 @@ fn transfer_panel(s: &State, tr: &TransferView, t: &Palette) -> El {
         } else if tr.state == "cancelled" {
             ("Transfer cancelled.".to_string(), t.muted, t.row_bg)
         } else {
-            ("The transfer did not finish.".to_string(), t.red, t.red_soft)
+            (
+                "The transfer did not finish.".to_string(),
+                t.red,
+                t.red_soft,
+            )
         };
         panel = panel.child(notice(msg, fg, bg, t));
-        panel = panel.child(
-            row().w_full().justify_end().child(button(
-                "quick-send-more",
-                "Send more",
-                Btn::Secondary,
-                s.quick_pending.is_none(),
-                34.0,
-                |s, _| quick_discover(s, false),
-            )),
-        );
+        panel = panel.child(row().w_full().justify_end().child(button(
+            "quick-send-more",
+            "Send more",
+            Btn::Secondary,
+            s.quick_pending.is_none(),
+            34.0,
+            |s, _| quick_discover(s, false),
+        )));
     } else {
         let cancelling = tr.state == "cancelling" || s.quick_pending == Some(QuickPending::Cancel);
-        panel = panel.child(
-            row().w_full().justify_end().child(button(
-                "quick-cancel",
-                if cancelling { "Cancelling…" } else { "Cancel" },
-                Btn::Danger,
-                !cancelling,
-                34.0,
-                |s, _| quick_cancel(s),
-            )),
-        );
+        panel = panel.child(row().w_full().justify_end().child(button(
+            "quick-cancel",
+            if cancelling {
+                "Cancelling…"
+            } else {
+                "Cancel"
+            },
+            Btn::Danger,
+            !cancelling,
+            34.0,
+            |s, _| quick_cancel(s),
+        )));
     }
     panel
 }
 
-// Keep the compiler honest about the path helper used only in tests.
-#[allow(dead_code)]
-fn _path_text(path: &std::path::Path) -> String {
-    display_path(path)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_category_handles_unicode_and_missing_extensions() {
+        let t = palette();
+        let (_, _, tag) = file_category("photo.éé", false, &t);
+        assert_eq!(tag.chars().count(), 2);
+        let (_, _, tag) = file_category("README", false, &t);
+        assert_eq!(tag, "FILE");
+        let (_, _, tag) = file_category("backup.tar.gz", false, &t);
+        assert_eq!(tag, "GZ");
+        let (_, _, tag) = file_category("Anything", true, &t);
+        assert_eq!(tag, "DIR");
+    }
 }
