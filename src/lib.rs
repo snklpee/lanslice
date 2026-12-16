@@ -10,6 +10,7 @@ pub mod cli;
 pub mod net;
 pub mod qr;
 pub mod quick;
+pub mod session;
 pub mod term;
 pub mod util;
 pub mod web;

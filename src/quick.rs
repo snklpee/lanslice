@@ -143,46 +143,46 @@ impl QuickReceiver {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeviceView {
-    id: String,
-    name: String,
-    label: String,
-    kind: &'static str,
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub kind: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TransferFileView {
-    path: String,
-    name: String,
-    size: u64,
+pub struct TransferFileView {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TransferView {
-    id: String,
-    device_name: String,
-    label: String,
-    state: &'static str,
-    done: bool,
-    ok: bool,
-    pin: Option<String>,
-    files: Vec<TransferFileView>,
-    total_bytes: u64,
-    sent_bytes: u64,
-    error: Option<String>,
+pub struct TransferView {
+    pub id: String,
+    pub device_name: String,
+    pub label: String,
+    pub state: &'static str,
+    pub done: bool,
+    pub ok: bool,
+    pub pin: Option<String>,
+    pub files: Vec<TransferFileView>,
+    pub total_bytes: u64,
+    pub sent_bytes: u64,
+    pub error: Option<String>,
 }
 
 /// JSON state returned by the `/api/quick/*` endpoints.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickStateView {
-    available: bool,
-    discovering: bool,
-    qr_url: Option<String>,
-    devices: Vec<DeviceView>,
-    transfer: Option<TransferView>,
+    pub available: bool,
+    pub discovering: bool,
+    pub qr_url: Option<String>,
+    pub devices: Vec<DeviceView>,
+    pub transfer: Option<TransferView>,
 }
 
 impl QuickStateView {
