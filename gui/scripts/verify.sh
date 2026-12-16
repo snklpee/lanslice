@@ -47,3 +47,8 @@ file "$OUT_DIR/gui-idle-hover.png"
 run "$BIN" --snap "$OUT_DIR/gui-idle-drag-hover.png" --scene idle \
   --script gui/scripts/drag-hover.json --at 0.6 --settle
 file "$OUT_DIR/gui-idle-drag-hover.png"
+
+# Native app-menu Settings item (macOS menu bar) opens the same sheet.
+run "$BIN" --snap "$OUT_DIR/gui-menu-settings.png" --scene idle \
+  --script gui/scripts/menu-settings.json --at 0.6 --settle
+file "$OUT_DIR/gui-menu-settings.png"

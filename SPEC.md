@@ -128,8 +128,10 @@ definitions):
   entire top edge moves the window, and vertically centres a compact 24 px mark
   + `lanslice` wordmark, the three tabs — `Send files` (default), `Share link`,
   and `Activity` — the status chip (`Sharing`, `Sending`, `Quick Share on`,
-  `Idle`), Settings gear, and guide `?` on the same line as the macOS traffic
-  lights (leading inset = chrome inset + 14). Active tab owns the main surface;
+  `Idle`), and guide `?` on the same line as the macOS traffic lights (leading
+  inset = chrome inset + 14). On macOS, Settings lives in the application menu
+  as `Settings…` with `⌘,` (no header gear); other platforms keep the header
+  gear. Active tab owns the main surface;
   no permanent settings card, hero, or footer. Settings and onboarding are
   modal overlays over a scrim with focus trapping. The Send dropzone uses a
   warm orange-tinted hover fill, not the page-adjacent neutral hover colour.
@@ -193,7 +195,9 @@ definitions):
 - Run on macOS with `bash gui/scripts/bundle-macos.sh` to build and open
   `dist/Lanslice.app` (Info.plist, `gui/icon.icns`, ad-hoc signature; requires
   `protoc` in `PATH` and one network fetch of the pinned Rune git dependency).
-  `cargo run -p lanslice-gui` remains available for development.
+  `cargo run -p lanslice-gui` remains available for development. The macOS app
+  menu registers `Settings…` (`id: settings`, key equivalent `⌘,`); choosing it
+  while the guide is open dismisses the guide before opening the sheet.
 - Performance: dependency crates are optimized even in the dev profile; the
   release `.app` is recommended for transfers. The web server sets
   `TCP_NODELAY`, streams downloads in 256 KiB chunks, and buffers uploads in

@@ -9,7 +9,7 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 - **Header (44 high):**
   - Left: compact logo mark (24×24) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs.
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
-  - Right: status chip, settings gear icon (36×36), guide `?` icon (36×36). Icon buttons are focusable with accessible labels.
+  - Right: status chip and guide `?` icon (36×36, focusable with accessible label). On macOS, **Settings…** (`⌘,`) is a native item in the application menu (after About) and there is **no gear in the header**; non-macOS builds keep a 36×36 settings gear in the header.
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
 - **Status chip priority:** `Sharing` (green, link active) → `Sending` (orange, Quick Share transfer active without a link) → `Quick Share on` (amber, send-only engine active without a link) → `Idle` (gray, no engine).
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
@@ -139,7 +139,8 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 | Control | Tooltip copy | Shortcut | Where shown |
 | --- | --- | --- | --- |
-| Settings gear | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| Settings gear (non-macOS) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet, dismissing the guide first if it is open |
 | Guide `?` | `Quick guide (⌘?)` | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | `Port` field | `Leave blank for a random free port` | — | Settings |
 | `Upload limit per file` field | `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.` | — | Settings |
@@ -166,7 +167,7 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 **Shortcut resolution rules**
 
-- `⌘,` opens Settings; `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
+- `⌘,` opens Settings (macOS app menu item or non-macOS gear); `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
 - While Settings or Onboarding is open, only `Esc`, dialog buttons, and standard Enter/click activation work; page shortcuts are suppressed.
 - `⌘↩` activates the visible primary action: **Send** on Send files only when a valid selection exists (≥1 staged file, a selected device, no active/pending transfer); otherwise **Start sharing / Stop sharing** on Share link. It is a no-op when that primary is disabled (including Send files without a valid selection) or on Activity; it never triggers a hidden action from another tab.
 - `⌘O` works only on Send files when not transferring and below 200 files. `⌘D` works only on Send files when ≥1 file exists, Quick Share is available, and no transfer is active; it starts the send-only engine if needed.

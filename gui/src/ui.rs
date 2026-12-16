@@ -724,17 +724,35 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
         24.0
     };
     let height = insets.height.max(HEADER_HEIGHT);
-    let gear = with_help(
-        icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
-        "Settings",
-        Some(Key::Comma),
-    );
+    // macOS puts Settings… in the application menu (⌘,); other platforms
+    // keep the gear in the header because they have no global app menu.
+    let gear = if cfg!(target_os = "macos") {
+        None
+    } else {
+        Some(with_help(
+            icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
+            "Settings",
+            Some(Key::Comma),
+        ))
+    };
     let guide = with_help(
         icon_button("guide-button", "Quick guide", t, open_onboarding)
             .child(text("?").font(sans(15.0, 750.0)).color(t.text)),
         "Quick guide",
         Some(Key::Question),
     );
+    let mut actions = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .justify_end()
+        .gap(8.0)
+        .child(header_status(s, t));
+    if let Some(gear) = gear {
+        actions = actions.child(gear);
+    }
+    actions = actions.child(guide);
+
     row()
         .key("header")
         .w_full()
@@ -747,17 +765,7 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.6))
         .child(row().grow(1.0).min_w(0.0).items_center().child(brand(t)))
         .child(tabs(s, t))
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .justify_end()
-                .gap(8.0)
-                .child(header_status(s, t))
-                .child(gear)
-                .child(guide),
-        )
+        .child(actions)
 }
 
 // ---------------------------------------------------------------------------

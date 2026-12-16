@@ -82,6 +82,8 @@ open dist/Lanslice.app
 should report `Lanslice`, `dev.lanslice.gui`, and the app bundle path.
 
 Settings live at `~/Library/Application Support/lanslice/gui-settings.json`.
+The app menu (bold **Lanslice** menu) exposes **Settings…** (`⌘,`) directly
+under About; the header shows only the status chip and guide `?`.
 
 ## 5. Limitations
 

@@ -32,9 +32,11 @@ The GUI is currently verified on macOS only. Linux and Windows are untested.
 The 44 px header is the integrated titlebar: it starts at the top edge, is
 draggable across its full width (including the empty space around the traffic
 lights), and lines up the compact `lanslice` logo, the three tabs — **Send
-files** (default), **Share link**, and **Activity** — and the right-side status
-chip, **Settings** gear, and guide `?` button on the same horizontal line as
-the macOS traffic lights. The status chip shows `Sharing`, `Sending`,
+files** (default), **Share link**, and **Activity** — the right-side status
+chip, and the guide `?` button on the same horizontal line as the macOS traffic
+lights. On macOS, **Settings…** (`⌘,`) is in the app menu
+(**Lanslice ▸ Settings…**); non-macOS builds keep the header gear. The status
+chip shows `Sharing`, `Sending`,
 `Quick Share on`, or `Idle`. There is no permanent settings card or hero; the
 active tab owns the window, and Settings and the guide open as modal overlays
 over a scrim.
@@ -128,7 +130,8 @@ always starts at step 1 and shows **Done** on the final step.
 
 ### Settings sheet
 
-The header gear (⌘,) opens a centred modal sheet with auto-saving fields and a
+On macOS, choose **Lanslice ▸ Settings…** (or press ⌘,); other platforms use
+the header gear. It opens a centred modal sheet with auto-saving fields and a
 **Done** footer. Changes apply the next time sharing starts; while sharing, the
 sheet shows an `Applies next start` chip. Sections:
 
@@ -150,7 +153,7 @@ builds, use `Ctrl` in place of `⌘`.
 
 | Action | Shortcut | Where |
 | --- | --- | --- |
-| Open Settings | `⌘,` | Header, all tabs |
+| Open Settings | `⌘,` | macOS app menu (`Lanslice ▸ Settings…`); header gear on other platforms |
 | Open the guide | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | Add files | `⌘O` | Send files, when not transferring and below 200 files |
 | Find nearby devices | `⌘D` | Send files, with staged files and Quick Share available |

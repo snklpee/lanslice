@@ -542,6 +542,30 @@ pub fn open_settings(s: &mut State) {
     s.settings_open = true;
 }
 
+/// macOS app-menu entry for Settings. If the guide is open, finish it first so
+/// the two modal overlays can never stack.
+fn open_settings_from_menu(s: &mut State, _tx: &mut Tx) {
+    if s.onboarding.is_some() {
+        dismiss_onboarding(s);
+    }
+    open_settings(s);
+}
+
+/// Native menu items. On macOS, Settings lives in the application menu with
+/// the standard ⌘, shortcut instead of a gear in the titlebar.
+fn native_menu_items() -> Vec<rune::MenuItem<State>> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![rune::MenuItem::new("Settings…", open_settings_from_menu)
+            .id("settings")
+            .key_equivalent("cmd+,".parse().expect("valid cmd+, shortcut"))]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
 pub fn close_settings(s: &mut State) {
     s.settings_open = false;
 }
@@ -1882,10 +1906,13 @@ fn main() {
     };
     spec.min_size = Some((900.0, 640.0));
     rune::prewarm_gpu();
-    rune::App::new(spec)
+    let mut app = rune::App::new(spec)
         .titlebar(rune::Titlebar::new(44.0))
-        .on_key_capture(keys)
-        .run();
+        .on_key_capture(keys);
+    for item in native_menu_items() {
+        app = app.menu_item(item);
+    }
+    app.run();
 }
 
 #[cfg(test)]
@@ -2098,6 +2125,36 @@ mod tests {
         assert!(s.send_notice.is_none());
         assert!(s.copy_status.is_none());
         assert!(!s.reset_confirm);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_menu_exposes_settings_with_command_comma() {
+        let items = native_menu_items();
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.item_id(), "settings");
+        assert_eq!(item.title(), "Settings…");
+        assert!(matches!(item.location(), rune::MenuLocation::App));
+        let shortcut = item
+            .key_equivalent_shortcut()
+            .expect("Settings should have a key equivalent");
+        assert_eq!(shortcut.to_string(), "super+comma");
+
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let mut tx = Tx::default();
+        assert!(item.invoke(&mut s, &mut tx));
+        assert!(s.settings_open);
+        s.settings_open = false;
+
+        // Choosing Settings while the guide is open dismisses the guide first
+        // so the two overlays never stack.
+        scene_onboarding(&mut s);
+        assert!(item.invoke(&mut s, &mut tx));
+        assert!(s.settings_open);
+        assert!(s.onboarding.is_none());
+        assert!(s.onboarded);
     }
 
     #[test]

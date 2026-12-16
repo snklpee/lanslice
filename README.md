@@ -141,7 +141,8 @@ with [Rune](https://github.com/anomalyco/rune) (MIT; see
 What it does:
 
 - **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
-  with a header status chip, Settings gear, and guide `?` button.
+  with a header status chip and guide `?` button. On macOS, **Settings…**
+  (`⌘,`) lives in the app menu; other platforms keep the header gear.
 - **File-first Quick Share** — drop or pick arbitrary files from anywhere on
   disk (up to 200), discover nearby Android devices or show a QR code, pick a
   device, and send. No shared folder or active link is needed; sending starts a
@@ -158,14 +159,15 @@ What it does:
   files, direction breakdown, a 60-second speed chart, and a newest-first
   history with a two-click reset.
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
-  from `?` or ⌘?) and a gear-opened Settings sheet for shared folder, port,
+  from `?` or ⌘?) and a Settings sheet (`Lanslice ▸ Settings…` on macOS, gear
+  elsewhere) for shared folder, port,
   upload limit, hidden files, read-only, Quick Share toggle, and device name.
   Settings save automatically and apply the next time sharing starts; the
   settings JSON includes an `onboarded` flag at
   `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
   `%APPDATA%\lanslice\gui-settings.json` on Windows.
-- **Tooltips and shortcuts** — `⌘,` Settings, `⌘?` guide, `⌘O` add files,
+- **Tooltips and shortcuts** — `⌘,` Settings (app menu on macOS), `⌘?` guide, `⌘O` add files,
   `⌘D` find devices, `⌘↩` primary action, `⌘C` copy link, `⌘R` refresh folder
   list, and `Esc` to close dialogs or cancel reset. In read-only mode browser
   uploads and Quick Share are disabled.
