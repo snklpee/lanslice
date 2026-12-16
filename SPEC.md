@@ -114,6 +114,50 @@ All responses get: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-refer
 `X-Frame-Options: DENY`, `Cache-Control: no-store`, CSP
 `default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
 
+## GUI (Rune)
+
+Workspace member `gui/` (`lanslice-gui`, GPL-3.0-only) is an optional native
+desktop control panel built on Rune, pinned to git rev
+`631845a64340073d0e45659867c8673816e50579` (MIT; see `THIRD_PARTY.md`).
+
+Feature contract:
+
+- **Settings**: folder selection via native folder dialog; persisted in
+  `gui-settings.json` at the platform config path
+  (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
+  `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
+  `%APPDATA%\lanslice\gui-settings.json` on Windows). Fields: shared folder,
+  Quick Share device name, port, per-file upload limit, read-only, include
+  hidden, Quick Share toggle. Changes in Settings apply on the next Start.
+- **Start/Stop sharing**: drives the same lanslice share session as the CLI.
+  While sharing: QR code + URL with Copy link / Open in browser / Reveal
+  folder, and a live listing of the shared folder.
+- **Quick Share send card**: discover devices / show QR, device list, stage
+  files, transfer PIN, progress, cancel.
+- **Read-only** disables uploads and Quick Share (including the send card and
+  incoming receives). Incoming Quick Share transfers are auto-accepted in the
+  GUI.
+- Run with `cargo run -p lanslice-gui` (requires `protoc` in `PATH` and one
+  network fetch of the pinned Rune git dependency).
+- Headless snapshots: `cargo run -p lanslice-gui -- --snap out.png --scene
+  idle|sharing|send`.
+- Honest limits: real-device Quick Share transfer is unverified on hardware;
+  the GUI is unverified on Linux and Windows.
+
+Crate layout:
+
+- `gui/Cargo.toml` — package `lanslice-gui`, binary `lanslice-gui`, Rune git
+  dependency pinned by rev, depends on the root `lanslice` library.
+- `gui/src/main.rs` — app state, Rune `AppSpec`, scenes for headless snapshots,
+  command/event wiring between UI and backend.
+- `gui/src/backend.rs` — background Tokio runtime owning the share session and
+  Quick Share service.
+- `gui/src/settings.rs` — persisted `GuiSettings`, platform config path,
+  validation and conversion to `ShareSettings`.
+- `gui/src/ui.rs` — Rune view: Settings, sharing/QR/listing, and Quick Share
+  send card.
+- `gui/README.md` — standalone GUI guide.
+
 ## Files and ownership
 
 - `src/` — Rust backend/CLI (lead).

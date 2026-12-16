@@ -131,6 +131,50 @@ matches the phone), live progress, and a cancel button. Files are read from the
 shared folder only; traversal, symlinks and hidden files follow the same rules
 as downloads.
 
+## Desktop app (Rune)
+
+`lanslice-gui` is an optional native desktop control panel for people who would
+rather not use a terminal. It lives in the workspace member `gui/` and is built
+with [Rune](https://github.com/anomalyco/rune) (MIT; see
+[`THIRD_PARTY.md`](THIRD_PARTY.md)).
+
+What it does:
+
+- **Settings** — choose the shared folder with the native folder dialog, and
+  set the Quick Share device name, web port, per-file upload limit, read-only
+  mode, hidden-file visibility, and whether Quick Share is enabled. Settings are
+  saved to the platform config path (`~/Library/Application Support/lanslice/gui-settings.json`
+  on macOS, `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
+  `%APPDATA%\lanslice\gui-settings.json` on Windows) and reloaded on launch.
+- **Start / Stop sharing** — runs the same share session as the CLI. Once
+  started, the window shows the QR code and URL with **Copy link**, **Open in
+  browser**, and **Reveal folder** actions, plus a live listing of the shared
+  folder.
+- **Quick Share send** — a send card lets you discover nearby devices or show a
+  Quick Share QR code, pick a device, stage files, and follow the transfer PIN,
+  progress, and cancel action.
+- All settings changes apply the next time sharing is started. In read-only
+  mode both uploads and Quick Share are disabled. Incoming Quick Share
+  transfers are auto-accepted by the GUI.
+
+Build and run (requires `protoc` in `PATH`; the first build needs network
+access to fetch the pinned Rune git dependency):
+
+```sh
+cargo run -p lanslice-gui
+```
+
+Headless UI snapshots for visual checks:
+
+```sh
+cargo run -p lanslice-gui -- --snap out.png --scene idle
+cargo run -p lanslice-gui -- --snap out.png --scene sharing
+cargo run -p lanslice-gui -- --snap out.png --scene send
+```
+
+See [`gui/README.md`](gui/README.md) for details. The GUI is currently verified
+on macOS; Linux and Windows are untested.
+
 ## How it works
 
 ```
@@ -217,6 +261,9 @@ speak Quick Share, and the Quick Share tools are GUI-first and single-platform.
   already in the shared folder; picking arbitrary files from the host desktop
   uses `lanslice send <files>` on the CLI instead.
 - The UI is intentionally single-folder. There is no multi-root or user system.
+- The desktop GUI (`lanslice-gui`) is unverified on Linux and Windows, and real
+  device-to-device Quick Share transfers from the GUI still need a hardware
+  test on a physical Android device.
 
 ## Development
 

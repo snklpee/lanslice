@@ -27,7 +27,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --locked -p lanslice --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -43,7 +43,23 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --all-targets
+      - run: cargo test --locked -p lanslice --all-targets
+
+  gui:
+    name: gui (macos)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p lanslice-gui
+      - run: cargo clippy --locked -p lanslice-gui --all-targets -- -D warnings
+      - run: cargo test --locked -p lanslice-gui
 
   audit:
     name: licences

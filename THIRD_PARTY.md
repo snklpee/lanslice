@@ -18,6 +18,16 @@ components. All are compatible with that licence.
 - Because this dependency is GPL-3.0, `lanslice` is distributed under
   GPL-3.0-only. The full licence text is in [`LICENSE`](LICENSE).
 
+## GUI toolkit
+
+**[Rune](https://github.com/anomalyco/rune)** — pinned to commit
+`631845a64340073d0e45659867c8673816e50579` of `anomalyco/rune`.
+
+- Licence: MIT
+- Used by: the optional `lanslice-gui` workspace member (`gui/`), the native
+  desktop control panel. Not linked into the `lanslice` CLI binary.
+- MIT is compatible with the project's GPL-3.0-only licence.
+
 ## Fonts
 
 Bundled as WOFF2 in `web/assets/fonts/` and embedded into the binary.
@@ -50,6 +60,7 @@ their licences:
 | percent-encoding | MIT OR Apache-2.0 | `Content-Disposition` encoding |
 | futures-util | MIT OR Apache-2.0 | stream adapters |
 | tracing-subscriber | MIT | `--verbose` logging |
+| rune (git, see above) | MIT | optional `lanslice-gui` desktop app |
 
 Run `cargo deny check licenses` (or `cargo about`) before a release to
 regenerate this list mechanically.
