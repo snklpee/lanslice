@@ -60,6 +60,12 @@ codegen-units = 4
 opt-level = 3
 strip = true
 
+# Keep `cargo run` / debug builds usable for real transfers: optimize
+# dependencies (Quick Share crypto, protobuf, tokio, Rune) while keeping the
+# workspace crates debuggable. Release builds remain the recommended app.
+[profile.dev.package."*"]
+opt-level = 2
+
 [workspace]
 members = ["gui"]
 resolver = "2"

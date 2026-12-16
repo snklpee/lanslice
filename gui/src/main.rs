@@ -1883,7 +1883,7 @@ fn main() {
     spec.min_size = Some((900.0, 640.0));
     rune::prewarm_gpu();
     rune::App::new(spec)
-        .titlebar(rune::Titlebar::new(40.0))
+        .titlebar(rune::Titlebar::new(44.0))
         .on_key_capture(keys)
         .run();
 }

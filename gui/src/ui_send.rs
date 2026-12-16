@@ -82,7 +82,7 @@ fn empty_state(s: &State, t: &Palette, avail_h: f32) -> El {
         .items_center()
         .justify_center()
         .motion(motion::SNAPPY)
-        .hover(t.hover)
+        .hover(t.orange_soft.alpha(0.45))
         .focusable(true)
         .press_on_return()
         .focus_ring(2.0, 2.0, t.ink)

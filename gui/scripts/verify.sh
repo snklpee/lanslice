@@ -39,3 +39,11 @@ done
 run "$BIN" --snap "$OUT_DIR/gui-smoke.png" --scene settings \
   --script gui/scripts/smoke.json --at 0.6 --settle
 file "$OUT_DIR/gui-smoke.png"
+
+# Pointer hover and file-drag hover states for the Send dropzone.
+run "$BIN" --snap "$OUT_DIR/gui-idle-hover.png" --scene idle \
+  --script gui/scripts/hover.json --at 0.6 --settle
+file "$OUT_DIR/gui-idle-hover.png"
+run "$BIN" --snap "$OUT_DIR/gui-idle-drag-hover.png" --scene idle \
+  --script gui/scripts/drag-hover.json --at 0.6 --settle
+file "$OUT_DIR/gui-idle-drag-hover.png"

@@ -572,6 +572,32 @@ async fn upload_streams_chunked_bodies_without_content_length() {
 }
 
 #[tokio::test]
+async fn upload_larger_than_the_write_buffer_keeps_every_byte() {
+    let fx = Fixture::new();
+    let app = fx.app();
+    const LEN: usize = 2 * 1024 * 1024 + 37;
+    let data: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
+    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+        data.chunks(32 * 1024).map(|c| Ok(c.to_vec())).collect();
+    let r = put(
+        &app,
+        &api("upload?path=large.bin"),
+        &[],
+        Body::from_stream(futures_util::stream::iter(chunks)),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.json()["size"], LEN as u64);
+    let saved = std::fs::read(fx.root.join("large.bin")).unwrap();
+    assert_eq!(saved.len(), LEN);
+    assert_eq!(saved, data);
+
+    let r = get(&app, &api("download?path=large.bin")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, data);
+}
+
+#[tokio::test]
 async fn upload_limit_and_read_only_are_enforced_without_leftovers() {
     let fx = Fixture::new();
     let limited = fx.app_with(|c| c.max_upload = Some(5));

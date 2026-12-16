@@ -5,11 +5,12 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 ## 1. Screen map and header
 
 - **Window:** 1080×820 default, 900×640 minimum. Main content max-width 980, horizontal padding 28, 16 gap. No footer, hero card, feature bullets, version chip, or "Local network only" chip.
-- **macOS chrome inset:** root applies top inset 32 on macOS (0 elsewhere); header applies leading padding 88 on macOS (28 elsewhere). Nothing interactive or branded may sit behind the traffic lights.
-- **Header (56 high):**
-  - Left: logo mark + `lanslice` wordmark only.
-  - Centre: tab list `Send files` (default), `Share link`, `Activity`. Active tab uses orange underline and ink text.
+- **Integrated titlebar:** the header starts at y=0 and is the first child of the root (no top padding above it), so the entire top band drags the window — including the empty space beside the traffic lights, not just the brand/tab line. It is 44 high (matches `Titlebar::new(44.0)`) and vertically centres every control on the native macOS traffic lights. Leading padding is the chrome inset + 14 (24 elsewhere); trailing padding is the chrome inset + 12 (24 elsewhere). Nothing interactive or branded may sit behind the traffic lights.
+- **Header (44 high):**
+  - Left: compact logo mark (24×24) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs.
+  - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
   - Right: status chip, settings gear icon (36×36), guide `?` icon (36×36). Icon buttons are focusable with accessible labels.
+  - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
 - **Status chip priority:** `Sharing` (green, link active) → `Sending` (orange, Quick Share transfer active without a link) → `Quick Share on` (amber, send-only engine active without a link) → `Idle` (gray, no engine).
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
 - **Overlays:** Settings sheet and Onboarding overlay cover the header and content with an ink 40% scrim; focus is trapped until closed.
@@ -20,8 +21,8 @@ File-first: pick arbitrary files from anywhere, then discover a device or show a
 
 ### Layout
 
-- **Empty:** centred dropzone (max-width 720, min-height 320, dashed border): `Drop files to send`; body `Drop files anywhere on this tab, or choose them from Finder.`; primary button `Add files…`. No device card until at least one file exists.
-- **Dragging over the tab:** dim tab scrim with centred `Drop files to add`. Drop anywhere on the tab.
+- **Empty:** centred dropzone (max-width 720, min-height 320, dashed border): `Drop files to send`; body `Drop files anywhere on this tab, or choose them from Finder.`; primary button `Add files…`. No device card until at least one file exists. On pointer hover the card keeps its shape with a warm orange-tinted fill (`orange_soft` at 45%) so it never blends into the page background.
+- **Dragging over the tab:** dim tab scrim with centred `Drop files to add` (opaque card with orange dashed border over a 86% page-colour scrim). Drop anywhere on the tab.
 - **Staged (two columns, 1.05fr / 0.95fr):**
   - Left card `Files`: summary `{n} files · {size}` (singular `1 file`), secondary `Add files…`, scrollable rows (type badge, filename, size, remove `×`), max 200 rows.
   - Right card `Nearby devices` with the states below.

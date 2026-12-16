@@ -11,20 +11,33 @@ Requires Rust 1.85+, `protoc` in `PATH` (for the Quick Share protobuf
 definitions), and network access on the first build to fetch the pinned Rune git
 dependency.
 
+Recommended on macOS — build the release app bundle (real Dock / Cmd+Tab
+name and icon, local-network usage string, ad-hoc signed) and open it:
+
 ```sh
-cargo run -p lanslice-gui
+bash gui/scripts/bundle-macos.sh
 ```
+
+The bundle is written to `dist/Lanslice.app`; pass `--debug` for an unoptimized
+debug build or `--no-open` to only build it. For quick development runs,
+`cargo run -p lanslice-gui` works, but a raw binary is unoptimized and macOS
+shows the generic `exec` icon/name in Cmd+Tab and the Dock. Dependency crates
+are optimized even in the dev profile so Quick Share crypto is not painfully
+slow, but release is still the fastest.
 
 The GUI is currently verified on macOS only. Linux and Windows are untested.
 
 ## Using it
 
-The window has a 56 px header with the `lanslice` wordmark, three tabs —
-**Send files** (default), **Share link**, and **Activity** — and, on the right, a
-status chip plus **Settings** gear and guide `?` buttons. The status chip shows
-`Sharing`, `Sending`, `Quick Share on`, or `Idle`. There is no permanent
-settings card or hero; the active tab owns the window, and Settings and the
-guide open as modal overlays over a scrim.
+The 44 px header is the integrated titlebar: it starts at the top edge, is
+draggable across its full width (including the empty space around the traffic
+lights), and lines up the compact `lanslice` logo, the three tabs — **Send
+files** (default), **Share link**, and **Activity** — and the right-side status
+chip, **Settings** gear, and guide `?` button on the same horizontal line as
+the macOS traffic lights. The status chip shows `Sharing`, `Sending`,
+`Quick Share on`, or `Idle`. There is no permanent settings card or hero; the
+active tab owns the window, and Settings and the guide open as modal overlays
+over a scrim.
 
 ### Send files
 
@@ -186,7 +199,9 @@ size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, and `settings`,
 and runs `gui/scripts/smoke.json` (focuses the `device-name` field) against the
 `settings` scene. All six scenes render and were inspected during the redesign.
 
-Packaging notes for a macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md).
+Packaging notes for the macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md). `gui/scripts/bundle-macos.sh`
+builds `dist/Lanslice.app` with `gui/icon.icns`; Finder/Explorer context-menu
+plans are in [`../ROADMAP.md`](../ROADMAP.md).
 
 ## Limitations and follow-ups
 
@@ -196,6 +211,6 @@ Packaging notes for a macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md)
 - Headless snapshots render deterministic scenes in memory and do not exercise
   a real window, native file/folder dialogs, drag-and-drop from Finder, or live
   network activity.
-- Release packaging does not yet build a macOS `.app` bundle; `release.yml`
-  still ships only the CLI binaries. A signed/notarised bundle can be added as
-  a follow-up step once the GUI is hardware-tested.
+- `gui/scripts/bundle-macos.sh` builds an ad-hoc signed local `.app`; CI
+  release packaging/notarisation is still a follow-up step, and `release.yml`
+  still ships only the CLI binaries.

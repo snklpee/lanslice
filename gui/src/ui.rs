@@ -591,23 +591,23 @@ fn short_date(ms: u64) -> String {
 
 fn brand(t: &Palette) -> El {
     row()
-        .gap(10.0)
+        .gap(9.0)
         .items_center()
         .child(
-            el().size(32.0, 32.0)
-                .radius(10.0)
+            el().size(24.0, 24.0)
+                .radius(7.0)
                 .fill(t.ink)
                 .center()
                 .a11y_hidden()
                 .child(
-                    el().size(17.0, 17.0)
-                        .radius(9.0)
-                        .border(2.0, t.cream)
+                    el().size(13.0, 13.0)
+                        .radius(7.0)
+                        .border(1.6, t.cream)
                         .center()
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(t.orange)),
+                        .child(el().size(4.5, 4.5).radius(2.25).fill(t.orange)),
                 ),
         )
-        .child(text("lanslice").font(sans(19.0, 800.0)).color(t.text))
+        .child(text("lanslice").font(sans(17.0, 800.0)).color(t.text))
 }
 
 fn tabs(s: &State, t: &Palette) -> El {
@@ -617,8 +617,8 @@ fn tabs(s: &State, t: &Palette) -> El {
             .role("tab")
             .label(label)
             .a11y_selected(active)
-            .h(42.0)
-            .px(12.0)
+            .h(HEADER_HEIGHT)
+            .px(13.0)
             .items_center()
             .justify_center()
             .border_sides(
@@ -707,18 +707,23 @@ fn sliders_icon(t: &Palette) -> El {
         .child(slider(5.0))
 }
 
+const HEADER_HEIGHT: f32 = 44.0;
+
 fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
-    let leading = if cfg!(target_os = "macos") {
-        insets.leading.max(88.0)
+    // The header is the integrated titlebar: it starts at the window's top
+    // edge, spans the full width (so the whole top band drags the window), and
+    // vertically centres its controls on the macOS traffic lights.
+    let leading = if insets.leading > 0.0 {
+        insets.leading + 14.0
     } else {
-        28.0
+        24.0
     };
-    let trailing = if cfg!(target_os = "macos") {
-        insets.trailing.max(28.0)
+    let trailing = if insets.trailing > 0.0 {
+        insets.trailing + 12.0
     } else {
-        28.0
+        24.0
     };
-    let height = insets.height.max(56.0);
+    let height = insets.height.max(HEADER_HEIGHT);
     let gear = with_help(
         icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
         "Settings",
@@ -737,7 +742,7 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
         .pl(leading)
         .pr(trailing)
         .items_center()
-        .gap(12.0)
+        .gap(10.0)
         .window_drag()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.6))
         .child(row().grow(1.0).min_w(0.0).items_center().child(brand(t)))
@@ -764,13 +769,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let (_win_w, win_h) = cx.window_size();
-    let top = if cfg!(target_os = "macos") {
-        insets.top.max(32.0)
-    } else {
-        0.0
-    };
-    let header_h = insets.height.max(56.0);
-    let body_h = (win_h - top - header_h - sa_top - sa_bottom).max(320.0);
+    let header_h = insets.height.max(HEADER_HEIGHT);
+    let body_h = (win_h - header_h - sa_top - sa_bottom).max(320.0);
 
     let tab_content = match &s.tab {
         Tab::Send => send_view::send_tab(s, &t, body_h),
@@ -816,7 +816,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        .pt(top)
         .pr(sa_right)
         .pb(sa_bottom)
         .pl(sa_left)

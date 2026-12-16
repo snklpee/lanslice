@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Build Lanslice.app (macOS) with Info.plist and the real app icon so Dock,
+# Cmd+Tab, Finder and the window switcher show "Lanslice" instead of a bare
+# "exec" binary. Usage: bash gui/scripts/bundle-macos.sh [--debug] [--no-open]
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+
+PROFILE="release"
+OPEN_APP=1
+for arg in "$@"; do
+  case "$arg" in
+    --debug) PROFILE="debug" ;;
+    --no-open) OPEN_APP=0 ;;
+    -h|--help)
+      echo "Usage: bash gui/scripts/bundle-macos.sh [--debug] [--no-open]"
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "${PROTOC:-}" ]]; then
+  if command -v protoc >/dev/null 2>&1; then
+    PROTOC="$(command -v protoc)"
+  elif [[ -x /opt/homebrew/bin/protoc ]]; then
+    PROTOC=/opt/homebrew/bin/protoc
+  fi
+fi
+if [[ -n "${PROTOC:-}" ]]; then
+  export PROTOC
+fi
+
+if [[ "$PROFILE" == "release" ]]; then
+  BUILD_FLAGS=(--release --locked)
+else
+  BUILD_FLAGS=()
+fi
+
+echo "Building lanslice-gui ($PROFILE)…"
+CARGO_TARGET_DIR=target cargo build "${BUILD_FLAGS[@]}" -p lanslice-gui
+BIN="target/$PROFILE/lanslice-gui"
+if [[ ! -x "$BIN" ]]; then
+  echo "missing $BIN after build" >&2
+  exit 1
+fi
+
+ICON="gui/icon.icns"
+if [[ ! -f "$ICON" ]]; then
+  echo "Generating gui/icon.icns from web/assets/favicon.svg…"
+  TMP="$(mktemp -d "${TMPDIR:-/tmp}/lanslice-icon.XXXXXX")"
+  trap 'rm -rf "$TMP"' EXIT
+  cp web/assets/favicon.svg "$TMP/favicon.svg"
+  qlmanage -t -s 1024 -o "$TMP" "$TMP/favicon.svg" >/dev/null 2>&1
+  mkdir -p "$TMP/Lanslice.iconset"
+  for s in 16 32 128 256 512; do
+    sips -z "$s" "$s" "$TMP/favicon.svg.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}.png" >/dev/null
+    d=$((s * 2))
+    sips -z "$d" "$d" "$TMP/favicon.svg.png" --out "$TMP/Lanslice.iconset/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$TMP/Lanslice.iconset" -o "$ICON"
+fi
+
+VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
+VERSION="${VERSION:-0.1.0}"
+APP="$REPO_ROOT/dist/Lanslice.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+install -m 755 "$BIN" "$APP/Contents/MacOS/Lanslice"
+cp "$ICON" "$APP/Contents/Resources/icon.icns"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Lanslice</string>
+  <key>CFBundleExecutable</key>
+  <string>Lanslice</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.lanslice.gui</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Lanslice</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${VERSION}</string>
+  <key>CFBundleVersion</key>
+  <string>${VERSION}</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>lanslice contributors · GPL-3.0-only</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Lanslice shares folders and discovers nearby Quick Share devices on your local network.</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+if command -v plutil >/dev/null 2>&1; then
+  plutil -lint "$APP/Contents/Info.plist" >/dev/null
+fi
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$APP" >/dev/null
+fi
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREGISTER" ]]; then
+  "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
+fi
+
+echo "Built $APP"
+if [[ "$OPEN_APP" == "1" ]]; then
+  open "$APP"
+fi

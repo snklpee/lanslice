@@ -170,12 +170,17 @@ What it does:
   list, and `Esc` to close dialogs or cancel reset. In read-only mode browser
   uploads and Quick Share are disabled.
 
-Build and run (requires `protoc` in `PATH`; the first build needs network
-access to fetch the pinned Rune git dependency):
+Build and open the macOS app (requires `protoc` in `PATH`; the first build
+needs network access to fetch the pinned Rune git dependency). The bundle uses
+the real Lanslice icon and name in the Dock, Cmd+Tab and window switcher:
 
 ```sh
-cargo run -p lanslice-gui
+bash gui/scripts/bundle-macos.sh
 ```
+
+For development, `cargo run -p lanslice-gui` also works, but a raw binary is
+not bundled (so macOS shows the generic `exec` icon in the app switcher) and
+is slower than the release app.
 
 Headless UI snapshots for visual checks (`idle`, `send`, `sharing`,
 `activity`, `onboarding`, `settings`; `--list-scenes` lists them, and
@@ -187,7 +192,9 @@ cargo run -p lanslice-gui -- --snap out.png --scene activity --at 0.6 --settle
 ```
 
 See [`gui/README.md`](gui/README.md) for details. The GUI is currently verified
-on macOS; Linux and Windows are untested.
+on macOS; Linux and Windows are untested. The header is a 44 px integrated
+titlebar aligned with the macOS traffic lights and draggable across the full
+top band; the Send tab's dropzone keeps a visible warm fill on hover.
 
 ## How it works
 

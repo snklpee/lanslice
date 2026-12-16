@@ -49,7 +49,8 @@ const FONT_MANROPE: &[u8] = include_bytes!("../../web/assets/fonts/manrope-latin
 const FONT_MONO: &[u8] = include_bytes!("../../web/assets/fonts/jetbrains-mono-latin.woff2");
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-const STREAM_CHUNK: usize = 64 * 1024;
+const STREAM_CHUNK: usize = 256 * 1024;
+const UPLOAD_BUFFER: usize = 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -417,7 +418,7 @@ async fn api_upload(
         Ok(v) => v,
         Err(e) => return fs_error(e),
     };
-    let mut file = match tokio::fs::OpenOptions::new()
+    let file = match tokio::fs::OpenOptions::new()
         .write(true)
         .open(&temp_path)
         .await
@@ -425,6 +426,9 @@ async fn api_upload(
         Ok(f) => f,
         Err(e) => return json_error(write_error_status(&e), write_error_message(&e)),
     };
+    // Coalesce small HTTP body chunks into full-block writes so uploads are
+    // not limited by one blocking-pool round trip per network chunk.
+    let mut file = tokio::io::BufWriter::with_capacity(UPLOAD_BUFFER, file);
     let mut stats_guard = TransferGuard::begin(
         st.inner.stats.clone(),
         next_transfer_id("up"),

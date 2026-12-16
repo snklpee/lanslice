@@ -1,0 +1,17 @@
+# Rune's own bundler (`rune bundle` from `gui/`) reads this file. The checked-in
+# macOS development/release helper is `gui/scripts/bundle-macos.sh`, which does
+# not require installing the Rune CLI and produces the same app layout.
+[bundle]
+package = "lanslice-gui"
+bin = "lanslice-gui"
+name = "Lanslice"
+id = "dev.lanslice.gui"
+icon = "icon.icns"
+category = "public.app-category.utilities"
+min_macos = "13.0"
+out_dir = "../dist"
+formats = ["app"]
+copyright = "lanslice contributors"
+
+[bundle.usage]
+NSLocalNetworkUsageDescription = "Lanslice shares folders and discovers nearby Quick Share devices on your local network."

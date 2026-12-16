@@ -123,11 +123,19 @@ desktop control panel built on Rune, pinned to git rev
 Feature contract (see `gui/REDESIGN.md` for screen copy, states, and scene
 definitions):
 
-- **Header and tabs**: three tabs — `Send files` (default), `Share link`, and
-  `Activity` — with a status chip (`Sharing`, `Sending`, `Quick Share on`,
-  `Idle`), Settings gear, and guide `?` button. Active tab owns the main
-  surface; no permanent settings card, hero, or footer. Settings and onboarding
-  are modal overlays over a scrim with focus trapping.
+- **Integrated titlebar, header, and tabs**: the 44 px header starts at y=0
+  (no root top padding), spans the full width as a `.window_drag()` band so the
+  entire top edge moves the window, and vertically centres a compact 24 px mark
+  + `lanslice` wordmark, the three tabs — `Send files` (default), `Share link`,
+  and `Activity` — the status chip (`Sharing`, `Sending`, `Quick Share on`,
+  `Idle`), Settings gear, and guide `?` on the same line as the macOS traffic
+  lights (leading inset = chrome inset + 14). Active tab owns the main surface;
+  no permanent settings card, hero, or footer. Settings and onboarding are
+  modal overlays over a scrim with focus trapping. The Send dropzone uses a
+  warm orange-tinted hover fill, not the page-adjacent neutral hover colour.
+- **Performance**: browser transfers use 256 KiB download chunks, 1 MiB
+  buffered upload writes and `TCP_NODELAY`; Quick Share performance depends on
+  the pinned `rqs_lib` transport and the release build.
 - **Send files (file-first Quick Share)**: drop or pick arbitrary local files
   from any folders (native multi-select picker, deduplicated by canonical path,
   folders rejected, max 200 files, duplicate basenames refused). Staged files
@@ -182,14 +190,24 @@ definitions):
   action, ⌘C copy link, ⌘R refresh folder list, Esc closes Settings/onboarding
   or cancels reset, with tab-scoped resolution and suppression while overlays
   are open (Ctrl on non-macOS).
-- Run with `cargo run -p lanslice-gui` (requires `protoc` in `PATH` and one
-  network fetch of the pinned Rune git dependency).
+- Run on macOS with `bash gui/scripts/bundle-macos.sh` to build and open
+  `dist/Lanslice.app` (Info.plist, `gui/icon.icns`, ad-hoc signature; requires
+  `protoc` in `PATH` and one network fetch of the pinned Rune git dependency).
+  `cargo run -p lanslice-gui` remains available for development.
+- Performance: dependency crates are optimized even in the dev profile; the
+  release `.app` is recommended for transfers. The web server sets
+  `TCP_NODELAY`, streams downloads in 256 KiB chunks, and buffers uploads in
+  1 MiB blocks before writing.
 - Headless snapshots: `--list-scenes` returns six deterministic scenes in order
   — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings` — rendered
   with `--snap`/`--tree` and `--scene <id>`; `gui/scripts/verify.sh` captures
   all six plus tall variants and a Settings `device-name` smoke script.
   Snapshot checks and visual inspection pass on macOS.
-- Packaging notes for a macOS `.app` bundle: `gui/PACKAGING.md`.
+- Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
+  `rune bundle`); notes in `gui/PACKAGING.md`, `gui/icon.icns` generated from
+  `web/assets/favicon.svg`.
+- Future OS sharing entry points (Finder/Explorer context menu with two
+  actions) are specified in `ROADMAP.md`.
 - Honest limits: real-device Quick Share transfer is unverified on hardware;
   the GUI is verified on macOS only (Linux and Windows untested); headless
   snapshots do not cover a real window, native dialogs, drag-and-drop from
