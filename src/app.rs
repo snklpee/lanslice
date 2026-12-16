@@ -12,8 +12,8 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cli::{resolve_device_name, Cli, Command, SendArgs};
 use crate::net::{self, Selection};
-use crate::quick::{self, QuickReceiver, SendRequest};
 use crate::qr::render_terminal;
+use crate::quick::{self, QuickReceiver, SendRequest};
 use crate::term::Term;
 use crate::util::{human_size, random_token};
 use crate::web::{self, AppState, WebConfig};
@@ -91,8 +91,8 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
         }
         Err(e) => bail!("Cannot open '{}': {e}", cli.dir.display()),
     };
-    let md = std::fs::metadata(&root)
-        .with_context(|| format!("cannot inspect '{}'", root.display()))?;
+    let md =
+        std::fs::metadata(&root).with_context(|| format!("cannot inspect '{}'", root.display()))?;
     if !md.is_dir() {
         bail!("Not a folder: {}", cli.dir.display());
     }
@@ -277,7 +277,10 @@ fn print_banner(
     if selection.primary_is_fallback_loopback {
         println!("  {}", term.bold("Open on this computer:"));
     } else {
-        println!("  {}", term.bold("Scan with any phone camera to open in a browser:"));
+        println!(
+            "  {}",
+            term.bold("Scan with any phone camera to open in a browser:")
+        );
     }
     println!();
 
@@ -290,14 +293,20 @@ fn print_banner(
                 println!();
             }
             Err(e) => {
-                println!("  {} Could not draw the QR code ({e}); use the link below.", term.yellow("!"));
+                println!(
+                    "  {} Could not draw the QR code ({e}); use the link below.",
+                    term.yellow("!")
+                );
                 println!();
             }
         }
     }
 
     println!("  {}", term.cyan(url));
-    if let (Some(iface), false) = (selection.primary_iface.as_deref(), selection.primary_is_fallback_loopback) {
+    if let (Some(iface), false) = (
+        selection.primary_iface.as_deref(),
+        selection.primary_is_fallback_loopback,
+    ) {
         let label = if selection.alternates.is_empty() {
             format!("via {iface}")
         } else {

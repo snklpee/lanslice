@@ -30,11 +30,11 @@ use tokio_util::io::ReaderStream;
 
 pub use path::{Entry, FsError, Listing};
 
+use crate::util::human_size;
 use path::{
     create_temp_upload, ensure_upload_dir, list_dir, parse_rel, rel_string, resolve_dir,
     resolve_file, unique_name, validate_segment,
 };
-use crate::util::human_size;
 
 const INDEX_HTML: &str = include_str!("../../web/index.html");
 const APP_CSS: &str = include_str!("../../web/assets/app.css");
@@ -198,10 +198,7 @@ fn static_response(content_type: &'static str, body: impl Into<Body>) -> Respons
 // UI + static assets
 // ---------------------------------------------------------------------------
 
-async fn redirect_slash(
-    UrlPath(token): UrlPath<String>,
-    State(st): State<AppState>,
-) -> Response {
+async fn redirect_slash(UrlPath(token): UrlPath<String>, State(st): State<AppState>) -> Response {
     if !token_ok(&token, &st.inner.token) {
         return not_found();
     }
@@ -368,7 +365,8 @@ async fn api_upload(
         return json_error(StatusCode::BAD_REQUEST, "A file name is required");
     };
 
-    let limit_message = |max: u64| format!("File is larger than the {} upload limit", human_size(max));
+    let limit_message =
+        |max: u64| format!("File is larger than the {} upload limit", human_size(max));
 
     // XHR/curl normally send Content-Length, which lets us reject oversized
     // files before reading or writing any bytes.
@@ -409,7 +407,10 @@ async fn api_upload(
             Err(_) => {
                 // Client went away or the body was malformed. Dropping the
                 // stream closes the connection; the guard removes the temp.
-                return json_error(StatusCode::BAD_REQUEST, "Upload was interrupted before it finished");
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Upload was interrupted before it finished",
+                );
             }
         };
         if chunk.is_empty() {
@@ -451,7 +452,11 @@ async fn api_upload(
             "  ↑ {}  ({}, from the browser{})",
             saved_path,
             human_size(size),
-            if renamed { ", renamed to avoid overwriting" } else { "" }
+            if renamed {
+                ", renamed to avoid overwriting"
+            } else {
+                ""
+            }
         );
     }
     (
@@ -489,9 +494,7 @@ fn write_error_message(e: &io::Error) -> &'static str {
 async fn commit_upload(dir: &Path, name: &str, temp: &Path) -> Result<(String, bool), FsError> {
     for n in 0..10_000u64 {
         let candidate_name = unique_name(name, n);
-        if let Err(e) = validate_segment(&candidate_name, true) {
-            return Err(e);
-        }
+        validate_segment(&candidate_name, true)?;
         let candidate = dir.join(&candidate_name);
 
         // Pre-check so an existing directory/symlink with this name counts as
@@ -570,7 +573,9 @@ async fn copy_exclusive(temp: &Path, candidate: &Path) -> Result<(), CopyError> 
 
 fn write_fs_error(e: io::Error) -> FsError {
     match e.kind() {
-        io::ErrorKind::PermissionDenied => FsError::Forbidden("The shared folder is not writable".to_owned()),
+        io::ErrorKind::PermissionDenied => {
+            FsError::Forbidden("The shared folder is not writable".to_owned())
+        }
         io::ErrorKind::NotFound => FsError::NotFound("Folder not found".to_owned()),
         _ => FsError::Internal("Could not write to the shared folder".to_owned()),
     }
@@ -623,7 +628,10 @@ fn parse_range(value: Option<&str>, len: u64) -> ByteRange {
             return ByteRange::Unsatisfiable;
         }
         let start = len.saturating_sub(suffix);
-        return ByteRange::Satisfiable { start, end: len - 1 };
+        return ByteRange::Satisfiable {
+            start,
+            end: len - 1,
+        };
     }
     let Ok(start) = first.parse::<u64>() else {
         return ByteRange::None;
@@ -663,7 +671,11 @@ fn content_disposition_attachment(name: &str) -> String {
         })
         .collect();
     let fallback = fallback.trim();
-    let fallback = if fallback.is_empty() { "download" } else { fallback };
+    let fallback = if fallback.is_empty() {
+        "download"
+    } else {
+        fallback
+    };
     let encoded = utf8_percent_encode(name, RFC5987_ENCODE);
     format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
@@ -693,9 +705,10 @@ async fn api_download(
         Err(e) => {
             return match e.kind() {
                 io::ErrorKind::NotFound => json_error(StatusCode::NOT_FOUND, "File not found"),
-                io::ErrorKind::PermissionDenied => {
-                    json_error(StatusCode::FORBIDDEN, "Permission denied while reading File")
-                }
+                io::ErrorKind::PermissionDenied => json_error(
+                    StatusCode::FORBIDDEN,
+                    "Permission denied while reading File",
+                ),
                 _ => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read File"),
             }
         }
@@ -753,9 +766,12 @@ async fn api_download(
     if let Some(cr) = content_range {
         builder = builder.header(CONTENT_RANGE, cr);
     }
-    builder
-        .body(body)
-        .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not build response"))
+    builder.body(body).unwrap_or_else(|_| {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not build response",
+        )
+    })
 }
 
 fn byte_range_is_partial(status: StatusCode) -> bool {
@@ -790,7 +806,10 @@ mod tests {
             parse_range(Some("bytes=-500"), 100),
             ByteRange::Satisfiable { start: 0, end: 99 }
         );
-        assert_eq!(parse_range(Some("bytes=100-"), 100), ByteRange::Unsatisfiable);
+        assert_eq!(
+            parse_range(Some("bytes=100-"), 100),
+            ByteRange::Unsatisfiable
+        );
         assert_eq!(parse_range(Some("bytes=-0"), 100), ByteRange::Unsatisfiable);
         assert_eq!(parse_range(Some("bytes=0-0"), 0), ByteRange::Unsatisfiable);
         assert_eq!(parse_range(Some("bytes=0-1,5-6"), 100), ByteRange::None);
@@ -805,7 +824,10 @@ mod tests {
         assert!(v.contains("filename*=UTF-8''"));
         assert!(v.is_ascii());
         assert!(!v.contains('\n'));
-        assert!(v.contains("filename*=UTF-8''na%C3%AFve%20%22report%22%202026.pdf"), "v was {v}");
+        assert!(
+            v.contains("filename*=UTF-8''na%C3%AFve%20%22report%22%202026.pdf"),
+            "v was {v}"
+        );
     }
 
     #[test]

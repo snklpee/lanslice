@@ -30,17 +30,51 @@ pub struct Selection {
 
 fn is_virtual_name(lower: &str) -> bool {
     const VIRTUAL_PREFIXES: &[&str] = &[
-        "utun", "tun", "tap", "wg", "tailscale", "zt", "zerotier", "awdl", "llw", "docker",
-        "veth", "virbr", "vmnet", "vboxnet", "br-", "podman", "cni", "flannel", "kube", "ipsec",
-        "gif", "stf", "anpi", "ham", "ppp",
+        "utun",
+        "tun",
+        "tap",
+        "wg",
+        "tailscale",
+        "zt",
+        "zerotier",
+        "awdl",
+        "llw",
+        "docker",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "br-",
+        "podman",
+        "cni",
+        "flannel",
+        "kube",
+        "ipsec",
+        "gif",
+        "stf",
+        "anpi",
+        "ham",
+        "ppp",
     ];
     VIRTUAL_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 fn is_preferred_name(lower: &str) -> bool {
     const PREFERRED_PREFIXES: &[&str] = &[
-        "en", "wl", "wlan", "wifi", "wi-fi", "eth", "ethernet", "bridge", "br0", "ap", "hotspot",
-        "softap", "local area connection", "wi-fi direct",
+        "en",
+        "wl",
+        "wlan",
+        "wifi",
+        "wi-fi",
+        "eth",
+        "ethernet",
+        "bridge",
+        "br0",
+        "ap",
+        "hotspot",
+        "softap",
+        "local area connection",
+        "wi-fi direct",
     ];
     PREFERRED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
@@ -128,12 +162,11 @@ fn usable_ipv4(ip: Ipv4Addr) -> bool {
 /// Select the primary advertised IPv4 address. `override_host` wins when set.
 pub fn select(candidates: &[Candidate], override_host: Option<Ipv4Addr>) -> Selection {
     if let Some(ip) = override_host {
-        let primary_iface = candidates.iter().find(|c| c.ip == ip).map(|c| c.name.clone());
-        let alternates = candidates
+        let primary_iface = candidates
             .iter()
-            .filter(|c| c.ip != ip)
-            .cloned()
-            .collect();
+            .find(|c| c.ip == ip)
+            .map(|c| c.name.clone());
+        let alternates = candidates.iter().filter(|c| c.ip != ip).cloned().collect();
         return Selection {
             primary: ip,
             primary_iface,
@@ -207,17 +240,20 @@ mod tests {
             c("llw0", "169.254.10.21"),
         ]);
         assert_eq!(ranked.first().unwrap().name, "en0");
-        assert_eq!(ranked.first().unwrap().ip, "192.168.1.23".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            ranked.first().unwrap().ip,
+            "192.168.1.23".parse::<Ipv4Addr>().unwrap()
+        );
     }
 
     #[test]
     fn mac_internet_sharing_bridge_is_preferred_over_uplink() {
-        let ranked = rank_interfaces(vec![
-            c("en0", "10.0.0.12"),
-            c("bridge100", "192.168.2.1"),
-        ]);
+        let ranked = rank_interfaces(vec![c("en0", "10.0.0.12"), c("bridge100", "192.168.2.1")]);
         assert_eq!(ranked.first().unwrap().name, "bridge100");
-        assert_eq!(ranked.first().unwrap().ip, "192.168.2.1".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            ranked.first().unwrap().ip,
+            "192.168.2.1".parse::<Ipv4Addr>().unwrap()
+        );
     }
 
     #[test]
@@ -269,7 +305,10 @@ mod tests {
         assert_eq!(sel.primary, "10.1.2.3".parse::<Ipv4Addr>().unwrap());
         assert!(sel.primary_iface.is_none());
         assert_eq!(sel.alternates.len(), 1);
-        assert_eq!(sel.alternates[0].ip, "192.168.1.23".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            sel.alternates[0].ip,
+            "192.168.1.23".parse::<Ipv4Addr>().unwrap()
+        );
     }
 
     #[test]

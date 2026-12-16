@@ -15,9 +15,7 @@ use anyhow::{anyhow, bail, Context};
 use rqs_lib::channel::{
     subscribe_progress, ChannelAction, ChannelDirection, ChannelMessage, ProgressGate, TransferType,
 };
-use rqs_lib::{
-    EndpointInfo, OutboundPayload, SendInfo, State, TextPayloadType, Visibility, RQS,
-};
+use rqs_lib::{EndpointInfo, OutboundPayload, SendInfo, State, TextPayloadType, Visibility, RQS};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
@@ -205,12 +203,12 @@ impl ReceiveUi {
     }
 
     fn on_state(&mut self, cm: ChannelMessage, action_tx: &broadcast::Sender<ChannelMessage>) {
-        if cm.direction != ChannelDirection::LibToFront
-            || cm.rtype != Some(TransferType::Inbound)
-        {
+        if cm.direction != ChannelDirection::LibToFront || cm.rtype != Some(TransferType::Inbound) {
             return;
         }
-        let Some(state) = cm.state.clone() else { return };
+        let Some(state) = cm.state.clone() else {
+            return;
+        };
         let id = cm.id.clone();
 
         // A new consent request on a reused id starts a fresh transfer.
@@ -237,12 +235,21 @@ impl ReceiveUi {
             State::ReceivingFiles => {
                 if self.announced.insert(id.clone()) && !self.quiet {
                     let t = &self.term;
-                    let n = cm.meta.as_ref().and_then(|m| m.files.as_ref()).map(|f| f.len());
+                    let n = cm
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.files.as_ref())
+                        .map(|f| f.len());
                     let what = match n {
                         Some(n) if n > 0 => format!("{} {}", n, plural_files(n)),
                         _ => "data".to_string(),
                     };
-                    println!("  {} Receiving {} from {}…", t.orange("↓"), what, t.bold(&source_name(&cm)));
+                    println!(
+                        "  {} Receiving {} from {}…",
+                        t.orange("↓"),
+                        what,
+                        t.bold(&source_name(&cm))
+                    );
                 }
                 self.last_state.insert(id, state);
             }
@@ -256,14 +263,22 @@ impl ReceiveUi {
                 self.terminal.insert(id.clone());
                 if !self.quiet {
                     let t = &self.term;
-                    println!("  {} Transfer from {} was declined.", t.red("✕"), source_name(&cm));
+                    println!(
+                        "  {} Transfer from {} was declined.",
+                        t.red("✕"),
+                        source_name(&cm)
+                    );
                 }
             }
             State::Cancelled => {
                 self.terminal.insert(id.clone());
                 if !self.quiet {
                     let t = &self.term;
-                    println!("  {} Transfer from {} was cancelled.", t.yellow("✕"), source_name(&cm));
+                    println!(
+                        "  {} Transfer from {} was cancelled.",
+                        t.yellow("✕"),
+                        source_name(&cm)
+                    );
                 }
             }
             State::Disconnected => {
@@ -321,10 +336,17 @@ impl ReceiveUi {
         let t = &self.term;
         let name = source_name(cm);
         println!();
-        println!("  {} {} {}", t.bold_orange("Incoming Quick Share"), t.dim("from"), t.bold(&name));
+        println!(
+            "  {} {} {}",
+            t.bold_orange("Incoming Quick Share"),
+            t.dim("from"),
+            t.bold(&name)
+        );
 
         let meta = cm.meta.as_ref();
-        let files = meta.and_then(|m| m.files.as_ref()).filter(|f| !f.is_empty());
+        let files = meta
+            .and_then(|m| m.files.as_ref())
+            .filter(|f| !f.is_empty());
         if let Some(files) = files {
             let total = meta.map(|m| m.total_bytes).unwrap_or(0);
             println!(
@@ -334,7 +356,11 @@ impl ReceiveUi {
                 human_size(total)
             );
             for file in files.iter().take(5) {
-                println!("      {} {}", t.dim("•"), ellipsize(&terminal_safe(file), 68));
+                println!(
+                    "      {} {}",
+                    t.dim("•"),
+                    ellipsize(&terminal_safe(file), 68)
+                );
             }
             if files.len() > 5 {
                 println!("      {} and {} more", t.dim("…"), files.len() - 5);
@@ -376,14 +402,18 @@ impl ReceiveUi {
         if self.active_prompt.is_some() {
             return;
         }
-        let Some(cm) = self.pending.pop_front() else { return };
+        let Some(cm) = self.pending.pop_front() else {
+            return;
+        };
         self.active_prompt = Some(cm.id.clone());
         self.print_incoming(&cm, false);
         let _ = action_tx;
     }
 
     fn on_answer(&mut self, answer: &str, action_tx: &broadcast::Sender<ChannelMessage>) {
-        let Some(id) = self.active_prompt.take() else { return };
+        let Some(id) = self.active_prompt.take() else {
+            return;
+        };
         let a = answer.trim().to_ascii_lowercase();
         if matches!(a.as_str(), "y" | "yes") {
             send_action(action_tx, &id, ChannelAction::AcceptTransfer);
@@ -431,7 +461,10 @@ impl ReceiveUi {
                                 t.bold(&from),
                                 t.cyan(&path.display().to_string())
                             );
-                            println!("      {}", t.dim(&ellipsize(&terminal_safe(payload.trim()), 100)));
+                            println!(
+                                "      {}",
+                                t.dim(&ellipsize(&terminal_safe(payload.trim()), 100))
+                            );
                         }
                     }
                     Err(e) => {
@@ -470,20 +503,32 @@ impl ReceiveUi {
                         t.cyan(&dest.display().to_string())
                     );
                     for file in files.iter().take(8) {
-                        println!("      {} {}", t.dim("•"), ellipsize(&terminal_safe(file), 72));
+                        println!(
+                            "      {} {}",
+                            t.dim("•"),
+                            ellipsize(&terminal_safe(file), 72)
+                        );
                     }
                     if count > 8 {
                         println!("      {} and {} more", t.dim("…"), count - 8);
                     }
                 } else {
-                    println!("  {} Transfer from {} finished.", t.green("✓"), t.bold(&from));
+                    println!(
+                        "  {} Transfer from {} finished.",
+                        t.green("✓"),
+                        t.bold(&from)
+                    );
                 }
             }
             return;
         }
 
         if !self.quiet {
-            println!("  {} Transfer from {} finished.", t.green("✓"), t.bold(&from));
+            println!(
+                "  {} Transfer from {} finished.",
+                t.green("✓"),
+                t.bold(&from)
+            );
         }
     }
 }
@@ -574,10 +619,7 @@ fn endpoint_label(ei: &EndpointInfo) -> String {
 
 /// Pick the best matching active endpoint: LAN before Bluetooth, then the one
 /// that matched our QR code.
-fn best_matching(
-    devices: &[EndpointInfo],
-    name_substring: &str,
-) -> Option<EndpointInfo> {
+fn best_matching(devices: &[EndpointInfo], name_substring: &str) -> Option<EndpointInfo> {
     let needle = name_substring.to_ascii_lowercase();
     let mut matches: Vec<&EndpointInfo> = devices
         .iter()
@@ -594,7 +636,11 @@ fn best_matching(
 
 fn print_device_list(devices: &[EndpointInfo], term: &Term) {
     for (i, d) in devices.iter().enumerate() {
-        println!("    {} {}", term.orange(&format!("{}.", i + 1)), endpoint_label(d));
+        println!(
+            "    {} {}",
+            term.orange(&format!("{}.", i + 1)),
+            endpoint_label(d)
+        );
     }
 }
 
@@ -616,8 +662,7 @@ pub async fn run_send(req: SendRequest, term: &Term) -> anyhow::Result<()> {
     let mut files_abs: Vec<PathBuf> = Vec::with_capacity(req.files.len());
     let mut total_size = 0u64;
     for f in &req.files {
-        let md = std::fs::metadata(f)
-            .with_context(|| format!("cannot read '{}'", f.display()))?;
+        let md = std::fs::metadata(f).with_context(|| format!("cannot read '{}'", f.display()))?;
         if !md.is_file() {
             bail!(
                 "lanslice send only sends files, not folders: '{}'. Zip it first or pick the files inside it.",
@@ -1034,7 +1079,13 @@ mod tests {
         let devices = vec![
             ep("ble:aa", "Pixel 9", "ble", "AA:BB", false),
             ep("192.168.1.5:4000", "Pixel 9", "192.168.1.5", "4000", false),
-            ep("192.168.1.6:4000", "Pixel 9 Pro", "192.168.1.6", "4000", true),
+            ep(
+                "192.168.1.6:4000",
+                "Pixel 9 Pro",
+                "192.168.1.6",
+                "4000",
+                true,
+            ),
         ];
         let pick = best_matching(&devices, "pixel 9").unwrap();
         assert_eq!(pick.id, "192.168.1.6:4000");
@@ -1074,6 +1125,10 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "https://example.com");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "https://example.org");
-        assert!(a.file_name().unwrap().to_string_lossy().starts_with("quick-share-link-"));
+        assert!(a
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("quick-share-link-"));
     }
 }

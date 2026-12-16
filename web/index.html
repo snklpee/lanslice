@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3ebde">
+  <meta name="description" content="lanslice — share a folder with every nearby screen, directly over your local network.">
+  <title>lanslice — local file share</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/app.css">
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#browse">Skip to shared files</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <symbol id="i-folder" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3.5 7.2a2.2 2.2 0 0 1 2.2-2.2h3.9l2.1 2.4h6.6a2.2 2.2 0 0 1 2.2 2.2v7.9a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2z"/>
+      </g>
+    </symbol>
+    <symbol id="i-file" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.8 3.2h6.4l4.9 4.9v10.5a2 2 0 0 1-2 2H6.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z"/>
+        <path d="M13.1 3.3v4.9h4.9"/>
+      </g>
+    </symbol>
+    <symbol id="i-image" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.2" y="3.2" width="17.6" height="17.6" rx="3.2"/>
+        <circle cx="9" cy="9" r="1.6"/>
+        <path d="M20.8 15.1l-4.6-4.6L7 19.7"/>
+      </g>
+    </symbol>
+    <symbol id="i-video" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.8" y="6" width="12.8" height="12" rx="2.6"/>
+        <path d="M15.6 10.6l5.2-2.9a.4.4 0 0 1 .6.35v7.9a.4.4 0 0 1-.6.35l-5.2-2.9z"/>
+      </g>
+    </symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 17.8V5.6l10.5-2.1v12.2"/>
+        <circle cx="6.4" cy="17.9" r="2.6"/>
+        <circle cx="16.9" cy="15.8" r="2.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3.2 8.6h17.6v9.6a2.2 2.2 0 0 1-2.2 2.2H5.4a2.2 2.2 0 0 1-2.2-2.2z"/>
+        <rect x="2.4" y="4.2" width="19.2" height="4.4" rx="1.4"/>
+        <path d="M10 12.6h4"/>
+      </g>
+    </symbol>
+    <symbol id="i-code" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8.4 7.8L3.4 12l5 4.2"/>
+        <path d="M15.6 7.8l5 4.2-5 4.2"/>
+        <path d="M13.4 5.4l-2.8 13.2"/>
+      </g>
+    </symbol>
+    <symbol id="i-text" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.8 3.2h6.4l4.9 4.9v10.5a2 2 0 0 1-2 2H6.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z"/>
+        <path d="M13.1 3.3v4.9h4.9"/>
+        <path d="M8 8.6h3.4"/>
+        <path d="M8 12.2h8"/>
+        <path d="M8 15.8h6"/>
+      </g>
+    </symbol>
+    <symbol id="i-sheet" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.2" y="4.2" width="17.6" height="15.6" rx="2.4"/>
+        <path d="M3.2 9.6h17.6"/>
+        <path d="M3.2 14.6h17.6"/>
+        <path d="M9.4 4.2v15.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.2 5.6l6.4 6.4-6.4 6.4"/>
+      </g>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.8v11.4"/>
+        <path d="M7.4 10.8L12 15.4l4.6-4.6"/>
+        <path d="M4.8 19.6h14.4"/>
+      </g>
+    </symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 15.8V4.2"/>
+        <path d="M7.4 8.8L12 4.2l4.6 4.6"/>
+        <path d="M4.8 15.4v3.2a1.8 1.8 0 0 0 1.8 1.8h10.8a1.8 1.8 0 0 0 1.8-1.8v-3.2"/>
+      </g>
+    </symbol>
+    <symbol id="i-file-plus" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.8 3.2h6.4l4.9 4.9v10.5a2 2 0 0 1-2 2H6.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z"/>
+        <path d="M13.1 3.3v4.9h4.9"/>
+        <path d="M11.5 11.2v5.2"/>
+        <path d="M8.9 13.8h5.2"/>
+      </g>
+    </symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3.5 7.2a2.2 2.2 0 0 1 2.2-2.2h3.9l2.1 2.4h6.6a2.2 2.2 0 0 1 2.2 2.2v7.9a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2z"/>
+        <path d="M12 11v5.2"/>
+        <path d="M9.4 13.6h5.2"/>
+      </g>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 12a8 8 0 1 1-2.35-5.65"/>
+        <path d="M20 4.4V10h-5.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.2 6.2l11.6 11.6"/>
+        <path d="M17.8 6.2L6.2 17.8"/>
+      </g>
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="10.8" cy="10.8" r="6.4"/>
+        <path d="M15.6 15.6l4.6 4.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4.8" y="10.4" width="14.4" height="9.8" rx="2.6"/>
+        <path d="M8.2 10.4V8a3.8 3.8 0 0 1 7.6 0v2.4"/>
+        <path d="M12 14.6v1.8"/>
+      </g>
+    </symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24">
+      <path d="M13.4 2.4L4.6 13.6h5.9l-1 8 8.9-11.4h-5.9z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12.6l4.6 4.6L19 7.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="8.6"/>
+        <path d="M12 7.6v5.2"/>
+        <path d="M12 16.2h.01"/>
+      </g>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="8.6"/>
+        <path d="M12 11v5"/>
+        <path d="M12 7.8h.01"/>
+      </g>
+    </symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/>
+        <path d="M4.5 4.4v4.6h4.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4.6 7h14.8"/>
+        <path d="M9.4 7V5.4a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6V7"/>
+        <path d="M6.4 7l.8 11.2a2 2 0 0 0 2 1.8h5.6a2 2 0 0 0 2-1.8L17.6 7"/>
+        <path d="M10.2 11.2v4.6"/>
+        <path d="M13.8 11.2v4.6"/>
+      </g>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4.6 12h14.8"/>
+        <path d="M13.6 6.2l5.8 5.8-5.8 5.8"/>
+      </g>
+    </symbol>
+    <symbol id="i-home" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3.8 10.6L12 3.8l8.2 6.8"/>
+        <path d="M5.8 9.4v9.2a1.6 1.6 0 0 0 1.6 1.6h9.2a1.6 1.6 0 0 0 1.6-1.6V9.4"/>
+        <path d="M9.8 20.2v-5.4h4.4v5.4"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <div class="shell topbar-inner">
+    <a class="brand" href="./" id="brand-link" aria-label="lanslice — go to the shared folder root">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" focusable="false">
+          <rect width="64" height="64" rx="16" fill="#1c1814"/>
+          <circle cx="32" cy="32" r="19" fill="none" stroke="#f7efe2" stroke-opacity=".28" stroke-width="2.6"/>
+          <path d="M32 32V13a19 19 0 0 1 14.55 6.79z" fill="#ff5a1f"/>
+          <path d="M32 32l14.55-12.21A19 19 0 0 1 50.07 26.13z" fill="#ff8a55"/>
+          <circle cx="32" cy="32" r="4.6" fill="#f7efe2"/>
+          <circle cx="46.55" cy="19.79" r="2.4" fill="#f7efe2"/>
+        </svg>
+      </span>
+      <span class="brand-word">lanslice</span>
+    </a>
+    <span class="pill-local" title="Served directly by the host on your local network — no internet involved.">
+      <span class="pill-dot" aria-hidden="true"></span>
+      Local network only
+    </span>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-art" aria-hidden="true">
+      <svg class="hero-radar" viewBox="0 0 420 420" focusable="false">
+        <defs>
+          <radialGradient id="hero-glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#ff5a1f" stop-opacity=".32"/>
+            <stop offset="100%" stop-color="#ff5a1f" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="hero-beam" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0%" stop-color="#ff5a1f" stop-opacity=".02"/>
+            <stop offset="100%" stop-color="#ff5a1f" stop-opacity=".7"/>
+          </linearGradient>
+        </defs>
+        <circle cx="210" cy="210" r="200" fill="url(#hero-glow)"/>
+        <g fill="none" stroke="#f7efe2" stroke-opacity=".14" stroke-width="1.5">
+          <circle cx="210" cy="210" r="70"/>
+          <circle cx="210" cy="210" r="125"/>
+          <circle cx="210" cy="210" r="180"/>
+          <path d="M210 30v360M30 210h360" stroke-dasharray="2 9" stroke-opacity=".18"/>
+        </g>
+        <g class="hero-sweep">
+          <path d="M210 210L210 32a178 178 0 0 1 102.1 32.2z" fill="url(#hero-beam)"/>
+          <path d="M210 210L210 32" stroke="#ff7a45" stroke-width="2" stroke-linecap="round"/>
+        </g>
+        <g fill="#f7efe2">
+          <circle cx="210" cy="85" r="4.5"/>
+          <circle cx="300" cy="140" r="3.5" fill-opacity=".85"/>
+          <circle cx="124" cy="152" r="3" fill-opacity=".55"/>
+          <circle cx="290" cy="290" r="3" fill-opacity=".45"/>
+          <circle cx="210" cy="210" r="7" fill="#ff5a1f"/>
+          <circle cx="210" cy="210" r="13" fill="none" stroke="#ff5a1f" stroke-opacity=".5" stroke-width="2"/>
+        </g>
+      </svg>
+    </div>
+    <div class="hero-content">
+      <p class="hero-eyebrow"><span class="eyebrow-beat" aria-hidden="true"></span>Shared folder</p>
+      <h1 class="hero-title is-placeholder" id="hero-title"><span class="hero-slash" aria-hidden="true">/</span><span id="hero-folder">Shared folder</span></h1>
+      <dl class="hero-stats" id="hero-stats" aria-label="Shared folder summary">
+        <div class="stat">
+          <dt class="stat-label" id="stat-files-label">Files</dt>
+          <dd class="stat-value" id="stat-files">—</dd>
+        </div>
+        <div class="stat">
+          <dt class="stat-label" id="stat-folders-label">Folders</dt>
+          <dd class="stat-value" id="stat-folders">—</dd>
+        </div>
+        <div class="stat">
+          <dt class="stat-label">Size</dt>
+          <dd class="stat-value" id="stat-size">—</dd>
+        </div>
+      </dl>
+      <div class="hero-row" id="hero-row" hidden>
+        <span class="badge-quickshare" id="badge-quickshare" hidden>
+          <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-zap"></use></svg>
+          Quick Share ready
+        </span>
+        <p class="hero-host" id="hero-host" hidden></p>
+      </div>
+      <div class="hero-notice" id="hero-readonly" hidden>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-lock"></use></svg>
+        <p><strong>Read-only share.</strong> <span>The host disabled uploads for this folder.</span></p>
+      </div>
+      <div class="hero-alert" id="hero-alert" role="alert" hidden>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
+        <p class="hero-alert-text" id="hero-alert-text"></p>
+        <button class="btn btn-on-dark btn-sm" type="button" id="hero-retry">Retry</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="workspace">
+    <section class="card browse-card" id="browse" tabindex="-1" aria-labelledby="browse-title">
+      <header class="card-head">
+        <div class="card-heading">
+          <span class="card-num" aria-hidden="true">01</span>
+          <h2 class="card-title" id="browse-title">Files</h2>
+        </div>
+        <div class="card-tools">
+          <span class="count-chip" id="browse-count" hidden></span>
+          <button class="icon-btn" type="button" id="refresh-btn" aria-label="Refresh folder listing" title="Refresh">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg>
+          </button>
+        </div>
+      </header>
+      <nav class="crumbs" id="crumbs" aria-label="Current folder"></nav>
+      <div class="toolbar">
+        <div class="searchbox">
+          <svg class="icon search-icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
+          <input class="search-input" id="filter" type="search" placeholder="Filter this folder" aria-label="Filter items in this folder" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <button class="search-clear" id="filter-clear" type="button" aria-label="Clear filter" hidden>
+            <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+      </div>
+      <div class="list-region" id="list-region"></div>
+    </section>
+
+    <section class="card upload-card" id="upload" aria-labelledby="upload-title">
+      <header class="card-head">
+        <div class="card-heading">
+          <span class="card-num" aria-hidden="true">02</span>
+          <h2 class="card-title" id="upload-title">Upload</h2>
+        </div>
+        <span class="target-chip" id="upload-target" title="Upload destination">
+          <svg class="icon icon-xs" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
+          <span class="target-text" id="upload-target-text">Shared folder</span>
+        </span>
+      </header>
+
+      <button class="dropzone" id="dropzone" type="button" aria-describedby="upload-hint">
+        <span class="dropzone-icon">
+          <svg class="icon" aria-hidden="true" focusable="false"><use id="dropzone-icon-use" href="#i-upload"></use></svg>
+        </span>
+        <span class="dropzone-title" id="dropzone-title">Drop files or folders here</span>
+        <span class="dropzone-sub" id="dropzone-sub">or tap to choose files</span>
+      </button>
+
+      <div class="upload-actions">
+        <button class="btn btn-primary" type="button" id="add-files-btn">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-file-plus"></use></svg>
+          Add files
+        </button>
+        <button class="btn btn-secondary" type="button" id="add-folder-btn">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-folder-plus"></use></svg>
+          Add folder
+        </button>
+      </div>
+      <p class="upload-hint" id="upload-hint">Files upload one at a time to the folder you're viewing.</p>
+      <p class="scan-note" id="scan-note" hidden><span class="spinner" aria-hidden="true"></span>Reading folder…</p>
+      <div class="skip-note" id="skip-note" role="status" hidden>
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"></use></svg>
+        <p id="skip-note-text"></p>
+        <button class="icon-btn icon-btn-sm" type="button" id="skip-dismiss" aria-label="Dismiss skipped files notice">
+          <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <div class="queue-head" id="queue-head" hidden>
+        <div class="queue-summary-wrap">
+          <h3 class="queue-title">Queue</h3>
+          <span class="queue-summary" id="queue-summary"></span>
+        </div>
+        <button class="btn btn-quiet btn-sm" type="button" id="clear-completed-btn" hidden>
+          <svg class="icon icon-sm" aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>
+          Clear completed
+        </button>
+      </div>
+      <ul class="queue" id="queue" aria-label="Upload queue"></ul>
+      <input class="visually-hidden" id="file-input" type="file" multiple tabindex="-1" aria-hidden="true">
+      <input class="visually-hidden" id="folder-input" type="file" webkitdirectory multiple tabindex="-1" aria-hidden="true">
+    </section>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="shell footer-inner">
+    <p class="footer-line">
+      <svg class="icon icon-sm footer-icon" aria-hidden="true" focusable="false"><use href="#i-zap"></use></svg>
+      Direct over your local network <span class="footer-dot" aria-hidden="true">·</span> No cloud, no account
+    </p>
+    <p class="footer-version" id="footer-version" hidden></p>
+  </div>
+</footer>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+<div class="visually-hidden" id="sr-live" aria-live="polite" aria-atomic="true"></div>
+<noscript><p class="noscript">lanslice needs JavaScript enabled to browse and upload files on this device.</p></noscript>
+</body>
+</html>

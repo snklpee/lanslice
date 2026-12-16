@@ -139,10 +139,12 @@ async fn token_gates_every_route_and_security_headers_are_present() {
 
     for uri in [
         "/s/wrong/".to_string(),
-        api("info"),
-        api("list"),
-        api("download?path=a.txt"),
-        format!("/s/{TOKEN}/assets/app.css"),
+        "/s/wrong/api/info".to_string(),
+        "/s/wrong/api/list".to_string(),
+        "/s/wrong/api/download?path=a.txt".to_string(),
+        format!("/s/{TOKEN}x/"),
+        format!("/s/{TOKEN}x/api/info"),
+        format!("/s/{TOKEN}x/assets/app.css"),
         "/".to_string(),
         "/s/".to_string(),
     ] {
@@ -151,7 +153,7 @@ async fn token_gates_every_route_and_security_headers_are_present() {
     }
 
     // Wrong token on API routes must not leak a JSON error shape.
-    let r = get(&app, &format!("/s/wrong/api/info")).await;
+    let r = get(&app, "/s/wrong/api/info").await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert!(r.body.is_empty());
 
@@ -186,7 +188,10 @@ async fn token_gates_every_route_and_security_headers_are_present() {
     ] {
         let r = get(&app, &format!("/s/{TOKEN}/assets/{asset}")).await;
         assert_eq!(r.status, StatusCode::OK, "asset {asset}");
-        assert!(r.header(header::CONTENT_TYPE).starts_with(ct), "asset {asset}");
+        assert!(
+            r.header(header::CONTENT_TYPE).starts_with(ct),
+            "asset {asset}"
+        );
         assert!(!r.body.is_empty());
         assert_eq!(r.header(hn("x-content-type-options")), "nosniff");
     }
@@ -234,7 +239,10 @@ async fn list_orders_filters_and_only_reports_shared_files() {
     assert_eq!(j["path"], "");
     assert_eq!(j["folder"], "shared");
     let entries = j["entries"].as_array().unwrap();
-    let names: Vec<&str> = entries.iter().map(|e| e["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names[0], "docs");
     assert_eq!(names[1], "photos");
     assert!(names.contains(&"a.txt"));
@@ -249,7 +257,7 @@ async fn list_orders_filters_and_only_reports_shared_files() {
     assert_eq!(entries[0]["size"], 0);
     assert!(entries[0]["modified"].is_u64() || entries[0]["modified"].is_null());
     assert_eq!(j["dirCount"], 2);
-    assert_eq!(j["fileCount"], 4);
+    assert_eq!(j["fileCount"], 3);
     let total = entries
         .iter()
         .filter(|e| e["kind"] == "file")
@@ -266,7 +274,15 @@ async fn list_orders_filters_and_only_reports_shared_files() {
     assert_eq!(j["entries"][0]["name"], "pic.jpg");
     assert_eq!(j["entries"][0]["size"], 4096);
 
-    for bad in ["..", "../", "photos/../docs", "%2e%2e", "a.txt", "outside-link", ".secret"] {
+    for bad in [
+        "..",
+        "../",
+        "photos/../docs",
+        "%2e%2e",
+        "a.txt",
+        "outside-link",
+        ".secret",
+    ] {
         let r = get(&app, &api(&format!("list?path={bad}"))).await;
         assert!(
             matches!(
@@ -311,15 +327,46 @@ async fn download_streams_files_with_attachment_and_supports_ranges() {
     assert_eq!(r.body, b"%PDF-1.4 fake");
     let cd = r.header(header::CONTENT_DISPOSITION);
     assert!(cd.is_ascii());
-    assert!(cd.contains("filename*=UTF-8''na_C3_AF_ve%20report%202026.pdf"), "cd was {cd}");
+    assert!(
+        cd.contains("filename=\"na_ve report 2026.pdf\""),
+        "cd was {cd}"
+    );
+    assert!(
+        cd.contains("filename*=UTF-8''na%C3%AFve%20report%202026.pdf"),
+        "cd was {cd}"
+    );
     assert_eq!(r.header(header::CONTENT_TYPE), "application/pdf");
 
     // Range variants.
     let cases = [
-        ("bytes=0-4", StatusCode::PARTIAL_CONTENT, "hello", "bytes 0-4/11", "5"),
-        ("bytes=6-", StatusCode::PARTIAL_CONTENT, "world", "bytes 6-10/11", "5"),
-        ("bytes=-5", StatusCode::PARTIAL_CONTENT, "world", "bytes 6-10/11", "5"),
-        ("bytes=8-999", StatusCode::PARTIAL_CONTENT, "rld", "bytes 8-10/11", "3"),
+        (
+            "bytes=0-4",
+            StatusCode::PARTIAL_CONTENT,
+            "hello",
+            "bytes 0-4/11",
+            "5",
+        ),
+        (
+            "bytes=6-",
+            StatusCode::PARTIAL_CONTENT,
+            "world",
+            "bytes 6-10/11",
+            "5",
+        ),
+        (
+            "bytes=-5",
+            StatusCode::PARTIAL_CONTENT,
+            "world",
+            "bytes 6-10/11",
+            "5",
+        ),
+        (
+            "bytes=8-999",
+            StatusCode::PARTIAL_CONTENT,
+            "rld",
+            "bytes 8-10/11",
+            "3",
+        ),
     ];
     for (range, status, body, cr, cl) in cases {
         let r = send(
@@ -364,9 +411,15 @@ async fn download_streams_files_with_attachment_and_supports_ranges() {
     // Things outside the shared tree.
     for (uri, status) in [
         (api("download?path=.secret"), StatusCode::FORBIDDEN),
-        (api("download?path=outside-link/outside.txt"), StatusCode::NOT_FOUND),
+        (
+            api("download?path=outside-link/outside.txt"),
+            StatusCode::NOT_FOUND,
+        ),
         (api("download?path=file-link.txt"), StatusCode::NOT_FOUND),
-        (api("download?path=../outside-file.txt"), StatusCode::BAD_REQUEST),
+        (
+            api("download?path=../outside-file.txt"),
+            StatusCode::BAD_REQUEST,
+        ),
         (api("download?path=/etc/passwd"), StatusCode::BAD_REQUEST),
         (api("download?path=photos"), StatusCode::NOT_FOUND),
         (api("download?path=missing.txt"), StatusCode::NOT_FOUND),
@@ -374,7 +427,9 @@ async fn download_streams_files_with_attachment_and_supports_ranges() {
     ] {
         let r = get(&app, &uri).await;
         assert_eq!(r.status, status, "uri {uri}");
-        assert!(r.header(header::CONTENT_TYPE).starts_with("application/json"));
+        assert!(r
+            .header(header::CONTENT_TYPE)
+            .starts_with("application/json"));
         assert!(r.json()["error"].is_string());
     }
 }
@@ -392,18 +447,27 @@ async fn upload_creates_folders_and_never_overwrites() {
     assert_eq!(j["name"], "hello.txt");
     assert_eq!(j["size"], 5);
     assert_eq!(j["renamed"], false);
-    assert_eq!(std::fs::read(fx.root.join("docs/new/hello.txt")).unwrap(), b"first");
+    assert_eq!(
+        std::fs::read(fx.root.join("docs/new/hello.txt")).unwrap(),
+        b"first"
+    );
 
     let r = put(&app, &path, &[], "second").await;
     assert_eq!(r.status, StatusCode::CREATED);
     let j = r.json();
     assert_eq!(j["path"], "docs/new/hello (1).txt");
     assert_eq!(j["renamed"], true);
-    assert_eq!(std::fs::read(fx.root.join("docs/new/hello (1).txt")).unwrap(), b"second");
+    assert_eq!(
+        std::fs::read(fx.root.join("docs/new/hello (1).txt")).unwrap(),
+        b"second"
+    );
 
     let r = put(&app, &path, &[], "third").await;
     assert_eq!(r.json()["path"], "docs/new/hello (2).txt");
-    assert_eq!(std::fs::read(fx.root.join("docs/new/hello.txt")).unwrap(), b"first");
+    assert_eq!(
+        std::fs::read(fx.root.join("docs/new/hello.txt")).unwrap(),
+        b"first"
+    );
 
     // Uploading a file whose name matches an existing directory gets renamed
     // instead of failing or clobbering the directory.
@@ -423,10 +487,16 @@ async fn upload_creates_folders_and_never_overwrites() {
         ("upload?path=", StatusCode::BAD_REQUEST),
         ("upload?path=docs/", StatusCode::BAD_REQUEST),
         ("upload?path=../evil.txt", StatusCode::BAD_REQUEST),
-        ("upload?path=a%2F..%2F..%2Fevil.txt", StatusCode::BAD_REQUEST),
+        (
+            "upload?path=a%2F..%2F..%2Fevil.txt",
+            StatusCode::BAD_REQUEST,
+        ),
         ("upload?path=.env", StatusCode::FORBIDDEN),
         ("upload?path=docs/.hidden", StatusCode::FORBIDDEN),
-        ("upload?path=docs/.lanslice-upload-x.part", StatusCode::FORBIDDEN),
+        (
+            "upload?path=docs/.lanslice-upload-x.part",
+            StatusCode::FORBIDDEN,
+        ),
         ("upload?path=a%5Cb.txt", StatusCode::BAD_REQUEST),
         ("upload?path=a%00b.txt", StatusCode::BAD_REQUEST),
     ] {
@@ -446,10 +516,17 @@ async fn upload_creates_folders_and_never_overwrites() {
 
     // No temp files left behind.
     for dir in ["", "docs", "docs/new"] {
-        let p = if dir.is_empty() { fx.root.clone() } else { fx.root.join(dir) };
+        let p = if dir.is_empty() {
+            fx.root.clone()
+        } else {
+            fx.root.join(dir)
+        };
         for entry in std::fs::read_dir(&p).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.starts_with(".lanslice-"), "leftover temp {name} in {dir}");
+            assert!(
+                !name.starts_with(".lanslice-"),
+                "leftover temp {name} in {dir}"
+            );
         }
     }
 
@@ -475,10 +552,19 @@ async fn upload_streams_chunked_bodies_without_content_length() {
         Ok(b"chunk two".to_vec()),
     ];
     let stream = futures_util::stream::iter(chunks);
-    let r = put(&app, &api("upload?path=chunked.bin"), &[], Body::from_stream(stream)).await;
+    let r = put(
+        &app,
+        &api("upload?path=chunked.bin"),
+        &[],
+        Body::from_stream(stream),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     assert_eq!(r.json()["size"], 19);
-    assert_eq!(std::fs::read(fx.root.join("chunked.bin")).unwrap(), b"chunk one chunk two");
+    assert_eq!(
+        std::fs::read(fx.root.join("chunked.bin")).unwrap(),
+        b"chunk one chunk two"
+    );
 }
 
 #[tokio::test]
@@ -499,9 +585,14 @@ async fn upload_limit_and_read_only_are_enforced_without_leftovers() {
     assert!(!fx.root.join("big.bin").exists());
 
     // Streaming body over the limit (no Content-Length) is cut off and cleaned.
-    let r = put(&limited, &api("upload?path=big2.bin"), &[], Body::from_stream(
-        futures_util::stream::iter(vec![Ok::<_, std::io::Error>(b"123456".to_vec())]),
-    ))
+    let r = put(
+        &limited,
+        &api("upload?path=big2.bin"),
+        &[],
+        Body::from_stream(futures_util::stream::iter(vec![Ok::<_, std::io::Error>(
+            b"123456".to_vec(),
+        )])),
+    )
     .await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(!fx.root.join("big2.bin").exists());
@@ -553,7 +644,13 @@ async fn include_hidden_exposes_dotfiles_but_never_reserved_temp_or_symlinks() {
     assert_eq!(std::fs::read(fx.root.join(".env.local")).unwrap(), b"KEY=1");
 
     // Reserved names stay blocked even when dotfiles are enabled.
-    let r = put(&hidden, &api("upload?path=.lanslice-upload-x.part"), &[], "x").await;
+    let r = put(
+        &hidden,
+        &api("upload?path=.lanslice-upload-x.part"),
+        &[],
+        "x",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let r = get(&hidden, &api("download?path=.lanslice-upload-x.part")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
@@ -563,7 +660,14 @@ async fn include_hidden_exposes_dotfiles_but_never_reserved_temp_or_symlinks() {
 async fn unsupported_methods_get_405_and_fallback_404s() {
     let fx = Fixture::new();
     let app = fx.app();
-    let r = send(&app, Method::POST, &api("upload?path=x.txt"), &[], Body::from("x")).await;
+    let r = send(
+        &app,
+        Method::POST,
+        &api("upload?path=x.txt"),
+        &[],
+        Body::from("x"),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
     let r = put(&app, &api("info"), &[], "x").await;
     assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);

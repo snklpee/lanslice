@@ -182,20 +182,21 @@ pub fn parse_size(raw: &str) -> Result<u64, String> {
         if number.matches('.').count() > 1 {
             return Err(format!("'{raw}' is not a valid size"));
         }
-        if !whole.chars().all(|c| c.is_ascii_digit())
-            || !frac.chars().all(|c| c.is_ascii_digit())
-        {
+        if !whole.chars().all(|c| c.is_ascii_digit()) || !frac.chars().all(|c| c.is_ascii_digit()) {
             return Err(format!("'{raw}' is not a valid size"));
         }
         let whole_v: f64 = if whole.is_empty() {
             0.0
         } else {
-            whole.parse::<f64>().map_err(|_| format!("'{raw}' is too large"))?
+            whole
+                .parse::<f64>()
+                .map_err(|_| format!("'{raw}' is too large"))?
         };
         let frac_v: f64 = if frac.is_empty() {
             0.0
         } else {
-            frac.parse::<f64>().map_err(|_| format!("'{raw}' is too large"))?
+            frac.parse::<f64>()
+                .map_err(|_| format!("'{raw}' is too large"))?
         };
         let frac_scaled = frac_v / 10f64.powi(frac.len() as i32);
         let value = (whole_v + frac_scaled) * multiplier as f64;
@@ -285,7 +286,10 @@ mod tests {
         ])
         .unwrap();
         assert!(cli.yes && cli.read_only && cli.no_quick_share);
-        assert_eq!(cli.max_upload, Some((1.5 * 1024.0 * 1024.0 * 1024.0) as u64));
+        assert_eq!(
+            cli.max_upload,
+            Some((1.5 * 1024.0 * 1024.0 * 1024.0) as u64)
+        );
         assert_eq!(cli.port, 8080);
         assert_eq!(cli.host, Some("192.168.1.9".parse().unwrap()));
         assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
@@ -294,8 +298,11 @@ mod tests {
 
     #[test]
     fn parses_send_with_global_flags() {
-        let cli = Cli::try_parse_from(["lanslice", "send", "--to", "Pixel", "a.txt", "b.txt"]).unwrap();
-        let Some(Command::Send(s)) = cli.command else { panic!("expected send") };
+        let cli =
+            Cli::try_parse_from(["lanslice", "send", "--to", "Pixel", "a.txt", "b.txt"]).unwrap();
+        let Some(Command::Send(s)) = cli.command else {
+            panic!("expected send")
+        };
         assert_eq!(s.to.as_deref(), Some("Pixel"));
         assert_eq!(s.files.len(), 2);
         assert_eq!(s.wait, 45);
@@ -340,7 +347,10 @@ mod tests {
     fn device_name_rejects_blank_override() {
         assert!(resolve_device_name(&Some("   ".into())).is_err());
         assert!(resolve_device_name(&Some("Desk\nEvil".into())).is_err());
-        assert_eq!(resolve_device_name(&Some("  Desk  ".into())).unwrap(), "Desk");
+        assert_eq!(
+            resolve_device_name(&Some("  Desk  ".into())).unwrap(),
+            "Desk"
+        );
         assert!(default_device_name().starts_with("lanslice ("));
     }
 }

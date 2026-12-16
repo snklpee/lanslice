@@ -58,7 +58,10 @@ pub fn render_terminal(data: &str) -> Result<String, String> {
 /// produced by the protocol engine; this helper just makes tests/readability
 /// easier.
 pub fn qr_url_host(url: &str) -> &str {
-    url.split("://").nth(1).and_then(|s| s.split('/').next()).unwrap_or("")
+    url.split("://")
+        .nth(1)
+        .and_then(|s| s.split('/').next())
+        .unwrap_or("")
 }
 
 #[cfg(test)]
@@ -67,7 +70,8 @@ mod tests {
 
     #[test]
     fn terminal_qr_contains_no_raw_escape_leak_at_end() {
-        let out = render_terminal("http://192.168.1.23:40000/s/0123456789abcdef0123456789abcdef/").unwrap();
+        let out = render_terminal("http://192.168.1.23:40000/s/0123456789abcdef0123456789abcdef/")
+            .unwrap();
         assert!(out.ends_with(RESET) || out.ends_with('\n'));
         assert!(out.contains('█') || out.contains('▀') || out.contains('▄'));
         assert!(out.lines().count() >= 20);
@@ -78,10 +82,7 @@ mod tests {
 
     #[test]
     fn quick_share_url_fits_a_qr_code() {
-        let url = format!(
-            "https://quickshare.google/qrcode#key={}",
-            "A".repeat(47)
-        );
+        let url = format!("https://quickshare.google/qrcode#key={}", "A".repeat(47));
         let out = render_terminal(&url).unwrap();
         assert!(out.lines().count() >= 15);
         let widest = out.lines().map(|l| l.chars().count()).max().unwrap();

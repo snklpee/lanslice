@@ -97,12 +97,36 @@ pub fn validate_segment(seg: &str, include_hidden: bool) -> Result<(), FsError> 
         {
             return Err(bad("That name is not valid on Windows"));
         }
-        let stem = seg.split('.').next().unwrap_or(seg).trim_end().to_ascii_uppercase();
+        let stem = seg
+            .split('.')
+            .next()
+            .unwrap_or(seg)
+            .trim_end()
+            .to_ascii_uppercase();
         let reserved_device = matches!(
             stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL"
-                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-                | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
         );
         if reserved_device {
             return Err(bad("That name is reserved on Windows"));
@@ -139,7 +163,9 @@ pub fn rel_string(segs: &[String]) -> String {
 fn map_access_io(e: io::Error, what: &str) -> FsError {
     match e.kind() {
         io::ErrorKind::NotFound => not_found(format!("{what} not found")),
-        io::ErrorKind::PermissionDenied => forbidden(format!("Permission denied while reading {what}")),
+        io::ErrorKind::PermissionDenied => {
+            forbidden(format!("Permission denied while reading {what}"))
+        }
         _ => internal(format!("Could not read {what}")),
     }
 }
@@ -278,7 +304,9 @@ pub async fn list_dir(dir: &Path, include_hidden: bool) -> Result<Listing, FsErr
         };
         let Some(dirent) = next else { break };
         let name_os = dirent.file_name();
-        let Some(name) = name_os.to_str() else { continue };
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
         if validate_segment(name, include_hidden).is_err() {
             continue;
         }
@@ -356,7 +384,8 @@ pub fn unique_name(name: &str, n: u64) -> String {
 /// returned guard removes the file on drop unless disarmed.
 pub async fn create_temp_upload(dir: &Path) -> Result<(PathBuf, TempUploadGuard), FsError> {
     for _ in 0..8 {
-        let nonce = random_hex(8).map_err(|_| internal("Could not generate a temporary file name"))?;
+        let nonce =
+            random_hex(8).map_err(|_| internal("Could not generate a temporary file name"))?;
         let path = dir.join(format!("{RESERVED_PREFIX}upload-{nonce}.part"));
         match tokio::fs::OpenOptions::new()
             .write(true)
@@ -403,7 +432,14 @@ mod tests {
 
     #[test]
     fn rejects_traversal_and_absolute_paths() {
-        for bad_path in ["../etc/passwd", "/etc/passwd", "a/../b", "a//b", "a/", "a\\b"] {
+        for bad_path in [
+            "../etc/passwd",
+            "/etc/passwd",
+            "a/../b",
+            "a//b",
+            "a/",
+            "a\\b",
+        ] {
             let res = parse_rel(bad_path, false);
             assert!(res.is_err(), "should reject {bad_path:?}: {res:?}");
         }
@@ -456,13 +492,22 @@ mod tests {
             std::os::unix::fs::symlink(root.join("file.txt"), root.join("filelink.txt")).unwrap();
         }
         let segs = parse_rel("link/passwd", false).unwrap();
-        assert!(matches!(resolve_file(&root, &segs).await, Err(FsError::NotFound(_))));
+        assert!(matches!(
+            resolve_file(&root, &segs).await,
+            Err(FsError::NotFound(_))
+        ));
         let segs = parse_rel("file.txt", false).unwrap();
-        assert!(matches!(resolve_dir(&root, &segs).await, Err(FsError::NotFound(_))));
+        assert!(matches!(
+            resolve_dir(&root, &segs).await,
+            Err(FsError::NotFound(_))
+        ));
         #[cfg(unix)]
         {
             let segs = parse_rel("filelink.txt", false).unwrap();
-            assert!(matches!(resolve_file(&root, &segs).await, Err(FsError::NotFound(_))));
+            assert!(matches!(
+                resolve_file(&root, &segs).await,
+                Err(FsError::NotFound(_))
+            ));
         }
         let segs = parse_rel("file.txt", false).unwrap();
         assert!(resolve_file(&root, &segs).await.is_ok());
