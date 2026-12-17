@@ -94,6 +94,47 @@ fn prompt_user(prompt: &str) {
 // Shared Quick Share service (receive + web send)
 // ===========================================================================
 
+/// How a running receiver handles an inbound consent request.
+#[derive(Clone, Debug, Default)]
+pub struct ReceivePolicy {
+    /// CLI `--yes`: accept every transfer without asking.
+    pub auto_accept: bool,
+    /// CLI terminal prompt (`AutoAccept` must be false).
+    pub interactive: bool,
+    /// GUI: enqueue the request for the in-app approval card instead of asking
+    /// on stdin.
+    pub gui_approval: bool,
+    /// CIDRs whose currently connected network may auto-accept transfers.
+    pub trusted_networks: Vec<String>,
+}
+
+impl ReceivePolicy {
+    pub fn cli(auto_accept: bool, interactive: bool) -> Self {
+        Self {
+            auto_accept,
+            interactive,
+            gui_approval: false,
+            trusted_networks: Vec::new(),
+        }
+    }
+
+    /// GUI receiver: never auto-accept on an untrusted network; ask in-app.
+    pub fn gui(trusted_networks: Vec<String>) -> Self {
+        Self {
+            auto_accept: false,
+            interactive: false,
+            gui_approval: true,
+            trusted_networks,
+        }
+    }
+
+    fn auto_accepts_now(&self) -> bool {
+        self.auto_accept
+            || (!self.trusted_networks.is_empty()
+                && crate::net::current_network_is_trusted(&self.trusted_networks))
+    }
+}
+
 /// A running Quick Share receiver plus the shared service the web UI uses to
 /// discover nearby devices and send files. Dropping it leaves cleanup to the
 /// caller; call [`QuickReceiver::stop`] on shutdown.
@@ -135,6 +176,25 @@ impl QuickReceiver {
         quiet: bool,
         stats: Option<Arc<Stats>>,
     ) -> anyhow::Result<Self> {
+        Self::start_with_policy(
+            share_dir,
+            device_name,
+            ReceivePolicy::cli(auto_accept, interactive),
+            quiet,
+            stats,
+        )
+        .await
+    }
+
+    /// Start a visible receiver with explicit consent policy (CLI auto/prompt
+    /// or GUI approval/trusted-networks).
+    pub async fn start_with_policy(
+        share_dir: PathBuf,
+        device_name: String,
+        policy: ReceivePolicy,
+        quiet: bool,
+        stats: Option<Arc<Stats>>,
+    ) -> anyhow::Result<Self> {
         let mut rqs = RQS::new(Visibility::Visible, None, Some(share_dir.clone()));
         rqs.set_device_name(Some(device_name));
         let (send_tx, _ble_rx) = match rqs.run().await {
@@ -151,7 +211,7 @@ impl QuickReceiver {
         let service = QuickService::new(rqs, send_tx, stats.clone());
         let action_tx = service.msg_tx.clone();
         let state_rx = action_tx.subscribe();
-        let ui = ReceiveUi::new(share_dir, auto_accept, interactive, quiet, stats);
+        let ui = ReceiveUi::new(share_dir, service.clone(), policy, quiet, stats);
         let ui_task = tokio::spawn(async move { ui.run(state_rx, action_tx).await });
 
         // Android Quick Share can miss an mDNS record that was announced before
@@ -266,6 +326,17 @@ pub struct TransferView {
     pub error: Option<String>,
 }
 
+/// An inbound Quick Share request waiting for the user to approve or decline it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingRequestView {
+    pub id: String,
+    pub from: String,
+    pub files: Vec<String>,
+    pub total_bytes: u64,
+    pub pin: Option<String>,
+}
+
 /// JSON state returned by the `/api/quick/*` endpoints.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +346,8 @@ pub struct QuickStateView {
     pub qr_url: Option<String>,
     pub devices: Vec<DeviceView>,
     pub transfer: Option<TransferView>,
+    /// Inbound transfers waiting for approval (GUI manual-accept mode).
+    pub incoming: Vec<IncomingRequestView>,
 }
 
 impl QuickStateView {
@@ -285,6 +358,7 @@ impl QuickStateView {
             qr_url: None,
             devices: Vec::new(),
             transfer: None,
+            incoming: Vec::new(),
         }
     }
 }
@@ -344,6 +418,7 @@ struct QuickUiState {
     qr_url: Option<String>,
     devices: Vec<DeviceEntry>,
     transfer: Option<TransferEntry>,
+    incoming: Vec<IncomingRequestView>,
 }
 
 /// Owns the single `rqs_lib` engine used by this process. The receive UI and
@@ -414,6 +489,60 @@ impl QuickService {
         })
     }
 
+    fn add_incoming(&self, cm: &ChannelMessage) {
+        let Some(meta) = cm.meta.as_ref() else {
+            return;
+        };
+        let request = IncomingRequestView {
+            id: cm.id.clone(),
+            from: source_name(cm),
+            files: meta.files.clone().unwrap_or_default(),
+            total_bytes: meta.total_bytes,
+            pin: meta
+                .pin_code
+                .clone()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
+        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = st.incoming.iter_mut().find(|r| r.id == request.id) {
+            *existing = request;
+        } else {
+            st.incoming.push(request);
+        }
+    }
+
+    fn clear_incoming(&self, id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.incoming.retain(|r| r.id != id);
+    }
+
+    /// Approve an inbound transfer waiting in the GUI approval queue.
+    pub fn accept_incoming(&self, id: &str) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = st.incoming.len();
+        st.incoming.retain(|r| r.id != id);
+        let found = st.incoming.len() != before;
+        drop(st);
+        if found {
+            send_action(&self.msg_tx, id, ChannelAction::AcceptTransfer);
+        }
+        found
+    }
+
+    /// Decline an inbound transfer waiting in the GUI approval queue.
+    pub fn reject_incoming(&self, id: &str) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = st.incoming.len();
+        st.incoming.retain(|r| r.id != id);
+        let found = st.incoming.len() != before;
+        drop(st);
+        if found {
+            send_action(&self.msg_tx, id, ChannelAction::RejectTransfer);
+        }
+        found
+    }
+
     pub fn snapshot(&self) -> QuickStateView {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut devices: Vec<DeviceView> = st.devices.iter().map(|d| d.view.clone()).collect();
@@ -429,6 +558,7 @@ impl QuickService {
             qr_url: st.qr_url.clone(),
             devices,
             transfer: st.transfer.as_ref().map(|t| t.view.clone()),
+            incoming: st.incoming.clone(),
         }
     }
 
@@ -957,8 +1087,9 @@ async fn monitor_send(
 
 struct ReceiveUi {
     term: Term,
+    service: Arc<QuickService>,
     quiet: bool,
-    auto_accept: bool,
+    policy: ReceivePolicy,
     out_dir: PathBuf,
     pending: VecDeque<ChannelMessage>,
     active_prompt: Option<String>,
@@ -974,19 +1105,21 @@ struct ReceiveUi {
 impl ReceiveUi {
     fn new(
         out_dir: PathBuf,
-        auto_accept: bool,
-        interactive: bool,
+        service: Arc<QuickService>,
+        policy: ReceivePolicy,
         quiet: bool,
         stats: Option<Arc<Stats>>,
     ) -> Self {
+        let terminal_prompt = policy.interactive && !policy.auto_accept && !policy.gui_approval;
         Self {
             term: Term::stdout(),
+            service,
             quiet,
-            auto_accept,
+            policy,
             out_dir,
             pending: VecDeque::new(),
             active_prompt: None,
-            line_rx: if interactive && !auto_accept {
+            line_rx: if terminal_prompt {
                 Some(spawn_stdin_lines())
             } else {
                 None
@@ -1112,10 +1245,13 @@ impl ReceiveUi {
             self.announced.remove(&id);
             self.milestones.remove(&id);
             self.begin_receive(&cm);
+            self.service.clear_incoming(&id);
             self.last_state.insert(id.clone(), state.clone());
-            if self.auto_accept {
+            if self.policy.auto_accepts_now() {
                 self.print_incoming(&cm, true);
                 send_action(action_tx, &id, ChannelAction::AcceptTransfer);
+            } else if self.policy.gui_approval {
+                self.service.add_incoming(&cm);
             } else {
                 self.pending.push_back(cm);
                 self.maybe_prompt(action_tx);
@@ -1129,6 +1265,7 @@ impl ReceiveUi {
 
         match state {
             State::ReceivingFiles => {
+                self.service.clear_incoming(&id);
                 self.begin_receive(&cm);
                 if self.announced.insert(id.clone()) && !self.quiet {
                     let t = &self.term;
@@ -1151,6 +1288,7 @@ impl ReceiveUi {
                 self.last_state.insert(id, state);
             }
             State::Finished => {
+                self.service.clear_incoming(&id);
                 self.terminal.insert(id.clone());
                 self.milestones.remove(&id);
                 let total = cm
@@ -1163,6 +1301,7 @@ impl ReceiveUi {
                 self.print_finished(&cm);
             }
             State::Rejected => {
+                self.service.clear_incoming(&id);
                 self.terminal.insert(id.clone());
                 self.finish_receive(&id, false);
                 if !self.quiet {
@@ -1175,6 +1314,7 @@ impl ReceiveUi {
                 }
             }
             State::Cancelled => {
+                self.service.clear_incoming(&id);
                 self.terminal.insert(id.clone());
                 self.cancel_receive(&id);
                 if !self.quiet {
@@ -1187,6 +1327,7 @@ impl ReceiveUi {
                 }
             }
             State::Disconnected => {
+                self.service.clear_incoming(&id);
                 let was_active = matches!(
                     self.last_state.get(&id),
                     Some(State::ReceivingFiles) | Some(State::WaitingForUserConsent)
@@ -2210,6 +2351,66 @@ mod tests {
             .find(|d| d.kind == kind)
             .expect("direction present");
         (d.files, d.bytes)
+    }
+
+    #[test]
+    fn receive_policy_only_auto_accepts_when_allowed() {
+        assert!(!ReceivePolicy::gui(Vec::new()).auto_accepts_now());
+        assert!(ReceivePolicy::cli(true, false).auto_accepts_now());
+        assert!(!ReceivePolicy::cli(false, true).auto_accepts_now());
+        // Invalid trusted entries are ignored instead of auto-accepting.
+        assert!(!ReceivePolicy::gui(vec!["bad".into()]).auto_accepts_now());
+    }
+
+    #[test]
+    fn gui_incoming_requests_queue_accept_and_reject() {
+        let rqs = RQS::new(Visibility::Invisible, None, None);
+        let (send_tx, _send_rx) = mpsc::channel::<SendInfo>(4);
+        let svc = QuickService::new(rqs, send_tx, None);
+        let cm: ChannelMessage = serde_json::from_value(serde_json::json!({
+            "id": "in-1",
+            "direction": "LibToFront",
+            "rtype": "Inbound",
+            "state": "WaitingForUserConsent",
+            "meta": {
+                "id": "in-1",
+                "source": { "name": "Pixel 9", "device_type": "Phone" },
+                "pin_code": "4821",
+                "files": ["photo.jpg", "notes.md"],
+                "total_bytes": 4200,
+                "ack_bytes": 0
+            }
+        }))
+        .expect("consent message should deserialize");
+        let mut actions = svc.msg_tx.subscribe();
+        svc.add_incoming(&cm);
+        let snap = svc.snapshot();
+        assert_eq!(snap.incoming.len(), 1);
+        let req = &snap.incoming[0];
+        assert_eq!(req.id, "in-1");
+        assert_eq!(req.from, "Pixel 9");
+        assert_eq!(req.files, vec!["photo.jpg", "notes.md"]);
+        assert_eq!(req.total_bytes, 4200);
+        assert_eq!(req.pin.as_deref(), Some("4821"));
+
+        // Re-adding the same request updates rather than duplicating it.
+        svc.add_incoming(&cm);
+        assert_eq!(svc.snapshot().incoming.len(), 1);
+
+        assert!(svc.accept_incoming("in-1"));
+        assert!(svc.snapshot().incoming.is_empty());
+        let action = actions.try_recv().expect("accept action queued");
+        assert_eq!(action.id, "in-1");
+        assert_eq!(action.action, Some(ChannelAction::AcceptTransfer));
+        assert!(!svc.accept_incoming("in-1"), "already handled");
+
+        svc.add_incoming(&cm);
+        assert!(svc.reject_incoming("in-1"));
+        assert!(svc.snapshot().incoming.is_empty());
+        let action = actions.try_recv().expect("reject action queued");
+        assert_eq!(action.id, "in-1");
+        assert_eq!(action.action, Some(ChannelAction::RejectTransfer));
+        assert_eq!(svc.snapshot().incoming.len(), 0);
     }
 
     #[tokio::test]

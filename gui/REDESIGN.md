@@ -11,9 +11,10 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
   - Right: status chip and guide `?` icon (36×36, focusable with accessible label). On macOS, **Settings…** (`⌘,`) is a native item in the application menu (after About) and there is **no gear in the header**; non-macOS builds keep a 36×36 settings gear in the header.
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
-- **Status chip priority:** `Sharing` (green, link active) → `Sending` (orange, Quick Share transfer active without a link) → `Quick Share on` (amber, send-only engine active without a link) → `Idle` (gray, no engine).
+- **Status chip priority:** `Approve transfer` (amber, an inbound Quick Share request is waiting) → `Sharing` (green, link active) → `Sending` (orange, outbound Quick Share transfer active without a link) → `Quick Share on` (amber, always-on receiver/send-only engine active without a link) → `Idle` (gray, no engine).
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
-- **Overlays:** Settings sheet and Onboarding overlay cover the header and content with an ink 40% scrim; focus is trapped until closed.
+- **Overlays:** Settings sheet, Onboarding overlay, and Incoming Quick Share approval cover the header and content with an ink 40% scrim; focus is trapped until closed. Approval is always topmost if it arrives while Settings or onboarding is open.
+- **Native menus (macOS):** `Lanslice ▸ Settings…` (`⌘,`); top-level `Receiving` menu with `Review Incoming Transfer…` (`⇧⌘A`, enabled only when pending), checkable `Receive via Quick Share`, `Trusted Networks` submenu (`Add Current Network` when the live subnet is not yet trusted, `Manage Trusted Networks… (N)`, checked disabled entries for each trusted CIDR), separator, `Open Received Files Folder`, and `Choose Received Files Folder…`.
 
 ## 2. Send files tab
 
@@ -44,7 +45,7 @@ File-first: pick arbitrary files from anywhere, then discover a device or show a
 - **Quick Share off:** replace controls with notice and `Open Settings` button.
   - Read-only: `Quick Share is off while Read-only is on.`
   - Disabled: `Quick Share is off. Turn it on in Settings to send to Android devices.`
-- **Engine lifecycle:** `Find nearby devices`, `Show QR code`, or `Send` automatically starts the send-only engine when no link share is running; it never accepts incoming files. It stops when the staged list is cleared (`Send more`, `Done`, removing the last file). Starting a link share replaces it and cancels any active send transfer with `Transfer cancelled because link sharing started.`
+- **Engine lifecycle:** sending and discovery reuse the always-on visible Quick Share receiver when it is running. If that receiver is unavailable, `Find nearby devices`, `Show QR code`, or `Send` starts the send-only fallback engine; it never accepts incoming files and stops when staging is cleared (`Send more`, `Done`, removing the last file). Starting a link share replaces either engine and cancels any active send transfer with `Transfer cancelled because link sharing started.`
 
 ### Sending and result states
 
@@ -65,13 +66,13 @@ File-first: pick arbitrary files from anywhere, then discover a device or show a
 
 The only place for browser/QR folder sharing. The folder comes from Settings or onboarding; there is no folder picker here and no Start button elsewhere.
 
-- **Idle:** one folder card: label `Folder`, folder name, display path (`~` shortened), ghost `Change in Settings`; body `Start to show a QR code and link for this folder.`; primary `Start sharing` (busy `Starting…`). If no folder is configured, show `No folder selected` / `Choose a folder in Settings.` and primary `Open Settings` instead of Start.
+- **Idle:** one folder card: label `Folder`, folder name, display path (`~` shortened), ghost `Change in Settings`; body: when Quick Share is enabled, `Quick Share receive stays on while Lanslice is open, saving incoming files here. Start to show a browser QR code and link.`; primary `Start sharing` (busy `Starting…`). If no folder is configured, show `No folder selected` / `Choose a folder in Settings.` and primary `Open Settings` instead of Start. If Quick Share is off, body `Start to show a QR code and link for this folder. Quick Share receive is off in Settings.`
 - **Starting:** folder card with disabled `Starting…`; status line `Opening your link…`. Failure shows the backend message in an inline alert and returns to idle.
 - **Active:** header status `Sharing`; folder card shows active folder, name/path, chip `Sharing`, and primary `Stop sharing` (busy `Stopping…`). Controls for settings changes remain in Settings and apply next start.
 - **Active body:**
   - **QR card (left):** 188 QR image, heading `Scan to open`, body `Scan with any phone camera to browse, download and upload.`; URL in a monospace field; buttons `Copy link` (primary) and `Open in browser` (secondary). Copy success shows inline `Link copied` for 2 s (announced in a live region).
   - **Link status card (right):** rows `via {iface} · {ip} · port {port}` (omit `via …` when loopback); chip `Browser + Quick Share` or `Browser only`; `Read-only` amber chip when applicable. Quick Share copy:
-    - Ready: `Quick Share receive is on while this link is running. Incoming transfers are accepted automatically and saved to this folder.`
+    - Ready: `Quick Share receive is on while this link is running. Incoming files are saved to this folder; untrusted senders wait for your approval.`
     - Read-only: `Quick Share is off while Read-only is on. Browser uploads are off too.`
     - Disabled: `Quick Share is off. Browser and QR sharing only.`
     - Loopback warning: `No LAN address found. This link only works on this computer.` Render `quick_warning` verbatim when present.
@@ -79,22 +80,27 @@ The only place for browser/QR folder sharing. The folder comes from Settings or 
     - Empty: `This folder is empty.` / `Files uploaded from a phone or received with Quick Share will appear here.`
     - Error: `Cannot read this folder: {e}` in an alert.
 
+## 3.5 Incoming Quick Share approval
+
+Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `Incoming Quick Share` orange eyebrow, title `{sender} wants to send {n} file(s)`, summary `{n} files · {size}`, up to 5 filenames (plus `and {n} more`), and destination line `Files are saved to {folder name}.`. If the request carries a PIN, show the `incoming-pin` amber block with `PIN`, large digits, and `Confirm this matches the PIN shown on {sender}'s phone.`; otherwise `Confirm with {sender} before accepting these files.` If more requests are queued, show `{n} more request(s) waiting.` Buttons: secondary `Decline` (`incoming-reject`) and primary `Accept files` (`incoming-accept`, autofocused). Actions remove the request optimistically and send Accept/Reject to the backend. `Esc` and page shortcuts do nothing while the dialog is open; there is no automatic acceptance unless the current network is in Trusted networks. Tooltips: `Decline this transfer` and `Save these files to your received-files folder`.
+
 ## 4. Settings sheet
 
-Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. They apply the next time you start sharing.` While sharing, also show chip `Applies next start`.
+Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.` While sharing, also show chip `Applies next start`.
 
 **Section `Share link`**
 
-- `Shared folder`: folder badge, name/path, secondary `Choose folder…` (native folder picker, title `Choose a folder to share`).
+- `Received files folder`: folder badge, name/path; secondary `Choose folder…` (native folder picker, title `Choose a folder to share`); helper `Quick Share receives and browser uploads are saved here. The default folder is created at startup; change it anytime.` Default is `~/Downloads/Lanslice`.
 - `Port` placeholder `Auto`, tooltip `Leave blank for a random free port`; `Upload limit per file` placeholder `Unlimited`, tooltip `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.`; helper `Blank port picks a free port; blank limit means unlimited.`
 - Toggle `Include hidden files` — `Share dotfiles and hidden folders.`
 - Toggle `Read-only` — `Turn off browser uploads and Quick Share.`
 
 **Section `Quick Share`**
 
-- Toggle `Quick Share` — `Receive from and send to nearby Android devices.` When Read-only is on, show it disabled/off with subtitle `Off while Read-only is on.` (retain the saved preference).
+- Toggle `Quick Share` — `Receive from and send to nearby Android devices.` When Read-only is on, show it disabled/off with subtitle `Off while Read-only is on.` (retain the saved preference). Quick Share receive stays on while Lanslice is open.
 - `Device name` placeholder `lanslice (your-hostname)`. Tooltip: `Name shown to nearby Android devices`.
-- Copy: `Quick Share receive works while a share link is running. Incoming transfers are accepted automatically.`
+- **Trusted networks** block (`trusted-networks`): heading `Trusted networks`, helper `Auto-accept incoming files only while connected to a trusted network.`, secondary `Add current network` (disabled when no live subnet or it is already trusted; tooltip `Auto-accept incoming Quick Share files while connected to this network`), current network line `Current network: {cidr}` / `Current network: {cidr} (trusted)` / `No Wi-Fi/Ethernet network detected.` List rows (mono CIDR, green dot, ghost `Remove`, tooltip `Stop auto-accepting transfers on this network`); empty copy `No trusted networks. Every incoming transfer asks for approval.`
+- Closing copy: `Quick Share receive stays on while Lanslice is open. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.`
 
 **Footer:** primary `Done`. Validation errors (`Port must be a number from 0 to 65535`, `Upload limit: {e}`, `Choose a folder to share first`) appear on Start sharing, not as sheet-field errors. Field edits save immediately.
 
@@ -104,8 +110,8 @@ Centred card 560 wide with scrim. First launch shows it when `GuiSettings.onboar
 
 - **Progress:** left text `Step {n} of 4`; four dots (done ink, current orange, upcoming outline). Expose `Step {n} of 4` as the progress label.
 - **Step 1 — `Send files`:** `Drop files anywhere on the Send files tab, or choose them from Finder. Then pick a nearby Android device and send.`
-- **Step 2 — `Share a link`:** `Choose a folder to share over your local network. Anyone on your network can scan the QR code to upload or download.` Include label `Folder to share`, current folder name/path, and button `Choose folder…`; choosing saves the folder immediately and applies next start.
-- **Step 3 — `Receive from Android`:** `Quick Share receive works while a share link is running. Incoming transfers are accepted automatically and saved to your shared folder.`
+- **Step 2 — `Share a link`:** `Choose the folder for received files and shared links. Anyone on your network can scan the QR code to upload or download.` Include label `Folder to share`, current folder name/path, and button `Choose folder…`; choosing saves the folder immediately.
+- **Step 3 — `Receive from Android`:** `Quick Share receive stays on while Lanslice is open. Incoming transfers ask for approval unless you trust the current network.`
 - **Step 4 — `Track every transfer`:** `Open Activity for live speed, ETA, and transfer history. Press ? anytime to replay this guide.`
 - **Buttons:** footer left `Skip` (steps 1–3 only); right `Back` (steps 2–4) and `Next` (steps 1–3). Step 4 primary is `Get started` on first run and `Done` when replaying.
 - **Dismissal:** `Skip`, `Esc`, or completing sets `onboarded = true` and closes. `Esc` behaves exactly like `Skip`; `Back` does not dismiss. Overlay blocks page shortcuts and header clicks.
@@ -140,6 +146,9 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 | Control | Tooltip copy | Shortcut | Where shown |
 | --- | --- | --- | --- |
 | Settings gear (non-macOS) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| `Accept files` / `Decline` (incoming approval) | `Save these files to your received-files folder` / `Decline this transfer` | — | Incoming approval dialog |
+| `Add current network` | `Auto-accept incoming Quick Share files while connected to this network` | — | Settings, Trusted networks |
+| `Remove` trusted network | `Stop auto-accepting transfers on this network` | — | Settings, Trusted networks |
 | `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet, dismissing the guide first if it is open |
 | Guide `?` | `Quick guide (⌘?)` | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | `Port` field | `Leave blank for a random free port` | — | Settings |
@@ -196,11 +205,13 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 ## 10. Headless snapshot scenes
 
-`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all six.
+`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all eight.
 
-- **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on; no share, no send engine, no overlay; header `Idle`.
+- **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads/Lanslice`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on, no trusted networks; no share, no send engine, no overlay; header `Idle`.
 - **`send`:** `Send files` tab with staged `invoice-2026-12.pdf` (254,812 B) and `archive.zip` (18,642,944 B); devices `Pixel 9` (`LAN`, selected) and `Pixel 7a` (`QR`); discovery stopped, send-only engine active, no transfer; `Send 2 files (18.9 MB)` enabled; header `Quick Share on`.
-- **`sharing`:** `Share link` tab active with demo folder `~/Downloads` (`Downloads`), URL `http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/`, IP `192.168.1.24`, iface `en0`, port `45120`, `quick_ready = true`, Read-only off, browser QR settled, copy status empty, and the six demo folder items (4 files, 2 folders); header `Sharing`.
+- **`sharing`:** `Share link` tab active with demo folder `~/Downloads/Lanslice` (`Lanslice`), URL `http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/`, IP `192.168.1.24`, iface `en0`, port `45120`, `quick_ready = true`, Read-only off, browser QR settled, copy status empty, and the six demo folder items (4 files, 2 folders); header `Sharing`.
 - **`activity`:** `Activity` tab with populated analytics: 12 completed files, 248.6 MB, active Quick Share send to `Pixel 9` at `18.2 MB/s` with ETA `1s`, active transfer time 18.0 s, average `13.8 MB/s`, peak observed `22.4 MB/s`, files/sec `0.67 files/s` (12 ≥ 10), 1 active transfer; directions Browser upload 5 / 82.4 MB, Browser download 2 / 34.1 MB, Quick Share send 3 / 96.0 MB, Quick Share receive 2 / 36.1 MB; 60 deterministic chart bars peaking at 22.4 MB/s; 9 history rows matching the direction totals (5 Browser upload with filenames, 2 Browser download with filenames, 1 Quick Share send · Pixel 9, 1 Quick Share receive · Pixel 7a), newest first; active link share behind it, header `Sharing`.
 - **`onboarding`:** onboarding overlay at Step 1 (`Send files`) over the empty `Send files` tab; `onboarded = false`; no share; header and tabs dimmed/inert behind scrim.
 - **`settings`:** Settings sheet open over the `sharing` scene; `onboarded = true`; default settings fields as in `idle`; sheet shows the `Applies next start` chip; header/status dimmed behind scrim.
+- **`trusted`:** the `settings` scene with `trusted_networks = ["192.168.0.0/24"]` so Settings shows a trusted network row and remove button.
+- **`incoming`:** `idle` scene plus an inbound request from `Pixel 9` with three files (`IMG_2041.HEIC`, `trip-notes.md`, `boarding-pass.pdf`), total `18.6 MB`, PIN `4821`; approval dialog topmost, header chip `Approve transfer`.

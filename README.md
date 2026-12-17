@@ -143,16 +143,25 @@ What it does:
 - **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
   with a header status chip and guide `?` button. On macOS, **Settings…**
   (`⌘,`) lives in the app menu; other platforms keep the header gear.
-- **File-first Quick Share** — drop or pick arbitrary files from anywhere on
-  disk (up to 200), discover nearby Android devices or show a QR code, pick a
-  device, and send. No shared folder or active link is needed; sending starts a
-  send-only Quick Share engine automatically. Transfer states show PIN, live
-  progress, cancel, and retry/send-more actions.
-- **Share link** — start and stop the same share session as the CLI for the
-  folder chosen in Settings. While sharing, the tab shows the QR code and URL
-  with **Copy link** and **Open in browser**, link/Quick Share status, and a
-  live **Folder contents** list with **Reveal** and **Refresh**. Incoming Quick
-  Share transfers are auto-accepted into the shared folder.
+- **Always-on Quick Share receiving** — while Lanslice is open with Quick Share
+  enabled, the Mac stays visible to Android devices on the same network. The
+  default **received-files folder** is `~/Downloads/Lanslice`, created and
+  rechecked at startup; change it anytime in Settings. Incoming transfers ask
+  for approval with the sender, files and matching PIN, unless the current
+  network is added to **Trusted networks** for auto-accept. Automatic
+  acceptance is never on by default. The macOS **Receiving** menu provides
+  Review Incoming Transfer, Receive via Quick Share, Trusted Networks,
+  Open Received Files Folder, and Choose Received Files Folder.
+- **File-first Quick Share send** — drop or pick arbitrary files from anywhere
+  on disk (up to 200), discover nearby Android devices or show a QR code, pick
+  a device, and send. Sending uses the always-on receiver engine (a send-only
+  engine is started automatically only if the receiver is unavailable). Transfer
+  states show PIN, live progress, cancel, and retry/send-more actions.
+- **Share link** — start and stop the browser/QR share session for the folder
+  chosen in Settings. While sharing, the tab shows the QR code and URL with
+  **Copy link** and **Open in browser**, link/Quick Share status, and a live
+  **Folder contents** list with **Reveal** and **Refresh**. Browser uploads and
+  Quick Share receives land in the same received-files folder.
 - **Activity** — in-memory session analytics: live speed and combined ETA,
   completed files and bytes, average speed, peak observed speed (measured
   1-second throughput, not link capacity), files per second after 10 completed
@@ -160,10 +169,11 @@ What it does:
   history with a two-click reset.
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
   from `?` or ⌘?) and a Settings sheet (`Lanslice ▸ Settings…` on macOS, gear
-  elsewhere) for shared folder, port,
-  upload limit, hidden files, read-only, Quick Share toggle, and device name.
-  Settings save automatically and apply the next time sharing starts; the
-  settings JSON includes an `onboarded` flag at
+  elsewhere) for received-files folder, port, upload limit, hidden files,
+  read-only, Quick Share toggle, device name, and trusted networks. Settings
+  save automatically; receive settings update when Settings closes, and
+  share-link changes apply next start. The settings JSON includes an
+  `onboarded` flag at
   `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
   `%APPDATA%\lanslice\gui-settings.json` on Windows.
@@ -187,8 +197,8 @@ not bundled (so macOS shows the generic `exec` icon in the app switcher) and
 is slower than the release app.
 
 Headless UI snapshots for visual checks (`idle`, `send`, `sharing`,
-`activity`, `onboarding`, `settings`; `--list-scenes` lists them, and
-`bash gui/scripts/verify.sh` renders them all):
+`activity`, `onboarding`, `settings`, `trusted`, `incoming`; `--list-scenes`
+lists them, and `bash gui/scripts/verify.sh` renders them all):
 
 ```sh
 cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
@@ -248,10 +258,12 @@ This is a sharing tool for networks you trust, and it is honest about that:
 | Android / iOS / iPadOS | Client only | — | — | Needs a browser |
 
 macOS asks for **Local Network** permission the first time it advertises or
-listens, and for **Bluetooth** access when the Quick Share BLE listener starts.
-Allow both, or discovery/receiving will fail. Settings live under System
-Settings → Privacy & Security → Local Network and Bluetooth; restart the share
-after changing them.
+listens. Allow it, or discovery/receiving will fail. This macOS build compiles
+the Quick Share engine without its BLE/CoreBluetooth feature and uses mDNS +
+TCP + QR only, so it does not wait on a Bluetooth permission prompt; Linux and
+Windows builds enable the experimental BLE transport. Settings live under
+System Settings → Privacy & Security → Local Network; restart the share after
+changing it.
 
 ## Prior art, checked 2026-12-16
 

@@ -19,7 +19,7 @@ run() {
 "$BIN" --list-scenes
 
 # Normal-size PNG and accessibility tree for every deterministic scene.
-for scene in idle send sharing activity onboarding settings; do
+for scene in idle send sharing activity onboarding settings trusted incoming; do
   run "$BIN" --snap "$OUT_DIR/gui-$scene.png" --scene "$scene" --at 0.6 --settle
   file "$OUT_DIR/gui-$scene.png"
   ls -l "$OUT_DIR/gui-$scene.png"
@@ -28,7 +28,7 @@ for scene in idle send sharing activity onboarding settings; do
 done
 
 # Taller viewports show the full send panel and Settings sheet without scrolling.
-for scene in send sharing activity settings; do
+for scene in send sharing activity settings trusted incoming; do
   run "$BIN" --snap "$OUT_DIR/gui-$scene-tall.png" --scene "$scene" \
     --at 0.6 --settle --size 1080x1600
   file "$OUT_DIR/gui-$scene-tall.png"

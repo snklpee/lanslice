@@ -120,8 +120,13 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
         .child(right)];
 
     if !empty {
+        let receive_note = if s.quick_share_enabled() {
+            "Quick Share receive stays on while Lanslice is open, saving incoming files here. Start to show a browser QR code and link."
+        } else {
+            "Start to show a QR code and link for this folder. Quick Share receive is off in Settings."
+        };
         children.push(
-            text("Start to show a QR code and link for this folder.")
+            text(receive_note)
                 .font(sans(12.5, 500.0))
                 .color(t.muted)
                 .wrap(),
@@ -353,7 +358,7 @@ fn link_status_card(info: &ShareInfo, t: &Palette) -> El {
 
     let (quick_text, quick_fg, quick_dot) = if info.quick_ready {
         (
-            "Quick Share receive is on while this link is running. Incoming transfers are accepted automatically and saved to this folder.",
+            "Quick Share receive is on while this link is running. Incoming files are saved to this folder; untrusted senders wait for your approval.",
             t.green_dark,
             t.green,
         )

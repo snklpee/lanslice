@@ -218,6 +218,120 @@ pub fn system_candidates() -> Vec<Candidate> {
     rank_interfaces(usable)
 }
 
+/// Parse an IPv4 CIDR (or a bare IPv4 address as `/32`) into its canonical
+/// network form, e.g. `192.168.0.42/24` -> `192.168.0.0/24`.
+pub fn normalize_ipv4_cidr(input: &str) -> Result<String, String> {
+    let raw = input.trim();
+    let (ip_part, prefix_part) = match raw.split_once('/') {
+        Some((ip, prefix)) => (ip.trim(), Some(prefix.trim())),
+        None => (raw, None),
+    };
+    let ip: Ipv4Addr = ip_part
+        .parse()
+        .map_err(|_| format!("'{input}' is not an IPv4 network"))?;
+    let prefix: u8 = match prefix_part {
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|&p| p <= 32)
+            .ok_or_else(|| format!("'{input}' needs a prefix from 0 to 32"))?,
+        None => 32,
+    };
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    let network = u32::from(ip) & mask;
+    Ok(format!("{}/{}", Ipv4Addr::from(network), prefix))
+}
+
+pub fn ipv4_in_cidr(ip: Ipv4Addr, cidr: &str) -> bool {
+    let Ok(normalized) = normalize_ipv4_cidr(cidr) else {
+        return false;
+    };
+    let Some((net, prefix)) = normalized.split_once('/') else {
+        return false;
+    };
+    let Ok(net) = net.parse::<Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    (u32::from(ip) & mask) == u32::from(net)
+}
+
+fn live_ipv4_interfaces() -> Vec<(String, Ipv4Addr, u8)> {
+    let Ok(ifaces) = get_if_addrs() else {
+        return Vec::new();
+    };
+    ifaces
+        .into_iter()
+        .filter(|iface| {
+            !matches!(
+                iface.oper_status,
+                IfOperStatus::Down
+                    | IfOperStatus::NotPresent
+                    | IfOperStatus::LowerLayerDown
+                    | IfOperStatus::Dormant
+            )
+        })
+        .filter_map(|iface| match iface.addr {
+            IfAddr::V4(v4) => Some((iface.name, v4.ip, v4.prefixlen)),
+            IfAddr::V6(_) => None,
+        })
+        .filter(|(_, ip, prefix)| usable_ipv4(*ip) && *prefix > 0)
+        .collect()
+}
+
+/// Canonical CIDRs of the IPv4 networks this machine is currently attached to,
+/// best LAN-facing candidate first. Never includes loopback/link-local/VPN
+/// ranking changes; callers display these as "current network" suggestions.
+pub fn current_subnet_cidrs() -> Vec<String> {
+    let mut scored: Vec<(i32, String)> = live_ipv4_interfaces()
+        .into_iter()
+        .map(|(name, ip, prefix)| {
+            let mask = u32::MAX << (32 - prefix);
+            let network = u32::from(ip) & mask;
+            (
+                score_interface(&name, ip),
+                format!("{}/{}", Ipv4Addr::from(network), prefix),
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out = Vec::new();
+    for (_, cidr) in scored {
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    out
+}
+
+/// Whether any live local IPv4 address belongs to one of the trusted CIDRs.
+pub fn current_network_is_trusted(trusted: &[String]) -> bool {
+    if trusted.is_empty() {
+        return false;
+    }
+    let trusted: Vec<String> = trusted
+        .iter()
+        .filter_map(|entry| normalize_ipv4_cidr(entry).ok())
+        .collect();
+    if trusted.is_empty() {
+        return false;
+    }
+    live_ipv4_interfaces()
+        .iter()
+        .any(|(_, ip, _)| trusted.iter().any(|cidr| ipv4_in_cidr(*ip, cidr)))
+}
+
 /// Build the browser URL shared in the QR code.
 pub fn share_url(host: Ipv4Addr, port: u16, token: &str) -> String {
     format!("http://{host}:{port}/s/{token}/")
@@ -317,5 +431,34 @@ mod tests {
             share_url("192.168.1.23".parse().unwrap(), 40000, "abc123"),
             "http://192.168.1.23:40000/s/abc123/"
         );
+    }
+
+    #[test]
+    fn cidr_normalization_and_matching() {
+        assert_eq!(
+            normalize_ipv4_cidr("192.168.0.42/24").unwrap(),
+            "192.168.0.0/24"
+        );
+        assert_eq!(normalize_ipv4_cidr("10.1.2.3").unwrap(), "10.1.2.3/32");
+        assert_eq!(normalize_ipv4_cidr("0.0.0.0/0").unwrap(), "0.0.0.0/0");
+        assert!(normalize_ipv4_cidr("192.168.0.1/33").is_err());
+        assert!(normalize_ipv4_cidr("not-an-ip").is_err());
+
+        assert!(ipv4_in_cidr(
+            "192.168.0.8".parse().unwrap(),
+            "192.168.0.0/24"
+        ));
+        assert!(ipv4_in_cidr(
+            "192.168.0.8".parse().unwrap(),
+            "192.168.0.99/24"
+        ));
+        assert!(!ipv4_in_cidr(
+            "192.168.1.8".parse().unwrap(),
+            "192.168.0.0/24"
+        ));
+        assert!(ipv4_in_cidr("10.1.2.3".parse().unwrap(), "10.1.2.3"));
+        assert!(!ipv4_in_cidr("10.1.2.3".parse().unwrap(), "bad"));
+        assert!(!current_network_is_trusted(&[]));
+        assert!(!current_network_is_trusted(&["bad/99".into()]));
     }
 }

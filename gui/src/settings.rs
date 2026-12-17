@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_FOLDER_NAME: &str = "Lanslice";
+
 use lanslice::session::ShareSettings;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +23,8 @@ pub struct GuiSettings {
     /// Empty or `0` means a random free port.
     pub port: String,
     pub quick_share: bool,
+    /// IPv4 CIDRs where inbound Quick Share transfers are auto-accepted.
+    pub trusted_networks: Vec<String>,
     /// Whether the first-run onboarding guide has been completed or skipped.
     #[serde(default)]
     pub onboarded: bool,
@@ -36,6 +40,7 @@ impl Default for GuiSettings {
             max_upload: String::new(),
             port: String::new(),
             quick_share: true,
+            trusted_networks: Vec::new(),
             onboarded: false,
         }
     }
@@ -44,6 +49,17 @@ impl Default for GuiSettings {
 impl GuiSettings {
     pub fn load() -> Self {
         Self::load_with_warning().0
+    }
+
+    /// Expand a leading `~/` (or bare `~`) against the home directory so
+    /// legacy/display-style paths never resolve relative to the process cwd.
+    pub fn normalize_folder(&mut self) {
+        if let Some(path) = expand_folder_path(&self.folder) {
+            let expanded = path.to_string_lossy().into_owned();
+            if expanded != self.folder {
+                self.folder = expanded;
+            }
+        }
     }
 
     /// Load settings, preserving an unreadable file instead of silently
@@ -57,7 +73,14 @@ impl GuiSettings {
             Err(_) => return (Self::default(), None),
         };
         match serde_json::from_str::<GuiSettings>(&raw) {
-            Ok(settings) => (settings, None),
+            Ok(mut settings) => {
+                let before = settings.folder.clone();
+                settings.normalize_folder();
+                if settings.folder != before && !rune::is_headless() {
+                    settings.save();
+                }
+                (settings, None)
+            }
             Err(e) => {
                 let backup = path.with_extension("json.bak");
                 let kept = std::fs::rename(&path, &backup).is_ok();
@@ -95,6 +118,57 @@ impl GuiSettings {
         }
     }
 
+    /// Create the receive/share folder if it does not exist yet and verify it
+    /// is still a directory. Called at startup and before (re)starting Quick
+    /// Share receiving so the advertised save location always exists.
+    pub fn ensure_folder(&self) -> Result<PathBuf, String> {
+        let raw = self.folder.trim();
+        if raw.is_empty() {
+            return Err("Choose a folder to receive files first".to_string());
+        }
+        let path = expand_folder_path(raw).unwrap_or_else(|| PathBuf::from(raw));
+        std::fs::create_dir_all(&path).map_err(|e| {
+            format!(
+                "Cannot create the received-files folder '{}': {e}",
+                path.display()
+            )
+        })?;
+        let md = std::fs::metadata(&path).map_err(|e| {
+            format!(
+                "Cannot open the received-files folder '{}': {e}",
+                path.display()
+            )
+        })?;
+        if !md.is_dir() {
+            return Err(format!("Not a folder: {}", path.display()));
+        }
+        Ok(path)
+    }
+
+    /// Add a canonical IPv4 CIDR to the trusted list. Returns `Ok(false)` when
+    /// it was already listed.
+    pub fn add_trusted_network(&mut self, cidr: &str) -> Result<bool, String> {
+        let normalized = lanslice::net::normalize_ipv4_cidr(cidr)?;
+        if self
+            .trusted_networks
+            .iter()
+            .any(|n| lanslice::net::normalize_ipv4_cidr(n).as_deref() == Ok(normalized.as_str()))
+        {
+            return Ok(false);
+        }
+        self.trusted_networks.push(normalized);
+        Ok(true)
+    }
+
+    pub fn remove_trusted_network(&mut self, cidr: &str) {
+        let target = lanslice::net::normalize_ipv4_cidr(cidr)
+            .unwrap_or_else(|_| cidr.trim().to_ascii_lowercase());
+        self.trusted_networks.retain(|n| {
+            lanslice::net::normalize_ipv4_cidr(n).unwrap_or_else(|_| n.trim().to_ascii_lowercase())
+                != target
+        });
+    }
+
     /// Validate the text fields and build a share session request.
     pub fn to_share_settings(&self) -> Result<ShareSettings, String> {
         if self.folder.trim().is_empty() {
@@ -119,7 +193,8 @@ impl GuiSettings {
             return Err("Device name cannot contain control characters or newlines".to_string());
         }
         Ok(ShareSettings {
-            dir: PathBuf::from(&self.folder),
+            dir: expand_folder_path(&self.folder)
+                .unwrap_or_else(|| PathBuf::from(self.folder.trim())),
             device_name: if device.is_empty() {
                 None
             } else {
@@ -131,6 +206,7 @@ impl GuiSettings {
             port,
             host: None,
             quick_share: self.quick_share,
+            trusted_networks: self.trusted_networks.clone(),
         })
     }
 }
@@ -157,17 +233,33 @@ pub fn home_dir() -> Option<PathBuf> {
     }
 }
 
+/// Resolve a user-facing path such as `~/Downloads` to an absolute path.
+/// Returns `None` when there is no home directory for a `~` path.
+pub fn expand_folder_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home_dir().map(|home| home.join(rest));
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+/// Default receive/share folder: `~/Downloads/Lanslice` (created at startup).
 pub fn default_folder() -> PathBuf {
     if let Some(home) = home_dir() {
-        let downloads = home.join("Downloads");
-        if downloads.is_dir() {
-            return downloads;
-        }
-        if home.is_dir() {
-            return home;
-        }
+        return home.join("Downloads").join(DEFAULT_FOLDER_NAME);
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(DEFAULT_FOLDER_NAME)
 }
 
 /// Shorten a path for display: replace the home directory prefix with `~`.
@@ -242,6 +334,70 @@ mod tests {
         let partial: GuiSettings = serde_json::from_str(r#"{"folder":"/tmp/share"}"#).unwrap();
         assert!(partial.quick_share);
         assert!(!partial.read_only);
+    }
+
+    #[test]
+    fn default_folder_is_created_on_demand_and_validated() {
+        assert_eq!(
+            default_folder().file_name().and_then(|n| n.to_str()),
+            Some(DEFAULT_FOLDER_NAME)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Downloads").join("Lanslice");
+        let mut s = GuiSettings {
+            folder: folder.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(!folder.exists());
+        let ensured = s.ensure_folder().unwrap();
+        assert!(ensured.is_dir());
+        // A second check is idempotent and preserves existing contents.
+        std::fs::write(folder.join("keep.txt"), b"ok").unwrap();
+        assert!(s.ensure_folder().is_ok());
+        assert!(folder.join("keep.txt").exists());
+
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        s.folder = file.to_string_lossy().into_owned();
+        assert!(s.ensure_folder().is_err());
+        s.folder = "   ".into();
+        assert!(s.ensure_folder().is_err());
+    }
+
+    #[test]
+    fn tilde_folder_paths_are_expanded_for_io() {
+        let home = home_dir().unwrap();
+        assert_eq!(
+            expand_folder_path("~/Downloads/Lanslice"),
+            Some(home.join("Downloads").join("Lanslice"))
+        );
+        assert_eq!(expand_folder_path("/tmp/x"), Some(PathBuf::from("/tmp/x")));
+        assert_eq!(expand_folder_path("  "), None);
+        let mut s = GuiSettings {
+            folder: "~/Downloads".into(),
+            ..Default::default()
+        };
+        s.normalize_folder();
+        assert_eq!(s.folder, home.join("Downloads").to_string_lossy());
+        assert!(s.to_share_settings().unwrap().dir.is_absolute());
+    }
+
+    #[test]
+    fn trusted_networks_are_canonicalized_and_deduplicated() {
+        let mut s = GuiSettings::default();
+        assert!(s.trusted_networks.is_empty());
+        assert!(s.add_trusted_network("192.168.0.42/24").unwrap());
+        assert!(!s.add_trusted_network("192.168.0.0/24").unwrap());
+        assert!(s.add_trusted_network("10.0.0.5").unwrap());
+        assert!(s.add_trusted_network("bad/99").is_err());
+        assert_eq!(s.trusted_networks, vec!["192.168.0.0/24", "10.0.0.5/32"]);
+        s.remove_trusted_network("192.168.0.1/24");
+        assert_eq!(s.trusted_networks, vec!["10.0.0.5/32"]);
+        // Round-trip keeps the list; partial files default to no trusted nets.
+        let round: GuiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(round.trusted_networks, s.trusted_networks);
+        let partial: GuiSettings = serde_json::from_str(r#"{"folder":"/tmp/share"}"#).unwrap();
+        assert!(partial.trusted_networks.is_empty());
     }
 
     #[test]

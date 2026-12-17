@@ -41,6 +41,7 @@ impl Fixture {
             port: 0,
             host: None,
             quick_share: false,
+            trusted_networks: Vec::new(),
         }
     }
 }

@@ -27,13 +27,12 @@ slow, but release is still the fastest.
 
 The GUI is currently verified on macOS only. Linux and Windows are untested.
 
-The bundle includes `NSLocalNetworkUsageDescription` and
-`NSBluetoothAlwaysUsageDescription`/`NSBluetoothPeripheralUsageDescription`,
-so macOS prompts for Local Network and Bluetooth access the first time sharing
-or Quick Share discovery uses them. Missing Bluetooth keys cause an immediate
-TCC crash when starting a share; if the host is still not visible on Android,
-allow Lanslice in System Settings → Privacy & Security → Local Network and
-Bluetooth and start the share again.
+The bundle includes `NSLocalNetworkUsageDescription` and Bluetooth usage
+descriptions for forward compatibility. On macOS `rqs_lib` is compiled without
+its experimental BLE feature, so the app starts mDNS/TCP immediately without a
+Bluetooth prompt or CoreBluetooth initialization. If the host is not visible on
+Android, allow Lanslice in System Settings → Privacy & Security → **Local
+Network** and start the share again.
 
 ## Using it
 
@@ -44,10 +43,30 @@ files** (default), **Share link**, and **Activity** — the right-side status
 chip, and the guide `?` button on the same horizontal line as the macOS traffic
 lights. On macOS, **Settings…** (`⌘,`) is in the app menu
 (**Lanslice ▸ Settings…**); non-macOS builds keep the header gear. The status
-chip shows `Sharing`, `Sending`,
+chip shows `Approve transfer` (incoming request), `Sharing`, `Sending`,
 `Quick Share on`, or `Idle`. There is no permanent settings card or hero; the
-active tab owns the window, and Settings and the guide open as modal overlays
-over a scrim.
+active tab owns the window, and Settings, the guide, and incoming-transfer
+approval open as modal overlays over a scrim.
+
+### Always-on receiving and approval
+
+While Lanslice is open with Quick Share enabled (and Read-only off), the Mac
+automatically advertises as a visible Quick Share device on the local network —
+you do not need to start a share link first. The received-files destination
+defaults to `~/Downloads/Lanslice`, is created/rechecked at startup, and can be
+changed anytime with **Choose folder…** in Settings or
+**Receiving ▸ Choose Received Files Folder…**.
+
+Incoming files are **never auto-accepted by default**. When a phone sends
+files, the approval dialog shows the sender, filenames, total size, and the PIN
+to compare with the phone; choose **Accept files** or **Decline**. To
+auto-accept on a network you control, open Settings → **Trusted networks** and
+choose **Add current network** (for example `192.168.0.0/24`), or use
+**Receiving ▸ Trusted Networks ▸ Add Current Network**. Transfers from other
+networks still ask for approval. The macOS **Receiving** menu also has
+**Review Incoming Transfer…** (enabled when a request is waiting),
+**Receive via Quick Share** (checked toggle), and **Open Received Files
+Folder**.
 
 ### Send files
 
@@ -71,24 +90,26 @@ phone or show a QR code. No shared folder or running share link is required.
   bar and stats, per-file rows, and **Cancel**. **Send more** clears the staged
   files after a successful send; failures and cancellations offer **Try again**
   or **Done**.
-- **Engine lifecycle:** starting to find devices, showing a QR code, or sending
-  automatically starts a send-only `QuickSender` engine when no link share is
-  running. It never accepts incoming files and stops when the staged list is
-  cleared. Starting a link share replaces it and cancels any active send
-  transfer.
+- **Engine lifecycle:** sending and discovery reuse the always-on visible
+  receiver. If that receiver is unavailable, finding devices, showing a QR
+  code, or sending starts a send-only `QuickSender` fallback which never
+  accepts incoming files and stops when the staged list is cleared. Starting a
+  link share replaces either engine and cancels any active send transfer.
 - **Quick Share off:** if Quick Share is disabled, or Read-only is on, the
   devices card explains why and offers **Open Settings** instead of device
   controls.
 
 ### Share link
 
-The only place to share a folder with browsers and accept Quick Share receives.
-The shared folder is chosen in Settings or during onboarding; this tab has no
-folder picker and no Start button lives anywhere else.
+The only place to start a browser/QR share link. The folder is chosen in
+Settings or during onboarding and is also the received-files folder; this tab
+has no folder picker and no Start button lives anywhere else. Quick Share
+receiving itself stays on even before you start this link.
 
 - **Idle:** shows the configured folder name and `~`-shortened path with
-  **Change in Settings**, and **Start sharing** (⌘↩). With no folder configured
-  it offers **Open Settings** instead.
+  **Change in Settings**, and **Start sharing** (⌘↩). It notes that Quick Share
+  receive is already on and saving incoming files there. With no folder
+  configured it offers **Open Settings** instead.
 - **Active:** the folder card shows the active folder, a `Sharing` chip, and
   **Stop sharing**. A QR card shows the scan-to-open QR code, URL field, **Copy
   link** (⌘C), and **Open in browser**; a link status card shows interface/IP,
@@ -96,9 +117,9 @@ folder picker and no Start button lives anywhere else.
   loopback-only links. A full-width **Folder contents** card lists the shared
   folder with **Reveal** and **Refresh folder list** (⌘R) and auto-refreshes
   while sharing.
-- Incoming Quick Share transfers are accepted automatically and saved to the
-  shared folder while a link is running. Read-only turns off both browser
-  uploads and Quick Share.
+- Incoming Quick Share files are saved to the shared folder while a link is
+  running, with the same approval / trusted-network policy as always-on
+  receiving. Read-only turns off both browser uploads and Quick Share.
 
 ### Activity
 
@@ -131,8 +152,8 @@ is persisted across launches.
 
 First launch shows a four-step guided overlay (`Send files`, `Share a link`,
 `Receive from Android`, `Track every transfer`) with step dots, Back/Next,
-Skip, and a final **Get started**. Step 2 lets you choose the shared folder
-immediately. Completing or skipping sets `onboarded = true` in the settings
+Skip, and a final **Get started**. Step 2 lets you choose the received-files /
+share folder immediately. Completing or skipping sets `onboarded = true` in the settings
 file. Replay the guide at any time from the header `?` button or ⌘?; replay
 always starts at step 1 and shows **Done** on the final step.
 
@@ -140,15 +161,17 @@ always starts at step 1 and shows **Done** on the final step.
 
 On macOS, choose **Lanslice ▸ Settings…** (or press ⌘,); other platforms use
 the header gear. It opens a centred modal sheet with auto-saving fields and a
-**Done** footer. Changes apply the next time sharing starts; while sharing, the
-sheet shows an `Applies next start` chip. Sections:
+**Done** footer. Receive settings update when Settings closes; while sharing,
+the sheet shows an `Applies next start` chip for share-link settings. Sections:
 
-- **Share link:** shared folder (native **Choose folder…** picker), port
-  (blank = random free port), upload limit per file (blank = unlimited),
-  include hidden files, and Read-only (turns off browser uploads and Quick
-  Share).
+- **Share link:** received-files folder (native **Choose folder…** picker;
+  default `~/Downloads/Lanslice`, created at startup), port (blank = random
+  free port), upload limit per file (blank = unlimited), include hidden files,
+  and Read-only (turns off browser uploads and Quick Share).
 - **Quick Share:** Quick Share toggle (disabled while Read-only is on, keeping
-  the saved preference) and device name.
+  the saved preference), device name, and **Trusted networks** (current network
+  display, **Add current network**, remove entries; auto-accept applies only
+  while connected to a trusted network).
 
 Validation errors (bad port, invalid upload limit, missing folder) are shown
 when you press **Start sharing**, not as sheet-field errors.
@@ -190,7 +213,7 @@ platform config path and reloaded on launch:
 
 Render deterministic UI scenes to a PNG (and optional accessibility tree) with
 no real dialogs, network, or timers, or run the bundled verification script.
-The six scenes are listed by `--list-scenes` in this order:
+The eight scenes are listed by `--list-scenes` in this order:
 
 - `idle` — empty **Send files** tab, idle header
 - `send` — **Send files** with staged files, discovered devices, Quick Share engine active
@@ -198,6 +221,8 @@ The six scenes are listed by `--list-scenes` in this order:
 - `activity` — populated **Activity** analytics, chart, and history
 - `onboarding` — first-run onboarding at step 1
 - `settings` — Settings sheet open over the sharing scene
+- `trusted` — Settings sheet with a trusted network entry
+- `incoming` — incoming approval modal with sender, files and PIN
 
 ```sh
 cargo run -p lanslice-gui -- --list-scenes
@@ -205,10 +230,11 @@ cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
 bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 ```
 
-`verify.sh` renders PNG and tree output for all six scenes at the default
-size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, and `settings`,
-and runs `gui/scripts/smoke.json` (focuses the `device-name` field) against the
-`settings` scene. All six scenes render and were inspected during the redesign.
+`verify.sh` renders PNG and tree output for all eight scenes at the default
+size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, `settings`,
+`trusted`, and `incoming`, runs `gui/scripts/smoke.json` (focuses the
+`device-name` field) against the `settings` scene, plus hover, drag-hover and
+menu-dispatch checks. All scenes render and were inspected on macOS.
 
 Packaging notes for the macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md). `gui/scripts/bundle-macos.sh`
 builds `dist/Lanslice.app` with `gui/icon.icns`; Finder/Explorer context-menu

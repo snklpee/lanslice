@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::{
-    choose_folder, close_settings, dismiss_onboarding, onboarding_back, onboarding_next,
-    settings::display_path,
+    add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
+    onboarding_next, remove_trusted_network, settings::display_path,
 };
 
 fn scrim() -> El {
@@ -137,8 +137,14 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
             col()
                 .w_full()
                 .gap(6.0)
-                .child(field_label("Shared folder", t))
+                .child(field_label("Received files folder", t))
                 .child(folder_row),
+        )
+        .child(
+            text("Quick Share receives and browser uploads are saved here. The default folder is created at startup; change it anytime.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
         )
         .child(
             row()
@@ -198,6 +204,114 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 )),
         );
 
+    let current_networks = lanslice::net::current_subnet_cidrs();
+    let current_network = current_networks.first().cloned();
+    let current_is_trusted = current_network.as_ref().is_some_and(|cur| {
+        s.trusted_networks.iter().any(|saved| {
+            lanslice::net::normalize_ipv4_cidr(saved).ok().as_deref()
+                == lanslice::net::normalize_ipv4_cidr(cur).ok().as_deref()
+        })
+    });
+
+    let mut trusted_list = col().key("trusted-network-list").w_full().gap(6.0);
+    if s.trusted_networks.is_empty() {
+        trusted_list = trusted_list.child(
+            text("No trusted networks. Every incoming transfer asks for approval.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    } else {
+        for (idx, network) in s.trusted_networks.iter().enumerate() {
+            let key = format!("trusted-remove-{idx}");
+            trusted_list = trusted_list.child(
+                row()
+                    .key(format!("trusted-network-{idx}"))
+                    .w_full()
+                    .padding(8.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .radius(10.0)
+                    .items_center()
+                    .fill(t.row_bg)
+                    .child(el().size(7.0, 7.0).radius(3.5).fill(t.green).a11y_hidden())
+                    .child(
+                        text(network.clone())
+                            .font(mono(11.5, 600.0))
+                            .color(t.text)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(with_help(
+                        button(
+                            &key,
+                            "Remove",
+                            Btn::Ghost,
+                            true,
+                            28.0,
+                            move |s: &mut State, _tx: &mut Tx| remove_trusted_network(s, idx),
+                        ),
+                        "Stop auto-accepting transfers on this network",
+                        None,
+                    )),
+            );
+        }
+    }
+
+    let add_current = with_help(
+        button(
+            "trusted-add-current",
+            "Add current network",
+            Btn::Secondary,
+            current_network.is_some() && !current_is_trusted,
+            32.0,
+            |s: &mut State, _tx: &mut Tx| add_current_network(s),
+        ),
+        "Auto-accept incoming Quick Share files while connected to this network",
+        None,
+    );
+    let current_label = match (&current_network, current_is_trusted) {
+        (Some(net), true) => format!("Current network: {net} (trusted)"),
+        (Some(net), false) => format!("Current network: {net}"),
+        (None, _) => "No Wi-Fi/Ethernet network detected.".to_string(),
+    };
+    let trusted_section = col()
+        .key("trusted-networks")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(t.row_bg)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .child(
+                    col()
+                        .gap(1.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text("Trusted networks").font(sans(12.5, 650.0)).color(t.text))
+                        .child(
+                            text("Auto-accept incoming files only while connected to a trusted network.")
+                                .font(sans(11.0, 500.0))
+                                .color(t.muted)
+                                .wrap(),
+                        ),
+                )
+                .child(add_current),
+        )
+        .child(
+            text(current_label)
+                .font(mono(10.5, 500.0))
+                .color(t.muted)
+                .truncate(),
+        )
+        .child(trusted_list);
+
     let quick_section = col()
         .w_full()
         .gap(10.0)
@@ -221,8 +335,9 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 .child(field_label("Device name", t))
                 .child(device_input),
         )
+        .child(trusted_section)
         .child(
-            text("Quick Share receive works while a share link is running. Incoming transfers are accepted automatically.")
+            text("Quick Share receive stays on while Lanslice is open. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.")
                 .font(sans(11.5, 500.0))
                 .color(t.muted)
                 .wrap(),
@@ -262,7 +377,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .modal(true, |s: &mut State| close_settings(s))
         .child(head)
         .child(
-            text("Changes save automatically. They apply the next time you start sharing.")
+            text("Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.")
                 .font(sans(12.0, 500.0))
                 .color(t.muted)
                 .wrap(),
@@ -282,8 +397,8 @@ const ONBOARDING_TITLES: [&str; 4] = [
 
 const ONBOARDING_BODIES: [&str; 4] = [
     "Drop files anywhere on the Send files tab, or choose them from Finder. Then pick a nearby Android device and send.",
-    "Choose a folder to share over your local network. Anyone on your network can scan the QR code to upload or download.",
-    "Quick Share receive works while a share link is running. Incoming transfers are accepted automatically and saved to your shared folder.",
+    "Choose the folder for received files and shared links. Anyone on your network can scan the QR code to upload or download.",
+    "Quick Share receive stays on while Lanslice is open. Incoming transfers ask for approval unless you trust the current network.",
     "Open Activity for live speed, ETA, and transfer history. Press ? anytime to replay this guide.",
 ];
 

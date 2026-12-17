@@ -54,10 +54,13 @@ dist/Lanslice.app/Contents/
   (`_FC9F5ED42C8A._tcp`) is not needed: `mdns-sd` uses raw multicast, not
   Bonjour APIs.
 - `NSBluetoothAlwaysUsageDescription` and
-  `NSBluetoothPeripheralUsageDescription`: required because `rqs_lib`'s BLE
-  listener scans for nearby Quick Share phones on macOS. Missing these keys
-  makes macOS terminate the app with `SIGABRT` (`TCC` privacy violation) the
-  moment sharing starts; both are needed for current and older macOS.
+  `NSBluetoothPeripheralUsageDescription`: retained for forward compatibility
+  if `rqs_lib`'s experimental BLE feature is enabled on macOS. The current
+  macOS build compiles `rqs_lib` with `default-features = false` (Linux/Windows
+  enable `experimental` via the target-specific dependency), so CoreBluetooth
+  is never touched, mDNS/TCP starts immediately, and no Bluetooth prompt can
+  block host visibility. Missing keys caused a TCC `SIGABRT` when BLE was
+  enabled on macOS.
 - `NSHumanReadableCopyright`
 
 For distribution, sign with a `Developer ID Application` identity using
@@ -93,9 +96,14 @@ open dist/Lanslice.app
 `lsappinfo info -only name,bundleID,bundlePath $(pgrep -f 'Lanslice.app/Contents/MacOS/Lanslice')`
 should report `Lanslice`, `dev.lanslice.gui`, and the app bundle path.
 
-Settings live at `~/Library/Application Support/lanslice/gui-settings.json`.
-The app menu (bold **Lanslice** menu) exposes **Settings…** (`⌘,`) directly
-under About; the header shows only the status chip and guide `?`.
+Settings live at `~/Library/Application Support/lanslice/gui-settings.json`;
+the default received-files folder is `~/Downloads/Lanslice`, created and
+rechecked at app startup. The app menu (bold **Lanslice** menu) exposes
+**Settings…** (`⌘,`) directly under About, and a **Receiving** menu offers
+**Review Incoming Transfer…**, checkable **Receive via Quick Share**,
+**Trusted Networks** (Add Current Network / Manage / entries), **Open Received
+Files Folder**, and **Choose Received Files Folder…**. The header shows only
+the status chip and guide `?`.
 
 ## 5. Limitations
 
@@ -104,8 +112,7 @@ under About; the header shows only the status chip and guide `?`.
 - Finder / Explorer context-menu integration (see `../ROADMAP.md`) requires a
   real signed Finder/Share extension or Windows/Linux shell extension and is
   not part of this bundle yet.
-- Local-network/Bluetooth permission prompts and real-phone Quick Share
-  transfers have not been verified end-to-end on this machine. If the host is
-  not visible on Android after starting a share, allow **Lanslice** under
-  System Settings → Privacy & Security → Local Network and Bluetooth, then
-  restart the share.
+- Local-network permission prompts and real-phone Quick Share transfers have
+  not been verified end-to-end on this machine. If the host is not visible on
+  Android, allow **Lanslice** under System Settings → Privacy & Security →
+  Local Network, then restart the app/share.

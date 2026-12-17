@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use crate::cli::resolve_device_name;
 use crate::net;
 use crate::qr::render_svg;
-use crate::quick::{QuickReceiver, QuickService};
+use crate::quick::{QuickReceiver, QuickService, ReceivePolicy};
 use crate::stats::Stats;
 use crate::util::random_token;
 use crate::web::{self, AppState, WebConfig};
@@ -36,6 +36,20 @@ pub struct ShareSettings {
     pub port: u16,
     pub host: Option<Ipv4Addr>,
     pub quick_share: bool,
+    /// IPv4 CIDRs (canonical `a.b.c.d/prefix`) where inbound Quick Share
+    /// transfers are auto-accepted; empty means always ask in-app.
+    pub trusted_networks: Vec<String>,
+}
+
+/// Settings for the always-on Quick Share receiver that runs while no browser
+/// share link is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiveSettings {
+    pub dir: PathBuf,
+    /// `None` uses `lanslice (<hostname>)`.
+    pub device_name: Option<String>,
+    /// IPv4 CIDRs where inbound transfers are auto-accepted.
+    pub trusted_networks: Vec<String>,
 }
 
 /// Public facts about a running share.
@@ -103,6 +117,32 @@ impl ShareHandle {
     }
 }
 
+/// Ensure the receive folder exists, then start the visible Quick Share
+/// receiver with the GUI approval policy. Used for the always-on receiver.
+pub async fn start_receiver_with_stats(
+    settings: ReceiveSettings,
+    stats: Option<Arc<Stats>>,
+) -> anyhow::Result<QuickReceiver> {
+    std::fs::create_dir_all(&settings.dir)
+        .with_context(|| format!("cannot create '{}'", settings.dir.display()))?;
+    let root = std::fs::canonicalize(&settings.dir)
+        .with_context(|| format!("cannot open '{}'", settings.dir.display()))?;
+    let md =
+        std::fs::metadata(&root).with_context(|| format!("cannot inspect '{}'", root.display()))?;
+    if !md.is_dir() {
+        bail!("Not a folder: {}", settings.dir.display());
+    }
+    let device_name = resolve_device_name(&settings.device_name).map_err(anyhow::Error::msg)?;
+    QuickReceiver::start_with_policy(
+        root,
+        device_name,
+        ReceivePolicy::gui(settings.trusted_networks),
+        true,
+        stats,
+    )
+    .await
+}
+
 /// Validate `dir` and start sharing it. Must be called inside a Tokio runtime.
 pub async fn start_share(settings: ShareSettings) -> anyhow::Result<ShareHandle> {
     start_share_with_stats(settings, None).await
@@ -161,13 +201,12 @@ pub async fn start_share_with_stats(
     let mut quick_service: Option<Arc<QuickService>> = None;
     let want_quick = settings.quick_share && !settings.read_only;
     if want_quick {
-        match QuickReceiver::start_with_stats(
+        // The GUI has no terminal prompt. Incoming transfers require explicit
+        // approval unless the current network is in the trusted list.
+        match QuickReceiver::start_with_policy(
             root.clone(),
             device_name.clone(),
-            // The GUI has no terminal prompt; incoming transfers are accepted
-            // automatically while the share is running.
-            true,
-            false,
+            ReceivePolicy::gui(settings.trusted_networks.clone()),
             true,
             Some(stats.clone()),
         )

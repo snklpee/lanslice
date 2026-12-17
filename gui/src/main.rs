@@ -17,8 +17,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lanslice::qr::render_svg;
-use lanslice::quick::{DeviceView, QuickService, QuickStateView, TransferView};
-use lanslice::session::{list_folder, FolderItem, ShareInfo};
+use lanslice::quick::{
+    DeviceView, IncomingRequestView, QuickService, QuickStateView, TransferView,
+};
+use lanslice::session::{list_folder, FolderItem, ReceiveSettings, ShareInfo};
 use lanslice::stats::{
     ActiveTransferView, DirectionStats, HistoryEntryView, Stats, StatsSnapshot, TransferKind,
 };
@@ -122,6 +124,7 @@ pub struct State {
     pub read_only: bool,
     pub include_hidden: bool,
     pub quick_share: bool,
+    pub trusted_networks: Vec<String>,
     pub onboarded: bool,
     pub dirty: bool,
 
@@ -177,6 +180,9 @@ pub struct State {
     copy_until: Option<Instant>,
     reset_until: Option<Instant>,
     transfer_dismissed: bool,
+    receiver_key_sent: Option<u64>,
+    menu_handle: Option<rune::AppHandle<State>>,
+    menu_fp: u64,
 }
 
 impl Default for State {
@@ -196,6 +202,7 @@ impl Default for State {
             read_only: settings.read_only,
             include_hidden: settings.include_hidden,
             quick_share: settings.quick_share,
+            trusted_networks: settings.trusted_networks,
             onboarded: settings.onboarded,
             dirty: false,
             sharing: None,
@@ -239,6 +246,9 @@ impl Default for State {
             copy_until: None,
             reset_until: None,
             transfer_dismissed: false,
+            receiver_key_sent: None,
+            menu_handle: None,
+            menu_fp: 0,
         };
         state.refresh_folder();
         state
@@ -255,6 +265,7 @@ impl State {
             max_upload: self.limit_input.text.clone(),
             port: self.port_input.text.clone(),
             quick_share: self.quick_share,
+            trusted_networks: self.trusted_networks.clone(),
             onboarded: self.onboarded,
         }
     }
@@ -404,6 +415,13 @@ fn quick_fingerprint(q: &QuickStateView) -> u64 {
         d.label.hash(&mut h);
         d.kind.hash(&mut h);
     }
+    for req in &q.incoming {
+        req.id.hash(&mut h);
+        req.from.hash(&mut h);
+        req.files.hash(&mut h);
+        req.total_bytes.hash(&mut h);
+        req.pin.hash(&mut h);
+    }
     if let Some(t) = &q.transfer {
         t.id.hash(&mut h);
         t.device_name.hash(&mut h);
@@ -494,7 +512,7 @@ fn clear_notice(s: &mut State) {
 }
 
 fn has_modal(s: &State) -> bool {
-    s.settings_open || s.onboarding.is_some()
+    s.settings_open || s.onboarding.is_some() || !s.quick_state.incoming.is_empty()
 }
 
 // ---------------------------------------------------------------------------
@@ -506,7 +524,13 @@ pub fn start_share(s: &mut State, _tx: &mut Tx) {
         return;
     }
     let settings = s.current_settings();
-    settings.save();
+    if !rune::is_headless() {
+        settings.save();
+    }
+    if let Err(e) = settings.ensure_folder() {
+        s.banner = Some(Banner::error(e));
+        return;
+    }
     let share = match settings.to_share_settings() {
         Ok(share) => share,
         Err(e) => {
@@ -547,27 +571,223 @@ pub fn open_settings(s: &mut State) {
     s.settings_open = true;
 }
 
+/// Trust the current IPv4 subnet so incoming files from it are auto-accepted.
+pub fn add_current_network(s: &mut State) {
+    let Some(cidr) = lanslice::net::current_subnet_cidrs().into_iter().next() else {
+        s.banner = Some(Banner::error(
+            "No Wi-Fi or Ethernet network was found to trust.",
+        ));
+        return;
+    };
+    let mut settings = s.current_settings();
+    match settings.add_trusted_network(&cidr) {
+        Ok(true) => {
+            s.trusted_networks = settings.trusted_networks;
+            s.dirty = true;
+            s.banner = None;
+        }
+        Ok(false) => {}
+        Err(e) => s.banner = Some(Banner::error(e)),
+    }
+}
+
+pub fn remove_trusted_network(s: &mut State, idx: usize) {
+    if idx < s.trusted_networks.len() {
+        s.trusted_networks.remove(idx);
+        s.dirty = true;
+    }
+}
+
+/// Approve an inbound Quick Share request from the GUI.
+pub fn accept_incoming(s: &mut State, id: &str) {
+    if let Some(backend) = &s.backend {
+        backend.send(Command::IncomingAccept(id.to_string()));
+    }
+    s.quick_state.incoming.retain(|r| r.id != id);
+    s.quick_fp = 0;
+}
+
+/// Decline an inbound Quick Share request from the GUI.
+pub fn reject_incoming(s: &mut State, id: &str) {
+    if let Some(backend) = &s.backend {
+        backend.send(Command::IncomingReject(id.to_string()));
+    }
+    s.quick_state.incoming.retain(|r| r.id != id);
+    s.quick_fp = 0;
+}
+
 /// macOS app-menu entry for Settings. If the guide is open, finish it first so
 /// the two modal overlays can never stack.
 fn open_settings_from_menu(s: &mut State, _tx: &mut Tx) {
+    if !s.quick_state.incoming.is_empty() {
+        // Keep the approval dialog topmost; Settings can be opened after it
+        // is resolved.
+        return;
+    }
     if s.onboarding.is_some() {
         dismiss_onboarding(s);
     }
     open_settings(s);
 }
 
-/// Native menu items. On macOS, Settings lives in the application menu with
-/// the standard ⌘, shortcut instead of a gear in the titlebar.
-fn native_menu_items() -> Vec<rune::MenuItem<State>> {
+fn menu_review_incoming(s: &mut State, _tx: &mut Tx) {
+    if s.quick_state.incoming.is_empty() {
+        return;
+    }
+    if let Some(handle) = &s.menu_handle {
+        handle.open();
+    }
+}
+
+fn menu_toggle_receiving(s: &mut State, _tx: &mut Tx) {
+    if s.read_only {
+        return;
+    }
+    s.quick_share = !s.quick_share;
+    s.dirty = true;
+}
+
+fn menu_add_current_network(s: &mut State, _tx: &mut Tx) {
+    add_current_network(s);
+}
+
+fn menu_open_received_folder(s: &mut State, tx: &mut Tx) {
+    let settings = s.current_settings();
+    let dir = match settings.ensure_folder() {
+        Ok(dir) => dir,
+        Err(e) => {
+            s.banner = Some(Banner::error(e));
+            return;
+        }
+    };
+    if let Err(e) = tx.reveal_path(&dir) {
+        s.banner = Some(Banner::error(format!(
+            "Could not open the received-files folder: {e}"
+        )));
+    }
+}
+
+fn menu_noop(_s: &mut State, _tx: &mut Tx) {}
+
+/// Native menu items shared by the app menu and the Receiving menu. On macOS
+/// Settings lives in the application menu (⌘,) instead of a titlebar gear.
+fn menu_items_for_state(s: &State) -> Vec<rune::MenuItem<State>> {
     #[cfg(target_os = "macos")]
     {
-        vec![rune::MenuItem::new("Settings…", open_settings_from_menu)
+        let mut items = vec![rune::MenuItem::new("Settings…", open_settings_from_menu)
             .id("settings")
-            .key_equivalent("cmd+,".parse().expect("valid cmd+, shortcut"))]
+            .key_equivalent("cmd+,".parse().expect("valid cmd+, shortcut"))];
+
+        let pending = s.quick_state.incoming.len();
+        let mut receiving = vec![
+            rune::MenuItem::new("Review Incoming Transfer…", menu_review_incoming)
+                .id("receiving-review")
+                .enabled(pending > 0)
+                .key_equivalent("cmd+shift+a".parse().expect("valid cmd+shift+a shortcut")),
+            rune::MenuItem::separator(),
+            rune::MenuItem::new("Receive via Quick Share", menu_toggle_receiving)
+                .id("receiving-toggle")
+                .checked(s.quick_share && !s.read_only)
+                .enabled(!s.read_only),
+        ];
+
+        let current = lanslice::net::current_subnet_cidrs().into_iter().next();
+        let current_trusted = current.as_ref().is_some_and(|cur| {
+            s.trusted_networks.iter().any(|saved| {
+                lanslice::net::normalize_ipv4_cidr(saved).ok().as_deref()
+                    == lanslice::net::normalize_ipv4_cidr(cur).ok().as_deref()
+            })
+        });
+        let add_current = rune::MenuItem::new("Add Current Network", menu_add_current_network)
+            .id("receiving-add-current-network")
+            .enabled(current.is_some() && !current_trusted);
+
+        let mut trusted_children: Vec<rune::MenuItem<State>> = vec![
+            add_current,
+            rune::MenuItem::new(
+                format!("Manage Trusted Networks… ({})", s.trusted_networks.len()),
+                open_settings_from_menu,
+            )
+            .id("receiving-manage-trusted"),
+        ];
+        if !s.trusted_networks.is_empty() {
+            trusted_children.push(rune::MenuItem::separator());
+            for (idx, network) in s.trusted_networks.iter().enumerate() {
+                trusted_children.push(
+                    rune::MenuItem::new(network.clone(), menu_noop)
+                        .id(format!("receiving-trusted-{idx}"))
+                        .checked(true)
+                        .enabled(false),
+                );
+            }
+        }
+        receiving.push(
+            rune::MenuItem::submenu("Trusted Networks", trusted_children)
+                .id("receiving-trusted")
+                .menu("Receiving"),
+        );
+        receiving.push(rune::MenuItem::separator());
+        receiving.push(
+            rune::MenuItem::new("Open Received Files Folder", menu_open_received_folder)
+                .id("receiving-open-folder")
+                .enabled(!s.folder.trim().is_empty()),
+        );
+        receiving.push(
+            rune::MenuItem::new("Choose Received Files Folder…", choose_folder)
+                .id("receiving-choose-folder"),
+        );
+
+        for item in receiving {
+            items.push(item.menu("Receiving"));
+        }
+        items
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = s;
         Vec::new()
+    }
+}
+
+fn menu_fingerprint(s: &State) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.quick_share.hash(&mut h);
+    s.read_only.hash(&mut h);
+    s.folder.hash(&mut h);
+    s.trusted_networks.hash(&mut h);
+    let pending: Vec<&str> = s
+        .quick_state
+        .incoming
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    pending.hash(&mut h);
+    lanslice::net::current_subnet_cidrs().hash(&mut h);
+    h.finish()
+}
+
+fn sync_menu(s: &mut State) {
+    #[cfg(target_os = "macos")]
+    {
+        if rune::is_headless() {
+            return;
+        }
+        let fp = menu_fingerprint(s);
+        if s.menu_fp == fp && fp != 0 {
+            return;
+        }
+        let Some(handle) = s.menu_handle.clone() else {
+            return;
+        };
+        let items = menu_items_for_state(s);
+        if handle.set_menu(items).is_ok() {
+            s.menu_fp = fp;
+            let _ = handle.take_menu_errors();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = s;
     }
 }
 
@@ -998,6 +1218,10 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !is_escape {
             return false;
         }
+        if !s.quick_state.incoming.is_empty() {
+            // An incoming transfer needs an explicit Accept or Decline.
+            return true;
+        }
         if s.onboarding.is_some() {
             dismiss_onboarding(s);
         } else {
@@ -1133,6 +1357,39 @@ fn can_send(s: &State) -> bool {
 // Backend events + polling
 // ---------------------------------------------------------------------------
 
+fn current_receiver_settings(s: &State) -> Option<ReceiveSettings> {
+    if !s.quick_share || s.read_only || s.folder.trim().is_empty() {
+        return None;
+    }
+    let device = s.device_input.text.trim();
+    let dir = crate::settings::expand_folder_path(&s.folder)
+        .unwrap_or_else(|| PathBuf::from(s.folder.trim()));
+    Some(ReceiveSettings {
+        dir,
+        device_name: if device.is_empty() {
+            None
+        } else {
+            Some(device.to_string())
+        },
+        trusted_networks: s.trusted_networks.clone(),
+    })
+}
+
+fn receiver_config_key(s: &State) -> u64 {
+    let mut h = DefaultHasher::new();
+    let cfg = current_receiver_settings(s);
+    cfg.as_ref()
+        .map(|c| c.dir.to_string_lossy().to_string())
+        .hash(&mut h);
+    cfg.as_ref()
+        .and_then(|c| c.device_name.clone())
+        .hash(&mut h);
+    let mut trusted = s.trusted_networks.clone();
+    trusted.sort();
+    trusted.hash(&mut h);
+    h.finish()
+}
+
 fn handle_event(s: &mut State, ev: Event) {
     match ev {
         Event::Started { info, quick, stats } => {
@@ -1222,6 +1479,16 @@ fn handle_event(s: &mut State, ev: Event) {
             s.last_folder_scan = None;
             s.refresh_folder();
         }
+        Event::ReceiverFailed(msg) => {
+            s.banner = Some(Banner::error(msg));
+            s.quick = None;
+            s.quick_state = QuickStateView::unavailable();
+            s.quick_fp = 0;
+            s.quick_pending = None;
+            s.quick_submitted.clear();
+            s.dropping_files = false;
+            s.transfer_dismissed = false;
+        }
         Event::QuickStopped => {
             s.quick = None;
             s.quick_state = QuickStateView::unavailable();
@@ -1272,6 +1539,13 @@ fn handle_event(s: &mut State, ev: Event) {
 }
 
 pub fn setup(s: &mut State, waker: Waker) {
+    if !rune::is_headless() {
+        // The default received-files folder is created/rechecked at startup.
+        if let Err(e) = s.current_settings().ensure_folder() {
+            s.banner = Some(Banner::error(e));
+        }
+        s.receiver_key_sent = None;
+    }
     if s.backend.is_none() {
         s.backend = Some(backend::spawn(waker.clone()));
     }
@@ -1286,6 +1560,8 @@ pub fn setup(s: &mut State, waker: Waker) {
         s.folder_tx = Some(tx);
         s.folder_rx = Some(rx);
     }
+    s.menu_fp = 0;
+    sync_menu(s);
 }
 
 fn apply_folder_scan(s: &mut State, scan: FolderScan) -> bool {
@@ -1370,7 +1646,33 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
 
     if s.dirty {
         s.dirty = false;
-        s.current_settings().save();
+        if !rune::is_headless() {
+            s.current_settings().save();
+        }
+    }
+
+    // Keep the always-on Quick Share receiver in sync with settings once the
+    // Settings/onboarding overlays are closed. Headless snapshots never touch
+    // the network.
+    if !rune::is_headless() && s.backend.is_some() && !s.settings_open && s.onboarding.is_none() {
+        let key = receiver_config_key(s);
+        if s.receiver_key_sent != Some(key) {
+            let cfg = current_receiver_settings(s);
+            let mut cfg = cfg;
+            if let Some(settings) = cfg.as_mut() {
+                match s.current_settings().ensure_folder() {
+                    Ok(path) => settings.dir = path,
+                    Err(e) => {
+                        s.banner = Some(Banner::error(e));
+                        cfg = None;
+                    }
+                }
+            }
+            if let Some(backend) = &s.backend {
+                backend.send(Command::ConfigureReceiver(cfg));
+            }
+            s.receiver_key_sent = Some(key);
+        }
     }
 
     // Render the canonical SVG logo in the header so the in-app mark, web
@@ -1538,6 +1840,8 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    sync_menu(s);
+
     let timers_pending =
         s.notice_until.is_some() || s.copy_until.is_some() || s.reset_until.is_some();
     if s.sharing.is_some() || s.quick.is_some() || timers_pending || s.folder_scan_inflight {
@@ -1554,7 +1858,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
 // ---------------------------------------------------------------------------
 
 const DEMO_URL: &str = "http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/";
-const DEMO_FOLDER: &str = "~/Downloads";
+const DEMO_FOLDER: &str = "~/Downloads/Lanslice";
 
 fn demo_items() -> Vec<FolderItem> {
     vec![
@@ -1600,7 +1904,7 @@ fn demo_items() -> Vec<FolderItem> {
 fn demo_share(quick_ready: bool) -> ShareInfo {
     ShareInfo {
         root: PathBuf::from(DEMO_FOLDER),
-        folder_name: "Downloads".into(),
+        folder_name: "Lanslice".into(),
         token: "7Hk2mQ9vR4xLpN8sT1wYzA".into(),
         url: DEMO_URL.into(),
         port: 45120,
@@ -1813,6 +2117,7 @@ fn scene_idle(s: &mut State) {
     s.read_only = false;
     s.include_hidden = false;
     s.quick_share = true;
+    s.trusted_networks.clear();
     s.onboarded = true;
     s.dirty = false;
     s.sharing = None;
@@ -1857,6 +2162,7 @@ fn scene_idle(s: &mut State) {
     s.copy_until = None;
     s.reset_until = None;
     s.transfer_dismissed = false;
+    s.receiver_key_sent = None;
 }
 
 fn scene_onboarding(s: &mut State) {
@@ -1881,6 +2187,7 @@ fn scene_send(s: &mut State) {
         qr_url: None,
         devices: demo_devices(),
         transfer: None,
+        incoming: Vec::new(),
     };
     s.send_files = vec![
         PathBuf::from("/Users/you/Downloads/invoice-2026-12.pdf"),
@@ -1910,6 +2217,27 @@ fn scene_settings(s: &mut State) {
     s.settings_open = true;
 }
 
+fn scene_trusted(s: &mut State) {
+    scene_settings(s);
+    s.trusted_networks = vec!["192.168.0.0/24".into()];
+}
+
+fn scene_incoming(s: &mut State) {
+    scene_idle(s);
+    s.quick_state.available = true;
+    s.quick_state.incoming = vec![IncomingRequestView {
+        id: "incoming-demo".into(),
+        from: "Pixel 9".into(),
+        files: vec![
+            "IMG_2041.HEIC".into(),
+            "trip-notes.md".into(),
+            "boarding-pass.pdf".into(),
+        ],
+        total_bytes: 18_642_944,
+        pin: Some("4821".into()),
+    }];
+}
+
 fn main() {
     let mut spec = AppSpec::<State> {
         fonts: &[
@@ -1924,6 +2252,8 @@ fn main() {
             ("activity", scene_activity),
             ("onboarding", scene_onboarding),
             ("settings", scene_settings),
+            ("trusted", scene_trusted),
+            ("incoming", scene_incoming),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -1934,9 +2264,17 @@ fn main() {
     let mut app = rune::App::new(spec)
         .titlebar(rune::Titlebar::new(44.0))
         .on_key_capture(keys);
-    for item in native_menu_items() {
+    let handle = app.handle();
+    let initial_state = State::default();
+    let initial_menu = menu_items_for_state(&initial_state);
+    for item in initial_menu {
         app = app.menu_item(item);
     }
+    app = app.init(move || {
+        let mut state = initial_state;
+        state.menu_handle = Some(handle);
+        state
+    });
     app.run();
 }
 
@@ -1962,8 +2300,8 @@ mod tests {
         assert!(!s.include_hidden);
         assert!(s.quick_share);
         assert_eq!(s.folder, DEMO_FOLDER);
-        assert_eq!(s.active_folder_name(), "Downloads");
-        assert_eq!(s.active_path_label(), "~/Downloads");
+        assert_eq!(s.active_folder_name(), "Lanslice");
+        assert_eq!(s.active_path_label(), "~/Downloads/Lanslice");
         assert_eq!(s.counts(), (4, 2, 22_183_688));
         assert!(s.sharing.is_none());
         assert!(s.quick.is_none());
@@ -2174,32 +2512,101 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn native_menu_exposes_settings_with_command_comma() {
-        let items = native_menu_items();
-        assert_eq!(items.len(), 1);
-        let item = &items[0];
-        assert_eq!(item.item_id(), "settings");
-        assert_eq!(item.title(), "Settings…");
-        assert!(matches!(item.location(), rune::MenuLocation::App));
-        let shortcut = item
-            .key_equivalent_shortcut()
-            .expect("Settings should have a key equivalent");
-        assert_eq!(shortcut.to_string(), "super+comma");
-
+    fn native_menu_exposes_settings_and_receiving_items() {
         let mut s = State::default();
         scene_idle(&mut s);
         let mut tx = Tx::default();
-        assert!(item.invoke(&mut s, &mut tx));
+        let items = menu_items_for_state(&s);
+        let settings = items
+            .iter()
+            .find(|i| i.item_id() == "settings")
+            .expect("settings item");
+        assert_eq!(settings.title(), "Settings…");
+        assert!(matches!(settings.location(), rune::MenuLocation::App));
+        assert_eq!(
+            settings
+                .key_equivalent_shortcut()
+                .expect("Settings shortcut")
+                .to_string(),
+            "super+comma"
+        );
+        let receiving = items
+            .iter()
+            .find(|i| i.item_id() == "receiving-trusted")
+            .expect("receiving menu");
+        assert!(receiving.is_submenu());
+        let flat: Vec<_> = items
+            .iter()
+            .flat_map(|i| std::iter::once(i).chain(i.children().into_iter().flatten()))
+            .collect();
+        let toggle = flat
+            .iter()
+            .find(|i| i.item_id() == "receiving-toggle")
+            .expect("receiving toggle");
+        assert!(toggle.is_checked());
+        assert!(toggle.is_enabled());
+        let review = flat
+            .iter()
+            .find(|i| i.item_id() == "receiving-review")
+            .expect("review item");
+        assert!(!review.is_enabled(), "disabled without a pending request");
+        let trusted = receiving.children().expect("trusted submenu children");
+        assert_eq!(trusted[0].item_id(), "receiving-add-current-network");
+
+        assert!(settings.invoke(&mut s, &mut tx));
         assert!(s.settings_open);
         s.settings_open = false;
 
         // Choosing Settings while the guide is open dismisses the guide first
         // so the two overlays never stack.
         scene_onboarding(&mut s);
-        assert!(item.invoke(&mut s, &mut tx));
+        assert!(settings.invoke(&mut s, &mut tx));
         assert!(s.settings_open);
         assert!(s.onboarding.is_none());
         assert!(s.onboarded);
+        s.settings_open = false;
+
+        // Review becomes enabled with a pending incoming transfer; Settings
+        // stays out of the way until the approval modal is resolved.
+        s.quick_state
+            .incoming
+            .push(lanslice::quick::IncomingRequestView {
+                id: "req-1".into(),
+                from: "Pixel 9".into(),
+                files: vec!["photo.jpg".into()],
+                total_bytes: 1234,
+                pin: Some("4821".into()),
+            });
+        let items = menu_items_for_state(&s);
+        let review = items
+            .iter()
+            .find(|i| i.item_id() == "receiving-review")
+            .unwrap();
+        assert!(review.is_enabled());
+        assert!(review.invoke(&mut s, &mut tx));
+        assert!(settings.invoke(&mut s, &mut tx));
+        assert!(!s.settings_open, "Settings must not open over approval");
+
+        // Trusted-network reflection and toggling.
+        s.quick_state.incoming.clear();
+        s.trusted_networks = vec!["192.168.0.0/24".into()];
+        let items = menu_items_for_state(&s);
+        let trusted = items
+            .iter()
+            .find(|i| i.item_id() == "receiving-trusted")
+            .unwrap();
+        let children = trusted.children().unwrap();
+        assert!(children
+            .iter()
+            .any(|c| c.title() == "192.168.0.0/24" && c.is_checked()));
+        s.quick_share = true;
+        let toggle = items
+            .iter()
+            .find(|i| i.item_id() == "receiving-toggle")
+            .unwrap();
+        assert!(toggle.invoke(&mut s, &mut tx));
+        assert!(!s.quick_share);
+        assert!(s.dirty);
     }
 
     #[test]
@@ -2251,5 +2658,53 @@ mod tests {
         ));
         assert_eq!(s.copy_status.as_deref(), Some("Link copied"));
         assert!(s.copy_until.is_some());
+    }
+
+    #[test]
+    fn incoming_approval_is_modal_and_requires_an_explicit_choice() {
+        let mut s = State::default();
+        scene_incoming(&mut s);
+        let mut tx = Tx::default();
+        assert!(has_modal(&s));
+        // Escape and page shortcuts must not dismiss or bypass the prompt.
+        assert!(keys(&mut s, &key_event(Key::Escape, Mods::NONE), &mut tx));
+        assert!(!s.quick_state.incoming.is_empty());
+        assert!(!keys(
+            &mut s,
+            &key_event(Key::Command('o'), Mods::CMD),
+            &mut tx
+        ));
+        assert!(!s.quick_state.incoming.is_empty());
+
+        accept_incoming(&mut s, "incoming-demo");
+        assert!(s.quick_state.incoming.is_empty());
+        assert!(!has_modal(&s));
+        assert_eq!(s.quick_fp, 0);
+
+        // Reject removes the queued request as well.
+        scene_incoming(&mut s);
+        reject_incoming(&mut s, "incoming-demo");
+        assert!(s.quick_state.incoming.is_empty());
+    }
+
+    #[test]
+    fn current_network_actions_update_trusted_list() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let before = s.trusted_networks.len();
+        remove_trusted_network(&mut s, 999);
+        assert_eq!(s.trusted_networks.len(), before);
+        // If this test host has a live network, adding it is idempotent and
+        // persists through the settings model.
+        if let Some(cidr) = lanslice::net::current_subnet_cidrs().first().cloned() {
+            add_current_network(&mut s);
+            assert!(s.trusted_networks.contains(&cidr));
+            assert!(s.dirty);
+            let count = s.trusted_networks.len();
+            s.dirty = false;
+            add_current_network(&mut s);
+            assert_eq!(s.trusted_networks.len(), count);
+            assert!(!s.dirty);
+        }
     }
 }

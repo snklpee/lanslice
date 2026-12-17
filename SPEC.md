@@ -127,8 +127,9 @@ definitions):
   (no root top padding), spans the full width as a `.window_drag()` band so the
   entire top edge moves the window, and vertically centres a compact 24 px mark
   + `lanslice` wordmark, the three tabs — `Send files` (default), `Share link`,
-  and `Activity` — the status chip (`Sharing`, `Sending`, `Quick Share on`,
-  `Idle`), and guide `?` on the same line as the macOS traffic lights (leading
+  and `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
+  `Quick Share on`, `Idle`), and guide `?` on the same line as the macOS
+  traffic lights (leading
   inset = chrome inset + 14). On macOS, Settings lives in the application menu
   as `Settings…` with `⌘,` (no header gear); other platforms keep the header
   gear. Active tab owns the main surface;
@@ -138,23 +139,40 @@ definitions):
 - **Performance**: browser transfers use 256 KiB download chunks, 1 MiB
   buffered upload writes and `TCP_NODELAY`; Quick Share performance depends on
   the pinned `rqs_lib` transport and the release build.
+- **Always-on Quick Share receiving and approval**: while the app runs with
+  Quick Share enabled (and not Read-only), the backend keeps a visible
+  `QuickReceiver` engine advertising on the LAN, independent of whether a
+  browser share link is active. Its destination defaults to
+  `~/Downloads/Lanslice`, created/rechecked at startup and configurable as the
+  received-files folder in Settings. Incoming transfers are **not** auto-accepted
+  by default: `ReceivePolicy::gui` queues a request in `QuickStateView.incoming`
+  and the GUI shows a topmost approval dialog with sender, files, total size,
+  and PIN plus Decline/Accept files. Auto-accept happens only when the current
+  local IPv4 network matches an entry in the persisted `trusted_networks` CIDR
+  list (Settings shows the current network and Add current network). The macOS
+  `Receiving` menu offers Review Incoming Transfer, Receive via Quick Share,
+  Trusted Networks (Add Current Network, Manage, entries), Open Received Files
+  Folder, and Choose Received Files Folder. Closing the window/app stops the
+  receiver cleanly; starting a link share replaces the idle receiver and
+  stopping it restores the idle receiver. CLI `--yes` and terminal prompts keep
+  their existing behavior.
 - **Send files (file-first Quick Share)**: drop or pick arbitrary local files
   from any folders (native multi-select picker, deduplicated by canonical path,
   folders rejected, max 200 files, duplicate basenames refused). Staged files
   are listed beside nearby devices; discover LAN devices or show a QR code,
   select a device, then send. Shows transfer PIN, progress/stats, per-file
-  rows, cancel, retry/send-more, and error/notice states. Without a running link
-  share, finding devices, showing QR, or sending starts a send-only `QuickSender`
-  engine from `src/quick.rs` that never accepts incoming files and stops when
-  staging is cleared; starting a link share replaces it and cancels any active
-  send.
-- **Share link**: the only folder-sharing surface. The folder is chosen in
+  rows, cancel, retry/send-more, and error/notice states. Sending reuses the
+  always-on receiver engine; if it is unavailable, finding devices, showing QR,
+  or sending starts a send-only `QuickSender` fallback from `src/quick.rs` that
+  never accepts incoming files and stops when staging is cleared. Starting a
+  link share replaces either engine and cancels any active send.
+- **Share link**: the only browser-link sharing surface. The folder comes from
   Settings or onboarding; idle shows the folder with `Change in Settings` and
   `Start sharing`, active shows QR code and URL with Copy link / Open in
   browser, link/Quick Share status and warnings, and a live folder-contents
   list with Reveal and Refresh. Drives the same share session as the CLI via
-  `src/session.rs` (`start_share_with_stats`). Incoming Quick Share transfers
-  are auto-accepted and saved to the shared folder.
+  `src/session.rs` (`start_share_with_stats`). Browser uploads and Quick Share
+  receives are saved to this folder with the approval policy above.
 - **Activity**: in-memory session analytics backed by `src/stats.rs`
   (`StatsSnapshot`): UI polls about every 350 ms; live aggregate speed is the
   sum of per-transfer trailing-2 s window speeds (0 when stalled), combined ETA
@@ -171,9 +189,11 @@ definitions):
   distinguished; local HH:MM timestamp). Nothing persists across launches.
   Two-click reset clears counters/history/series/clock, preserves in-flight
   transfers, and rebases them so only post-reset bytes count.
-- **Settings sheet**: auto-saving fields for shared folder (native folder
-  dialog), port, per-file upload limit, include hidden, read-only, Quick Share
-  toggle, and device name, with validation shown on Start sharing. Persisted in
+- **Settings sheet**: auto-saving fields for received-files folder (native
+  folder dialog; default `~/Downloads/Lanslice`), port, per-file upload limit,
+  include hidden, read-only, Quick Share toggle, device name, and trusted
+  networks (current subnet shown; Add current network / Remove), with
+  validation shown on Start sharing. Persisted in
   `gui-settings.json` at the platform config path
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
@@ -201,11 +221,15 @@ definitions):
 - Performance: dependency crates are optimized even in the dev profile; the
   release `.app` is recommended for transfers. The web server sets
   `TCP_NODELAY`, streams downloads in 256 KiB chunks, and buffers uploads in
-  1 MiB blocks before writing.
-- Headless snapshots: `--list-scenes` returns six deterministic scenes in order
-  — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings` — rendered
-  with `--snap`/`--tree` and `--scene <id>`; `gui/scripts/verify.sh` captures
-  all six plus tall variants and a Settings `device-name` smoke script.
+  1 MiB blocks before writing. macOS builds `rqs_lib` with
+  `default-features = false` (no BLE/CoreBluetooth; mDNS + TCP + QR only) and
+  only non-macOS targets enable `experimental`, so a Bluetooth prompt cannot
+  gate startup advertisement.
+- Headless snapshots: `--list-scenes` returns eight deterministic scenes in
+  order — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings`,
+  `trusted`, `incoming` — rendered with `--snap`/`--tree` and `--scene <id>`;
+  `gui/scripts/verify.sh` captures all eight plus tall variants, hover states,
+  a Settings `device-name` smoke script, and the Settings menu dispatch.
   Snapshot checks and visual inspection pass on macOS.
 - Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
   `rune bundle`); notes in `gui/PACKAGING.md`. Identifier `dev.lanslice.gui`,
@@ -224,18 +248,23 @@ Crate layout:
 
 - `gui/Cargo.toml` — package `lanslice-gui`, binary `lanslice-gui`, Rune git
   dependency pinned by rev, depends on the root `lanslice` library.
-- `gui/src/main.rs` — app state, Rune `AppSpec`, six headless snapshot scenes,
-  command/event wiring between UI and backend.
-- `gui/src/backend.rs` — background Tokio runtime owning the share session,
-  stats tracker, link-share service, and send-only Quick Share engine.
+- `gui/src/main.rs` — app state, Rune `AppSpec`, eight headless snapshot
+  scenes, command/event wiring between UI and backend, dynamic native menu
+  items.
+- `gui/src/backend.rs` — background Tokio runtime owning the always-on
+  `QuickReceiver`, share session, stats tracker, incoming accept/reject
+  commands, and send-only Quick Share fallback.
 - `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded`),
   platform config path, validation and conversion to `ShareSettings`.
 - `gui/src/ui.rs` and UI modules under `gui/src/ui*.rs` — Rune views for the
   header/tabs, file-first Send files, Share link, Activity, Settings sheet, and
   onboarding overlay.
 - Backend support in the root crate: `src/stats.rs` (session `Stats` and
-  `StatsSnapshot`), `src/session.rs` (`start_share_with_stats`), and
-  `src/quick.rs` (send-only `QuickSender`).
+  `StatsSnapshot`), `src/session.rs` (`start_share_with_stats`,
+  `start_receiver_with_stats`), `src/net.rs` (CIDR/current-network trust
+  helpers), and `src/quick.rs` (`ReceivePolicy`, `IncomingRequestView`,
+  `QuickReceiver::start_with_policy`, incoming queue, send-only `QuickSender`).
+  GUI modules include `gui/src/ui_incoming.rs`.
 - `gui/README.md` — standalone GUI guide; `gui/REDESIGN.md` — authoritative UX
   and copy spec.
 
@@ -270,7 +299,9 @@ Crate layout:
   from the shared folder; "Find nearby devices" discovers LAN devices or shows
   the server-rendered QR (`api/quick/qr.svg`); device list with selection; send
   action with PIN callout, progress, cancel and result states; polls
-  `api/quick/state` while discovering or transferring.
+  `api/quick/state` while discovering or transferring. The state payload's
+  `incoming` approval queue is used by the desktop GUI; browser/CLI behavior is
+  unchanged.
 - `index.html` references `assets/app.css`, `assets/app.js`, `assets/favicon.svg` relatively.
 - JS must parse with JavaScriptCore (`jsc`) and run in Safari/Chrome/Firefox current versions.
 

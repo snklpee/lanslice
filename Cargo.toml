@@ -46,8 +46,14 @@ tokio-util = { version = "0.7", features = ["io"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Quick Share protocol engine (UKEY2, protobuf, mDNS, QR handshake, BLE on
-# Linux/Windows). Pinned to a reviewed commit. GPL-3.0; see THIRD_PARTY.md.
-rqs_lib = { git = "https://github.com/asulwer/rquickshare.git", rev = "8746139580ce46376f6dc635fc2737c4569653bf" }
+# Linux/Windows only). Pinned to a reviewed commit. GPL-3.0; see
+# THIRD_PARTY.md. macOS leaves `experimental` off: BLE is not used there
+# (mDNS/TCP + QR handle receiving/sending), and avoiding btleplug/CoreBluetooth
+# prevents a Bluetooth permission prompt from blocking mDNS startup.
+rqs_lib = { git = "https://github.com/asulwer/rquickshare.git", rev = "8746139580ce46376f6dc635fc2737c4569653bf", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rqs_lib = { git = "https://github.com/asulwer/rquickshare.git", rev = "8746139580ce46376f6dc635fc2737c4569653bf", default-features = false, features = ["experimental"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

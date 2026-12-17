@@ -7,8 +7,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use lanslice::quick::{QuickSender, QuickService, SendFileSpec};
-use lanslice::session::{start_share_with_stats, ShareHandle, ShareInfo, ShareSettings};
+use lanslice::quick::{QuickReceiver, QuickSender, QuickService, SendFileSpec};
+use lanslice::session::{
+    start_receiver_with_stats, start_share_with_stats, ReceiveSettings, ShareHandle, ShareInfo,
+    ShareSettings,
+};
 use lanslice::stats::Stats;
 use rune::Waker;
 use tokio::sync::mpsc::UnboundedSender;
@@ -16,6 +19,12 @@ use tokio::sync::mpsc::UnboundedSender;
 pub enum Command {
     Start(ShareSettings),
     Stop,
+    /// Start, update, or stop the always-on Quick Share receiver. `None`
+    /// disables it (Quick Share off or read-only).
+    ConfigureReceiver(Option<ReceiveSettings>),
+    /// Approve/decline an inbound request queued by the GUI receiver.
+    IncomingAccept(String),
+    IncomingReject(String),
     QuickDiscover {
         with_qr: bool,
         device_name: Option<String>,
@@ -43,8 +52,10 @@ pub enum Event {
         quick: Arc<QuickService>,
         stats: Arc<Stats>,
     },
-    /// A send-only engine was stopped (staging cleared / Done).
+    /// An idle/send-only engine was stopped (staging cleared / share stopped).
     QuickStopped,
+    /// The always-on receiver could not start (non-fatal; UI shows a banner).
+    ReceiverFailed(String),
     /// Result of a Quick Share action; `Ok(())` means the action was accepted.
     QuickResult(Result<(), String>),
     StatsReset,
@@ -58,6 +69,47 @@ pub struct Backend {
 impl Backend {
     pub fn send(&self, cmd: Command) {
         let _ = self.cmds.send(cmd);
+    }
+}
+
+/// Keep the desired idle receiver in sync with `idle`. The link-share engine
+/// takes priority; callers only invoke this while no `ShareHandle` is active.
+async fn sync_idle_receiver(
+    idle: &mut Option<(QuickReceiver, ReceiveSettings)>,
+    desired: Option<ReceiveSettings>,
+    stats: &Arc<Stats>,
+    emit: &mut impl FnMut(Event),
+) {
+    if idle
+        .as_ref()
+        .is_some_and(|(_, cfg)| Some(cfg) == desired.as_ref())
+    {
+        return;
+    }
+    let had_idle = if let Some((old, _)) = idle.take() {
+        old.stop().await;
+        true
+    } else {
+        false
+    };
+    let Some(cfg) = desired else {
+        if had_idle {
+            emit(Event::QuickStopped);
+        }
+        return;
+    };
+    match start_receiver_with_stats(cfg.clone(), Some(stats.clone())).await {
+        Ok(receiver) => {
+            let quick = receiver.service();
+            *idle = Some((receiver, cfg));
+            emit(Event::QuickReady {
+                quick,
+                stats: stats.clone(),
+            });
+        }
+        Err(e) => emit(Event::ReceiverFailed(format!(
+            "Quick Share receive could not start: {e:#}"
+        ))),
     }
 }
 
@@ -83,13 +135,15 @@ pub fn spawn(waker: Waker) -> Backend {
                     return;
                 }
             };
-            let emit = |ev: Event| {
+            let mut emit = |ev: Event| {
                 let _ = event_tx.send(ev);
                 thread_waker();
             };
             rt.block_on(async move {
                 let stats = Arc::new(Stats::new());
                 let mut handle: Option<ShareHandle> = None;
+                let mut idle: Option<(QuickReceiver, ReceiveSettings)> = None;
+                let mut desired_receiver: Option<ReceiveSettings> = None;
                 let mut send_only: Option<QuickSender> = None;
                 let mut send_only_name: Option<String> = None;
                 while let Some(cmd) = cmd_rx.recv().await {
@@ -102,6 +156,9 @@ pub fn spawn(waker: Waker) -> Backend {
                                 old.stop().await;
                             }
                             send_only_name = None;
+                            if let Some((old, _)) = idle.take() {
+                                old.stop().await;
+                            }
                             match start_share_with_stats(settings, Some(stats.clone())).await {
                                 Ok(new_handle) => {
                                     let info = new_handle.info().clone();
@@ -113,7 +170,18 @@ pub fn spawn(waker: Waker) -> Backend {
                                         stats: stats.clone(),
                                     });
                                 }
-                                Err(e) => emit(Event::StartFailed(format!("{e:#}"))),
+                                Err(e) => {
+                                    emit(Event::StartFailed(format!("{e:#}")));
+                                    // Browser sharing failed; keep the always-on
+                                    // Quick Share receiver available.
+                                    sync_idle_receiver(
+                                        &mut idle,
+                                        desired_receiver.clone(),
+                                        &stats,
+                                        &mut emit,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         Command::Stop => {
@@ -121,6 +189,49 @@ pub fn spawn(waker: Waker) -> Backend {
                                 old.stop().await;
                             }
                             emit(Event::Stopped);
+                            sync_idle_receiver(
+                                &mut idle,
+                                desired_receiver.clone(),
+                                &stats,
+                                &mut emit,
+                            )
+                            .await;
+                        }
+                        Command::ConfigureReceiver(cfg) => {
+                            desired_receiver = cfg;
+                            if handle.is_none() {
+                                // The idle receiver replaces any transient
+                                // invisible send-only engine.
+                                if let Some(old) = send_only.take() {
+                                    old.stop().await;
+                                }
+                                send_only_name = None;
+                                sync_idle_receiver(
+                                    &mut idle,
+                                    desired_receiver.clone(),
+                                    &stats,
+                                    &mut emit,
+                                )
+                                .await;
+                            }
+                        }
+                        Command::IncomingAccept(id) => {
+                            let service = handle
+                                .as_ref()
+                                .and_then(|h| h.quick())
+                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()));
+                            if let Some(service) = service {
+                                let _ = service.accept_incoming(&id);
+                            }
+                        }
+                        Command::IncomingReject(id) => {
+                            let service = handle
+                                .as_ref()
+                                .and_then(|h| h.quick())
+                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()));
+                            if let Some(service) = service {
+                                let _ = service.reject_incoming(&id);
+                            }
                         }
                         Command::QuickDiscover {
                             with_qr,
@@ -137,6 +248,8 @@ pub fn spawn(waker: Waker) -> Backend {
                                         continue;
                                     }
                                 }
+                            } else if let Some((receiver, _)) = idle.as_ref() {
+                                receiver.service()
                             } else {
                                 let reuse = send_only.is_some() && send_only_name == device_name;
                                 if !reuse {
@@ -180,6 +293,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
+                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()));
                             match service {
                                 Some(service) => {
@@ -195,6 +309,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             if let Some(service) = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
+                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()))
                             {
                                 let _ = service.cancel();
@@ -205,6 +320,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
+                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()));
                             let Some(service) = service else {
                                 emit(Event::QuickResult(Err(
@@ -242,6 +358,9 @@ pub fn spawn(waker: Waker) -> Backend {
                     old.stop().await;
                 }
                 if let Some(old) = send_only.take() {
+                    old.stop().await;
+                }
+                if let Some((old, _)) = idle.take() {
                     old.stop().await;
                 }
             });
@@ -347,6 +466,7 @@ mod tests {
             port: 0,
             host: None,
             quick_share: false,
+            trusted_networks: Vec::new(),
         }));
         let started = backend
             .events
@@ -415,6 +535,7 @@ mod tests {
             port: 0,
             host: None,
             quick_share: false,
+            trusted_networks: Vec::new(),
         }));
         match backend
             .events
@@ -423,6 +544,88 @@ mod tests {
         {
             Event::StartFailed(msg) => assert!(msg.contains("Directory not found")),
             _ => panic!("expected StartFailed event"),
+        }
+    }
+
+    #[test]
+    #[ignore = "opens real Quick Share sockets and mDNS; run manually"]
+    fn idle_receiver_lifecycle_and_link_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        let cfg = ReceiveSettings {
+            dir: dir.path().join("Received"),
+            device_name: Some("lanslice (Receiver Test)".into()),
+            trusted_networks: Vec::new(),
+        };
+
+        backend.send(Command::ConfigureReceiver(Some(cfg.clone())));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("idle receiver should start")
+        {
+            Event::QuickReady { quick, .. } => {
+                assert!(quick.snapshot().available);
+                assert!(cfg.dir.is_dir(), "receive folder must exist while running");
+            }
+            Event::ReceiverFailed(e) => panic!("idle receiver failed: {e}"),
+            _ => panic!("expected QuickReady for idle receiver"),
+        }
+
+        // Starting a link share takes over the single Quick Share engine.
+        backend.send(Command::Start(ShareSettings {
+            dir: dir.path().to_path_buf(),
+            device_name: Some("lanslice (Receiver Test)".into()),
+            read_only: false,
+            include_hidden: false,
+            max_upload: None,
+            port: 0,
+            host: None,
+            quick_share: true,
+            trusted_networks: Vec::new(),
+        }));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(20))
+            .expect("share should start")
+        {
+            Event::Started { info, quick, .. } => {
+                assert!(info.quick_ready);
+                assert!(quick.is_some());
+            }
+            Event::StartFailed(e) => panic!("share failed: {e}"),
+            _ => panic!("expected Started"),
+        }
+
+        // Stopping the link share brings the always-on receiver back.
+        backend.send(Command::Stop);
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap()
+        {
+            Event::Stopped => {}
+            _ => panic!("expected Stopped first"),
+        }
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("idle receiver should restart after link stop")
+        {
+            Event::QuickReady { quick, .. } => assert!(quick.snapshot().available),
+            Event::ReceiverFailed(e) => panic!("idle receiver failed after stop: {e}"),
+            _ => panic!("expected QuickReady after Stopped"),
+        }
+
+        backend.send(Command::ConfigureReceiver(None));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("idle receiver should stop when disabled")
+        {
+            Event::QuickStopped => {}
+            _ => panic!("expected QuickStopped"),
         }
     }
 }

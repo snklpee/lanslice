@@ -15,6 +15,8 @@ use crate::{
 
 #[path = "ui_activity.rs"]
 mod activity_view;
+#[path = "ui_incoming.rs"]
+mod incoming_view;
 #[path = "ui_settings.rs"]
 mod overlay_view;
 #[path = "ui_send.rs"]
@@ -676,7 +678,9 @@ fn tabs(s: &State, t: &Palette) -> El {
 }
 
 fn header_status(s: &State, t: &Palette) -> El {
-    if s.sharing.is_some() {
+    if !s.quick_state.incoming.is_empty() {
+        chip("Approve transfer", t.amber, t.amber_soft, Some(t.amber))
+    } else if s.sharing.is_some() {
         chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
     } else if s.active_transfer().is_some_and(|tr| !tr.done) {
         chip("Sending", t.orange_dark, t.orange_soft, Some(t.orange))
@@ -845,6 +849,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(step) = s.onboarding {
         root = root.child(overlay_view::onboarding_overlay(s, step, &t));
+    }
+    if let Some(incoming) = incoming_view::incoming_overlay(s, &t) {
+        root = root.child(incoming);
     }
     root
 }
