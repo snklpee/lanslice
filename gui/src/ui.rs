@@ -1,4 +1,4 @@
-//! The Rune view: warm cream + ink + signal orange, matching the web UI.
+//! The Rune view: themed palette (default warm cream + ink + signal orange).
 
 use std::path::PathBuf;
 
@@ -8,6 +8,7 @@ use rune::{
     ScrollSpec, TextEdit, TextStyle, Tx,
 };
 
+use crate::theme::Palette;
 use crate::{
     drop_files, drop_hover, open_onboarding, open_settings, select_tab, Banner, Busy, Notice,
     State, Tab,
@@ -25,63 +26,8 @@ mod send_view;
 mod share_view;
 
 // ---------------------------------------------------------------------------
-// Palette + small style helpers
+// Small style helpers
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: Color,
-    card: Color,
-    card_border: Color,
-    ink: Color,
-    text: Color,
-    muted: Color,
-    orange: Color,
-    orange_hover: Color,
-    orange_dark: Color,
-    orange_soft: Color,
-    green: Color,
-    green_dark: Color,
-    green_soft: Color,
-    red: Color,
-    red_soft: Color,
-    amber: Color,
-    amber_soft: Color,
-    code_bg: Color,
-    row_bg: Color,
-    hover: Color,
-    press: Color,
-    track: Color,
-    shadow: Color,
-}
-
-fn palette() -> Palette {
-    Palette {
-        bg: Color::srgb(0xF2E9DA),
-        card: Color::srgb(0xFBF6EC),
-        card_border: Color::srgb(0xE0D3BE),
-        ink: Color::srgb(0x1D1712),
-        text: Color::srgb(0x201913),
-        muted: Color::srgb(0x706356),
-        orange: Color::srgb(0xFF5A2B),
-        orange_hover: Color::srgb(0xFF744F),
-        orange_dark: Color::srgb(0xC9411A),
-        orange_soft: Color::srgb(0xFFE4D6),
-        green: Color::srgb(0x2F7D5B),
-        green_dark: Color::srgb(0x245F46),
-        green_soft: Color::srgb(0xE1EFE6),
-        red: Color::srgb(0xB93A2B),
-        red_soft: Color::srgb(0xF9E2DC),
-        amber: Color::srgb(0x8A5A12),
-        amber_soft: Color::srgb(0xF8EBCF),
-        code_bg: Color::srgb(0xEEE4D3),
-        row_bg: Color::srgb(0xF5EEE2),
-        hover: Color::srgb(0xF1E8D9),
-        press: Color::srgb(0xEADFCC),
-        track: Color::srgb(0xE9DECC),
-        shadow: Color::srgb(0x1D1712).alpha(0.08),
-    }
-}
 
 fn sans(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight)
@@ -99,11 +45,18 @@ enum Btn {
     Danger,
 }
 
-fn button<F>(key: &str, label: &str, kind: Btn, enabled: bool, height: f32, on_press: F) -> El
+fn button<F>(
+    t: &Palette,
+    key: &str,
+    label: &str,
+    kind: Btn,
+    enabled: bool,
+    height: f32,
+    on_press: F,
+) -> El
 where
     F: Fn(&mut State, &mut Tx) + 'static,
 {
-    let t = palette();
     let (fill, fg, border, hover, press) = if !enabled {
         (
             t.muted.alpha(0.10),
@@ -115,11 +68,11 @@ where
     } else {
         match kind {
             Btn::Primary => (
-                t.orange,
+                t.accent,
                 t.ink,
                 Color::TRANSPARENT,
-                t.orange_hover,
-                Color::srgb(0xEA4B1E),
+                t.accent_hover,
+                t.accent_press(),
             ),
             Btn::Secondary => (t.card, t.text, t.card_border, t.hover, t.press),
             Btn::Ghost => (
@@ -133,8 +86,8 @@ where
                 t.red_soft,
                 t.red,
                 t.red.alpha(0.20),
-                Color::srgb(0xF3D3CB),
-                Color::srgb(0xEDC5BB),
+                t.danger_hover(),
+                t.danger_press(),
             ),
         }
     };
@@ -159,7 +112,7 @@ where
         b = b
             .focusable(true)
             .press_on_return()
-            .focus_ring(2.0, 2.0, t.ink)
+            .focus_ring(2.0, 2.0, t.text)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
     } else {
@@ -184,7 +137,7 @@ where
         .motion(motion::SNAPPY)
         .focusable(true)
         .press_on_return()
-        .focus_ring(2.0, 2.0, t.ink)
+        .focus_ring(2.0, 2.0, t.text)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| on_press(s))
 }
@@ -300,7 +253,7 @@ fn toggle_visual(on: bool, t: &Palette) -> El {
     el().key("switch")
         .size(w, h)
         .radius(h / 2.0)
-        .fill(if on { t.orange } else { Color::srgb(0xCFC3B0) })
+        .fill(if on { t.accent } else { t.toggle_off() })
         .motion(motion::SNAPPY)
         .a11y_hidden()
         .child(
@@ -356,7 +309,7 @@ where
         r = r
             .focusable(true)
             .press_on_return()
-            .focus_ring(2.0, 2.0, t.ink)
+            .focus_ring(2.0, 2.0, t.text)
             .cursor(Cursor::Pointer)
             .hover(t.hover)
             .on_press(move |s: &mut State| flip(s));
@@ -529,15 +482,15 @@ fn folder_name_of(folder: &str) -> String {
 fn dir_badge(t: &Palette) -> El {
     el().size(32.0, 32.0)
         .radius(9.0)
-        .fill(t.orange_soft)
+        .fill(t.accent_soft)
         .center()
         .a11y_hidden()
-        .child(text("DIR").font(mono(10.0, 750.0)).color(t.orange_dark))
+        .child(text("DIR").font(mono(10.0, 750.0)).color(t.accent_dark))
 }
 
 fn file_category(name: &str, is_dir: bool, t: &Palette) -> (Color, Color, String) {
     if is_dir {
-        return (t.orange_dark, t.orange_soft, "DIR".to_string());
+        return (t.accent_dark, t.accent_soft, "DIR".to_string());
     }
     let ext = name
         .rsplit_once('.')
@@ -550,14 +503,12 @@ fn file_category(name: &str, is_dir: bool, t: &Palette) -> (Color, Color, String
         ext.chars().take(3).collect::<String>()
     };
     let (fg, bg) = match ext.as_str() {
-        "JPG" | "JPEG" | "PNG" | "HEIC" | "GIF" | "WEBP" | "SVG" => {
-            (Color::srgb(0x1F6F6B), Color::srgb(0xDDF0EE))
-        }
-        "PDF" => (Color::srgb(0xB23A2A), Color::srgb(0xF9E2DC)),
-        "ZIP" | "TAR" | "GZ" | "7Z" | "RAR" => (Color::srgb(0x8A5A12), Color::srgb(0xF8EBCF)),
-        "MP4" | "MOV" | "MKV" | "WEBM" => (Color::srgb(0x8A3B6B), Color::srgb(0xF4E0EC)),
-        "MP3" | "WAV" | "M4A" | "FLAC" | "OGG" => (Color::srgb(0x5A4A9E), Color::srgb(0xE8E4F7)),
-        "MD" | "TXT" => (Color::srgb(0x3E5F8A), Color::srgb(0xE1EAF4)),
+        "JPG" | "JPEG" | "PNG" | "HEIC" | "GIF" | "WEBP" | "SVG" => (t.green, t.green_soft),
+        "PDF" => (t.red, t.red_soft),
+        "ZIP" | "TAR" | "GZ" | "7Z" | "RAR" => (t.amber, t.amber_soft),
+        "MP4" | "MOV" | "MKV" | "WEBM" => (t.accent_dark, t.accent_soft),
+        "MP3" | "WAV" | "M4A" | "FLAC" | "OGG" => (t.blue, t.blue_soft),
+        "MD" | "TXT" => (t.blue, t.blue_soft),
         _ => (t.muted, t.code_bg),
     };
     (fg, bg, tag)
@@ -610,7 +561,7 @@ fn brand(s: &State, t: &Palette) -> El {
                     .radius(7.0)
                     .border(1.6, Color::srgb(0xF7EFE2))
                     .center()
-                    .child(el().size(4.5, 4.5).radius(2.25).fill(t.orange)),
+                    .child(el().size(4.5, 4.5).radius(2.25).fill(t.accent)),
             ),
     };
     row()
@@ -633,13 +584,13 @@ fn tabs(s: &State, t: &Palette) -> El {
             .justify_center()
             .border_sides(
                 [0.0, 0.0, 2.0, 0.0],
-                if active { t.orange } else { Color::TRANSPARENT },
+                if active { t.accent } else { Color::TRANSPARENT },
             )
             .hover(t.hover)
             .motion(motion::SNAPPY)
             .focusable(true)
             .press_on_return()
-            .focus_ring(2.0, 2.0, t.ink)
+            .focus_ring(2.0, 2.0, t.text)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State| select_tab(s, tab))
             .child(
@@ -683,7 +634,7 @@ fn header_status(s: &State, t: &Palette) -> El {
     } else if s.sharing.is_some() {
         chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
     } else if s.active_transfer().is_some_and(|tr| !tr.done) {
-        chip("Sending", t.orange_dark, t.orange_soft, Some(t.orange))
+        chip("Sending", t.accent_dark, t.accent_soft, Some(t.accent))
     } else if s.quick.is_some() || s.quick_state.available {
         chip("Quick Share on", t.amber, t.amber_soft, Some(t.amber))
     } else {
@@ -720,13 +671,103 @@ fn sliders_icon(t: &Palette) -> El {
 }
 
 const HEADER_HEIGHT: f32 = 44.0;
+const WINDOW_CONTROL_SIZE: f32 = 14.0;
+const WINDOW_CONTROL_GAP: f32 = 9.0;
 
-fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
+fn window_control_button<F>(key: &str, label: &str, fill: Color, enabled: bool, on_press: F) -> El
+where
+    F: Fn(&mut State, &mut Tx) + 'static,
+{
+    let mut b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .size(WINDOW_CONTROL_SIZE, WINDOW_CONTROL_SIZE)
+        .radius(WINDOW_CONTROL_SIZE / 2.0)
+        .fill(if enabled { fill } else { fill.alpha(0.35) })
+        .motion(motion::SNAPPY)
+        .focusable(false);
+    if enabled {
+        b = b
+            .hover_brightness(1.08)
+            .press_brightness(0.92)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State, tx: &mut Tx| on_press(s, tx));
+    } else {
+        b = b.disabled(true);
+    }
+    b
+}
+
+/// Self-drawn circular window controls (close, minimize, zoom/full screen) so
+/// they stay perfectly round at the 44 pt header height on every platform.
+fn window_controls(
+    full_screen: bool,
+    _maximized: bool,
+    can_minimize: bool,
+    can_maximize: bool,
+    can_close: bool,
+) -> El {
+    let close = window_control_button(
+        "window-close",
+        "Close window",
+        Color::srgb(0xFF5F57),
+        can_close,
+        |_, tx| tx.close_window(),
+    );
+    let minimize = window_control_button(
+        "window-minimize",
+        "Minimize window",
+        Color::srgb(0xFEBC2E),
+        can_minimize,
+        |_, tx| tx.minimize(),
+    );
+    #[cfg(target_os = "macos")]
+    let (maximize_label, maximize_action): (&str, fn(&mut Tx)) = (
+        if full_screen {
+            "Exit full screen"
+        } else {
+            "Enter full screen"
+        },
+        |tx| tx.toggle_full_screen(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (maximize_label, maximize_action): (&str, fn(&mut Tx)) = (
+        {
+            let _ = full_screen;
+            if _maximized {
+                "Restore window"
+            } else {
+                "Maximize window"
+            }
+        },
+        |tx| tx.toggle_maximized(),
+    );
+    let maximize = window_control_button(
+        "window-maximize",
+        maximize_label,
+        Color::srgb(0x28C840),
+        can_maximize,
+        move |_, tx| maximize_action(tx),
+    );
+    row()
+        .key("window-controls")
+        .gap(WINDOW_CONTROL_GAP)
+        .items_center()
+        .child(close)
+        .child(minimize)
+        .child(maximize)
+}
+
+fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) -> El {
     // The header is the integrated titlebar: it starts at the window's top
     // edge, spans the full width (so the whole top band drags the window), and
-    // vertically centres its controls on the macOS traffic lights.
+    // vertically centres its controls with the circular window buttons.
     let leading = if insets.leading > 0.0 {
         insets.leading + 14.0
+    } else if controls.is_some() {
+        16.0
     } else {
         24.0
     };
@@ -765,6 +806,12 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
     }
     actions = actions.child(guide);
 
+    let mut left = row().grow(1.0).min_w(0.0).items_center().gap(14.0);
+    if let Some(controls) = controls {
+        left = left.child(controls);
+    }
+    left = left.child(brand(s, t));
+
     row()
         .key("header")
         .w_full()
@@ -775,7 +822,7 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
         .gap(10.0)
         .window_drag()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border.alpha(0.6))
-        .child(row().grow(1.0).min_w(0.0).items_center().child(brand(s, t)))
+        .child(left)
         .child(tabs(s, t))
         .child(actions)
 }
@@ -785,10 +832,23 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets) -> El {
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = palette();
+    let t = s.palette;
     let insets = cx.chrome_insets();
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let (_win_w, win_h) = cx.window_size();
+    let full_screen = cx.is_full_screen();
+    let actions = cx.window_actions();
+    let controls = if insets.leading > 0.0 || insets.trailing > 0.0 {
+        None
+    } else {
+        Some(window_controls(
+            full_screen,
+            cx.is_maximized(),
+            actions.minimize != Some(false),
+            actions.maximize != Some(false),
+            actions.close != Some(false),
+        ))
+    };
     let header_h = insets.height.max(HEADER_HEIGHT);
     let body_h = (win_h - header_h - sa_top - sa_bottom).max(320.0);
 
@@ -841,7 +901,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pl(sa_left)
         .on_drop_files(|s: &mut State, files: &[PathBuf], tx: &mut Tx| drop_files(s, files, tx))
         .on_drop_hover(|s: &mut State, over: bool, tx: &mut Tx| drop_hover(s, over, tx))
-        .child(header(s, &t, insets))
+        .child(header(s, &t, insets, controls))
         .child(main);
 
     if s.settings_open {
@@ -862,7 +922,7 @@ mod tests {
 
     #[test]
     fn file_category_handles_unicode_and_missing_extensions() {
-        let t = palette();
+        let t = crate::theme::builtin_palette(crate::theme::DEFAULT_THEME).unwrap();
         let (_, _, tag) = file_category("photo.éé", false, &t);
         assert_eq!(tag.chars().count(), 2);
         let (_, _, tag) = file_category("README", false, &t);

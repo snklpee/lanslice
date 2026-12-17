@@ -12,6 +12,7 @@ pub(super) fn incoming_overlay(s: &State, t: &Palette) -> Option<El> {
     let reject_id = first.id.clone();
     let accept = with_help(
         button(
+            t,
             "incoming-accept",
             "Accept files",
             Btn::Primary,
@@ -25,6 +26,7 @@ pub(super) fn incoming_overlay(s: &State, t: &Palette) -> Option<El> {
     .autofocus();
     let reject = with_help(
         button(
+            t,
             "incoming-reject",
             "Decline",
             Btn::Secondary,
@@ -45,7 +47,7 @@ pub(super) fn incoming_overlay(s: &State, t: &Palette) -> Option<El> {
     let mut children = vec![
         text("Incoming Quick Share")
             .font(sans(11.5, 750.0))
-            .color(t.orange_dark),
+            .color(t.accent_dark),
         text(title).font(sans(20.0, 800.0)).color(t.text).wrap(),
     ];
 
@@ -159,7 +161,7 @@ pub(super) fn incoming_overlay(s: &State, t: &Palette) -> Option<El> {
         .radius(22.0)
         .fill(t.card)
         .border(1.0, t.card_border)
-        .drop_shadow(0.0, 18.0, 48.0, t.ink.alpha(0.24))
+        .drop_shadow(0.0, 18.0, 48.0, t.modal_shadow())
         .modal(true, |_s: &mut State| {})
         .children(children);
 
@@ -169,7 +171,7 @@ pub(super) fn incoming_overlay(s: &State, t: &Palette) -> Option<El> {
             .w_full()
             .h_full()
             .center()
-            .fill(Color::srgb(0x1D1712).alpha(0.42))
+            .fill(t.scrim())
             .child(card),
     )
 }

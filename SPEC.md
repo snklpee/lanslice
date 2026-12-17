@@ -125,17 +125,25 @@ definitions):
 
 - **Integrated titlebar, header, and tabs**: the 44 px header starts at y=0
   (no root top padding), spans the full width as a `.window_drag()` band so the
-  entire top edge moves the window, and vertically centres a compact 24 px mark
-  + `lanslice` wordmark, the three tabs — `Send files` (default), `Share link`,
-  and `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
-  `Quick Share on`, `Idle`), and guide `?` on the same line as the macOS
-  traffic lights (leading
-  inset = chrome inset + 14). On macOS, Settings lives in the application menu
-  as `Settings…` with `⌘,` (no header gear); other platforms keep the header
-  gear. Active tab owns the main surface;
+  entire top edge moves the window, and uses `Titlebar::new(44.0).controls(false)`
+  with self-drawn circular window controls (three 14 px circles, radius 7, 9 px
+  gap; keys `window-close`, `window-minimize`, `window-maximize`; accessible
+  labels `Close window`, `Minimize window`, and `Enter full screen`/`Exit full screen` on
+  macOS or `Restore window`/`Maximize window` elsewhere; disabled when the window
+  action is unavailable). Controls stay visible in full screen so the green
+  control can exit it, and sit at the leading edge (16 px padding, 60 px row,
+  14 px gap) then the compact 24 px mark + `lanslice` wordmark. The rest of the header
+  vertically centres the three tabs — `Send files` (default), `Share link`, and
+  `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
+  `Quick Share on`, `Idle`), and guide `?`, with 24 px trailing padding. Close
+  closes the window, minimize minimizes it, and maximize enters full screen on
+  macOS (restoring/full-screen toggling) or toggles zoom elsewhere. On macOS,
+  Settings lives in the application menu as `Settings…` with `⌘,` (no header
+  gear); other platforms keep the header gear. Active tab owns the main surface;
   no permanent settings card, hero, or footer. Settings and onboarding are
-  modal overlays over a scrim with focus trapping. The Send dropzone uses a
-  warm orange-tinted hover fill, not the page-adjacent neutral hover colour.
+  modal overlays over a themed scrim with focus trapping. The Send dropzone
+  uses a warm accent-tinted hover fill, not the page-adjacent neutral hover
+  colour.
 - **Performance**: browser transfers use 256 KiB download chunks, 1 MiB
   buffered upload writes and `TCP_NODELAY`; Quick Share performance depends on
   the pinned `rqs_lib` transport and the release build.
@@ -189,7 +197,22 @@ definitions):
   distinguished; local HH:MM timestamp). Nothing persists across launches.
   Two-click reset clears counters/history/series/clock, preserves in-flight
   transfers, and rebases them so only post-reset bytes count.
-- **Settings sheet**: auto-saving fields for received-files folder (native
+- **Appearance and themes**: `GuiSettings.theme` (default `cream`) selects a
+  built-in palette — `cream` (warm light), `midnight` (warm dark), or `ocean`
+  (cool light) — or `custom` to load `theme.json` beside `gui-settings.json`.
+  A JSON path in the `theme` setting loads that file directly. Custom files
+  accept optional `name`, `base` (`cream`/`midnight`/`ocean`), `dark`, and a
+  `colors` object overriding any palette key (`bg`, `card`, `card_border`,
+  `ink`, `text`, `muted`, `accent`, `accent_hover`, `accent_dark`,
+  `accent_soft`, `green`, `green_dark`, `green_soft`, `red`, `red_soft`,
+  `amber`, `amber_soft`, `blue`, `blue_soft`, `code_bg`, `row_bg`, `hover`,
+  `press`, `track`, `shadow`). Settings has an Appearance section with four
+  theme tiles plus a Create/Reload `theme.json` button and the active custom
+  file path; invalid or missing custom files fall back to Cream and show a
+  readable error. Dark themes also switch native window/menu appearance via
+  `AppHandle::set_color_scheme`. The starter template is mirrored in
+  `gui/theme.example.json`.
+- **Settings sheet**: auto-saving fields for appearance/theme, received-files folder (native
   folder dialog; default `~/Downloads/Lanslice`), port, per-file upload limit,
   include hidden, read-only, Quick Share toggle, device name, and trusted
   networks (current subnet shown; Add current network / Remove), with
@@ -225,12 +248,12 @@ definitions):
   `default-features = false` (no BLE/CoreBluetooth; mDNS + TCP + QR only) and
   only non-macOS targets enable `experimental`, so a Bluetooth prompt cannot
   gate startup advertisement.
-- Headless snapshots: `--list-scenes` returns eight deterministic scenes in
+- Headless snapshots: `--list-scenes` returns ten deterministic scenes in
   order — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings`,
-  `trusted`, `incoming` — rendered with `--snap`/`--tree` and `--scene <id>`;
-  `gui/scripts/verify.sh` captures all eight plus tall variants, hover states,
-  a Settings `device-name` smoke script, and the Settings menu dispatch.
-  Snapshot checks and visual inspection pass on macOS.
+  `trusted`, `incoming`, `midnight`, `ocean` — rendered with `--snap`/`--tree`
+  and `--scene <id>`; `gui/scripts/verify.sh` captures all ten plus tall
+  variants, hover states, a Settings `device-name` smoke script, and the
+  Settings menu dispatch. Snapshot checks and visual inspection pass on macOS.
 - Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
   `rune bundle`); notes in `gui/PACKAGING.md`. Identifier `dev.lanslice.gui`,
   `gui/icon.icns` generated from the padded SVG artifact `gui/icon.svg` by
@@ -248,14 +271,17 @@ Crate layout:
 
 - `gui/Cargo.toml` — package `lanslice-gui`, binary `lanslice-gui`, Rune git
   dependency pinned by rev, depends on the root `lanslice` library.
-- `gui/src/main.rs` — app state, Rune `AppSpec`, eight headless snapshot
+- `gui/src/main.rs` — app state, Rune `AppSpec`, ten headless snapshot
   scenes, command/event wiring between UI and backend, dynamic native menu
-  items.
+  items, theme selection and native appearance sync.
 - `gui/src/backend.rs` — background Tokio runtime owning the always-on
   `QuickReceiver`, share session, stats tracker, incoming accept/reject
   commands, and send-only Quick Share fallback.
-- `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded`),
-  platform config path, validation and conversion to `ShareSettings`.
+- `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded` and
+  `theme`), platform config path, validation and conversion to `ShareSettings`.
+- `gui/src/theme.rs` — built-in Cream/Midnight/Ocean palettes, per-theme
+  accent/hover/scrim derivation, custom `theme.json` loading/validation,
+  starter template writer, and tests.
 - `gui/src/ui.rs` and UI modules under `gui/src/ui*.rs` — Rune views for the
   header/tabs, file-first Send files, Share link, Activity, Settings sheet, and
   onboarding overlay.
@@ -281,7 +307,7 @@ Crate layout:
 - Vanilla HTML/CSS/JS, zero external requests, no inline styles/scripts, works offline.
 - Phone-first responsive at 320px → tablet → desktop; all touch targets ≥44px; no horizontal
   page scroll. Desktop uses two columns (browse + upload), mobile puts upload first.
-- Brand **lanslice**: warm cream background, ink text, signal-orange accent, local Manrope +
+- Brand **lanslice**: default Cream theme (warm cream background, ink text, signal-orange accent; Midnight, Ocean, and custom JSON themes available), local Manrope +
   JetBrains Mono fonts (in `web/assets/fonts/`), subtle grid/beam motif, rounded cards, strong
   typographic hierarchy. Distinctive and polished, not a generic admin dashboard.
 - Header (brand + "Local network only" pill); hero showing shared folder name, counts/size,

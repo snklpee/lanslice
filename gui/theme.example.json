@@ -1,0 +1,32 @@
+{
+  "name": "My theme",
+  "base": "cream",
+  "dark": false,
+  "colors": {
+    "bg": "#F2E9DA",
+    "card": "#FBF6EC",
+    "card_border": "#E0D3BE",
+    "ink": "#1D1712",
+    "text": "#201913",
+    "muted": "#706356",
+    "accent": "#FF5A2B",
+    "accent_hover": "#FF744F",
+    "accent_dark": "#C9411A",
+    "accent_soft": "#FFE4D6",
+    "green": "#2F7D5B",
+    "green_dark": "#245F46",
+    "green_soft": "#E1EFE6",
+    "red": "#B93A2B",
+    "red_soft": "#F9E2DC",
+    "amber": "#8A5A12",
+    "amber_soft": "#F8EBCF",
+    "blue": "#3E5F8A",
+    "blue_soft": "#E1EAF4",
+    "code_bg": "#EEE4D3",
+    "row_bg": "#F5EEE2",
+    "hover": "#F1E8D9",
+    "press": "#EADFCC",
+    "track": "#E9DECC",
+    "shadow": "#1D171214"
+  }
+}

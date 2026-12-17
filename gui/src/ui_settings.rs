@@ -3,20 +3,189 @@ use std::path::PathBuf;
 use super::*;
 use crate::{
     add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
-    onboarding_next, remove_trusted_network, settings::display_path,
+    onboarding_next, remove_trusted_network, select_theme, settings::display_path, theme,
+    use_custom_theme_file,
 };
 
-fn scrim() -> El {
+fn scrim(t: &Palette) -> El {
     el().key("overlay")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .center()
-        .fill(Color::srgb(0x1D1712).alpha(0.42))
+        .fill(t.scrim())
 }
 
 fn section_title(title: &str, t: &Palette) -> El {
     text(title).font(sans(15.0, 760.0)).color(t.text)
+}
+
+fn theme_tile(
+    key: &str,
+    label: &str,
+    subtitle: &str,
+    preview: &Palette,
+    t: &Palette,
+    selected: bool,
+    theme_id: &str,
+) -> El {
+    let swatch = |color: Color, radius: f32, border: Color| {
+        let mut s = el().size(11.0, 11.0).radius(radius).fill(color);
+        if border != Color::TRANSPARENT {
+            s = s.border(1.0, border);
+        }
+        s.a11y_hidden()
+    };
+    let swatches = row()
+        .gap(4.0)
+        .items_center()
+        .child(swatch(preview.bg, 3.0, preview.card_border))
+        .child(swatch(preview.card, 3.0, preview.card_border))
+        .child(swatch(preview.accent, 5.5, Color::TRANSPARENT))
+        .child(swatch(preview.text, 5.5, Color::TRANSPARENT));
+    let id = theme_id.to_string();
+    col()
+        .key(key)
+        .role("radio")
+        .label(format!("{label} theme"))
+        .description(subtitle)
+        .a11y_selected(selected)
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(9.0)
+        .px(10.0)
+        .gap(5.0)
+        .radius(12.0)
+        .fill(if selected { t.card } else { t.row_bg })
+        .border(
+            if selected { 2.0 } else { 1.0 },
+            if selected { t.accent } else { t.card_border },
+        )
+        .hover(t.hover)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.text)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| select_theme(s, &id))
+        .child(swatches)
+        .child(text(label).font(sans(12.5, 700.0)).color(t.text).truncate())
+        .child(
+            text(subtitle)
+                .font(sans(10.5, 500.0))
+                .color(t.muted)
+                .truncate(),
+        )
+}
+
+fn appearance_section(s: &State, t: &Palette) -> El {
+    let selected_builtin = |id: &str| s.theme.trim().eq_ignore_ascii_case(id);
+    let custom_selected = !theme::BUILTIN_IDS.iter().any(|id| selected_builtin(id));
+    let mut tiles = row()
+        .key("theme-picker")
+        .role("radiogroup")
+        .label("Theme")
+        .w_full()
+        .gap(8.0)
+        .items_start();
+    for id in theme::BUILTIN_IDS {
+        let Some(preview) = theme::builtin_palette(id) else {
+            continue;
+        };
+        let label = theme::builtin_label(id).unwrap_or(id);
+        let summary = theme::builtin_summary(id).unwrap_or("");
+        tiles = tiles.child(theme_tile(
+            &format!("theme-{id}"),
+            label,
+            summary,
+            &preview,
+            t,
+            selected_builtin(id),
+            id,
+        ));
+    }
+    let fallback_preview = theme::builtin_palette(theme::DEFAULT_THEME).unwrap_or(s.palette);
+    let custom_preview = if custom_selected {
+        s.palette
+    } else {
+        fallback_preview
+    };
+    tiles = tiles.child(theme_tile(
+        "theme-custom",
+        "Custom",
+        "theme.json",
+        &custom_preview,
+        t,
+        custom_selected,
+        theme::CUSTOM_THEME,
+    ));
+
+    let custom_path = theme::custom_theme_path();
+    let custom_path_label = custom_path
+        .as_deref()
+        .map(display_path)
+        .unwrap_or_else(|| "theme.json".to_string());
+    let custom_exists = custom_path.as_deref().is_some_and(|p| p.is_file());
+    let custom_button_label = if custom_exists {
+        "Reload theme.json"
+    } else {
+        "Create theme.json"
+    };
+
+    let mut section = col()
+        .key("appearance")
+        .w_full()
+        .gap(10.0)
+        .child(section_title("Appearance", t))
+        .child(field_label("Theme", t))
+        .child(tiles)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(format!("Active: {}", s.theme_name))
+                                .font(sans(11.5, 650.0))
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("Custom file: {custom_path_label}"))
+                                .font(mono(10.5, 500.0))
+                                .color(t.muted)
+                                .truncate_middle(),
+                        ),
+                )
+                .child(with_help(
+                    button(
+                        t,
+                        "theme-custom-file",
+                        custom_button_label,
+                        Btn::Secondary,
+                        true,
+                        30.0,
+                        |s: &mut State, _tx: &mut Tx| use_custom_theme_file(s),
+                    ),
+                    "Create or reload your custom theme.json, then edit any palette key",
+                    None,
+                )),
+        )
+        .child(
+            text("Custom themes are JSON files: optional \"name\", \"base\" (cream, midnight, ocean), \"dark\", and a \"colors\" map overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow).")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    if let Some(err) = &s.theme_error {
+        section =
+            section.child(callout(err.clone(), t.red, t.red_soft, "alert", t).key("theme-error"));
+    }
+    section
 }
 
 pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
@@ -73,6 +242,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         )
         .child(with_help(
             button(
+                t,
                 "choose-folder",
                 "Choose folder…",
                 Btn::Secondary,
@@ -245,6 +415,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                     )
                     .child(with_help(
                         button(
+                            t,
                             &key,
                             "Remove",
                             Btn::Ghost,
@@ -261,6 +432,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
 
     let add_current = with_help(
         button(
+            t,
             "trusted-add-current",
             "Add current network",
             Btn::Secondary,
@@ -343,6 +515,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 .wrap(),
         );
 
+    let appearance = appearance_section(s, t);
     let body = col()
         .key("settings-body")
         .w_full()
@@ -350,10 +523,12 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .min_h(0.0)
         .gap(20.0)
         .scroll(ScrollSpec::default())
+        .child(appearance)
         .child(share_section)
         .child(quick_section);
 
     let footer = row().w_full().justify_end().items_center().child(button(
+        t,
         "settings-done",
         "Done",
         Btn::Primary,
@@ -373,7 +548,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .radius(22.0)
         .fill(t.card)
         .border(1.0, t.card_border)
-        .drop_shadow(0.0, 18.0, 48.0, t.ink.alpha(0.24))
+        .drop_shadow(0.0, 18.0, 48.0, t.modal_shadow())
         .modal(true, |s: &mut State| close_settings(s))
         .child(head)
         .child(
@@ -385,7 +560,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .child(body)
         .child(footer);
 
-    scrim().child(sheet)
+    scrim(t).child(sheet)
 }
 
 const ONBOARDING_TITLES: [&str; 4] = [
@@ -408,9 +583,9 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
     let mut dots = row().gap(6.0).items_center();
     for i in 0..4 {
         let dot = if i < step {
-            el().size(8.0, 8.0).radius(4.0).fill(t.ink)
+            el().size(8.0, 8.0).radius(4.0).fill(t.text)
         } else if i == step {
-            el().size(8.0, 8.0).radius(4.0).fill(t.orange)
+            el().size(8.0, 8.0).radius(4.0).fill(t.accent)
         } else {
             el().size(8.0, 8.0)
                 .radius(4.0)
@@ -484,6 +659,7 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
                         )
                         .child(with_help(
                             button(
+                                t,
                                 "onboarding-choose-folder",
                                 "Choose folder…",
                                 Btn::Secondary,
@@ -501,6 +677,7 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
     let mut footer_right = row().gap(8.0).items_center();
     if step > 0 {
         footer_right = footer_right.child(button(
+            t,
             "onboarding-back",
             "Back",
             Btn::Secondary,
@@ -519,6 +696,7 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
         "Next"
     };
     footer_right = footer_right.child(button(
+        t,
         "onboarding-next",
         primary_label,
         Btn::Primary,
@@ -539,9 +717,15 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
         .justify_between()
         .child(if step < 3 {
             with_help(
-                button("onboarding-skip", "Skip", Btn::Ghost, true, 38.0, |s, _| {
-                    dismiss_onboarding(s)
-                }),
+                button(
+                    t,
+                    "onboarding-skip",
+                    "Skip",
+                    Btn::Ghost,
+                    true,
+                    38.0,
+                    |s, _| dismiss_onboarding(s),
+                ),
                 "Skip guide",
                 Some(Key::Esc),
             )
@@ -560,11 +744,11 @@ pub(super) fn onboarding_overlay(s: &State, step: usize, t: &Palette) -> El {
         .radius(22.0)
         .fill(t.card)
         .border(1.0, t.card_border)
-        .drop_shadow(0.0, 18.0, 48.0, t.ink.alpha(0.24))
+        .drop_shadow(0.0, 18.0, 48.0, t.modal_shadow())
         .modal(true, |s: &mut State| dismiss_onboarding(s))
         .child(progress)
         .child(content)
         .child(footer);
 
-    scrim().child(card)
+    scrim(t).child(card)
 }

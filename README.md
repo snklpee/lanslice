@@ -167,12 +167,24 @@ What it does:
   1-second throughput, not link capacity), files per second after 10 completed
   files, direction breakdown, a 60-second speed chart, and a newest-first
   history with a two-click reset.
+- **Themes** — **Cream** (warm light default), **Midnight** (warm dark), and
+  **Ocean** (cool light) are built in; pick one under **Settings → Appearance**.
+  A custom theme lives in `theme.json` beside the settings file (same folder as
+  `gui-settings.json` on macOS, Linux, and Windows): it can inherit a built-in
+  `base`, optionally set `dark`, and override any palette colour in `colors`
+  (`bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`, `accent_hover`,
+  `accent_dark`, `accent_soft`, `green`, `green_dark`, `green_soft`, `red`,
+  `red_soft`, `amber`, `amber_soft`, `blue`, `blue_soft`, `code_bg`, `row_bg`,
+  `hover`, `press`, `track`, `shadow`). Settings can create a starter
+  `theme.json` or reload it after editing; the same file is checked in as
+  [`gui/theme.example.json`](gui/theme.example.json). Dark themes also switch
+  native menus and dialogs to dark appearance.
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
   from `?` or ⌘?) and a Settings sheet (`Lanslice ▸ Settings…` on macOS, gear
-  elsewhere) for received-files folder, port, upload limit, hidden files,
-  read-only, Quick Share toggle, device name, and trusted networks. Settings
-  save automatically; receive settings update when Settings closes, and
-  share-link changes apply next start. The settings JSON includes an
+  elsewhere) for appearance/theme, received-files folder, port, upload limit,
+  hidden files, read-only, Quick Share toggle, device name, and trusted
+  networks. Settings save automatically; receive settings update when Settings
+  closes, and share-link changes apply next start. The settings JSON includes an
   `onboarded` flag at
   `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
@@ -197,8 +209,9 @@ not bundled (so macOS shows the generic `exec` icon in the app switcher) and
 is slower than the release app.
 
 Headless UI snapshots for visual checks (`idle`, `send`, `sharing`,
-`activity`, `onboarding`, `settings`, `trusted`, `incoming`; `--list-scenes`
-lists them, and `bash gui/scripts/verify.sh` renders them all):
+`activity`, `onboarding`, `settings`, `trusted`, `incoming`, `midnight`,
+`ocean`; `--list-scenes` lists them, and `bash gui/scripts/verify.sh` renders
+them all):
 
 ```sh
 cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
@@ -207,8 +220,9 @@ cargo run -p lanslice-gui -- --snap out.png --scene activity --at 0.6 --settle
 
 See [`gui/README.md`](gui/README.md) for details. The GUI is currently verified
 on macOS; Linux and Windows are untested. The header is a 44 px integrated
-titlebar aligned with the macOS traffic lights and draggable across the full
-top band; the Send tab's dropzone keeps a visible warm fill on hover.
+titlebar draggable across the full top band, with self-drawn circular window
+controls (close, minimize, full screen/zoom) centered in the band; the Send
+tab's dropzone keeps a visible warm accent fill on hover.
 
 ## How it works
 

@@ -20,15 +20,16 @@ pub(super) fn share_tab(s: &State, t: &Palette, _avail_h: f32) -> El {
 fn folder_badge(t: &Palette) -> El {
     el().size(42.0, 42.0)
         .radius(12.0)
-        .fill(t.orange_soft)
+        .fill(t.accent_soft)
         .center()
         .a11y_hidden()
-        .child(text("DIR").font(mono(11.0, 750.0)).color(t.orange_dark))
+        .child(text("DIR").font(mono(11.0, 750.0)).color(t.accent_dark))
 }
 
-fn change_in_settings() -> El {
+fn change_in_settings(t: &Palette) -> El {
     with_help(
         button(
+            t,
             "share-change-settings",
             "Change in Settings",
             Btn::Ghost,
@@ -58,6 +59,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
     let control = if empty {
         with_help(
             button(
+                t,
                 "share-open-settings",
                 "Open Settings",
                 Btn::Primary,
@@ -70,6 +72,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
         )
     } else if starting {
         button(
+            t,
             "start-share",
             "Starting…",
             Btn::Primary,
@@ -80,6 +83,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
     } else {
         with_help(
             button(
+                t,
                 "start-share",
                 "Start sharing",
                 Btn::Primary,
@@ -94,7 +98,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
 
     let mut right = row().gap(8.0).items_center();
     if !empty {
-        right = right.child(change_in_settings());
+        right = right.child(change_in_settings(t));
     }
     right = right.child(control);
 
@@ -136,7 +140,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
         children.push(
             text("Opening your link…")
                 .font(sans(12.5, 600.0))
-                .color(t.orange_dark),
+                .color(t.accent_dark),
         );
     }
     card("folder-card", t, children)
@@ -153,6 +157,7 @@ fn active_folder_card(s: &State, t: &Palette) -> El {
     };
     let stop = with_help(
         button(
+            t,
             "stop-share",
             stop_label,
             Btn::Primary,
@@ -167,7 +172,7 @@ fn active_folder_card(s: &State, t: &Palette) -> El {
         .gap(8.0)
         .items_center()
         .child(chip("Sharing", t.green_dark, t.green_soft, Some(t.green)))
-        .child(change_in_settings())
+        .child(change_in_settings(t))
         .child(stop);
     card(
         "folder-card",
@@ -249,6 +254,7 @@ fn qr_card(s: &State, info: &ShareInfo, t: &Palette) -> El {
 
     let copy = with_help(
         button(
+            t,
             "copy-link",
             "Copy link",
             Btn::Primary,
@@ -261,6 +267,7 @@ fn qr_card(s: &State, info: &ShareInfo, t: &Palette) -> El {
     );
     let open = with_help(
         button(
+            t,
             "open-browser",
             "Open in browser",
             Btn::Secondary,
@@ -416,6 +423,7 @@ fn files_card(s: &State, t: &Palette) -> El {
     };
     let reveal = with_help(
         button(
+            t,
             "reveal-folder",
             "Reveal",
             Btn::Ghost,
@@ -428,6 +436,7 @@ fn files_card(s: &State, t: &Palette) -> El {
     );
     let refresh = with_help(
         button(
+            t,
             "refresh-files",
             "Refresh folder list",
             Btn::Ghost,

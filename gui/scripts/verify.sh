@@ -19,7 +19,7 @@ run() {
 "$BIN" --list-scenes
 
 # Normal-size PNG and accessibility tree for every deterministic scene.
-for scene in idle send sharing activity onboarding settings trusted incoming; do
+for scene in idle send sharing activity onboarding settings trusted incoming midnight ocean; do
   run "$BIN" --snap "$OUT_DIR/gui-$scene.png" --scene "$scene" --at 0.6 --settle
   file "$OUT_DIR/gui-$scene.png"
   ls -l "$OUT_DIR/gui-$scene.png"

@@ -6,6 +6,7 @@
 
 mod backend;
 mod settings;
+mod theme;
 mod ui;
 
 use std::collections::hash_map::DefaultHasher;
@@ -126,6 +127,15 @@ pub struct State {
     pub quick_share: bool,
     pub trusted_networks: Vec<String>,
     pub onboarded: bool,
+    /// Selected theme id (`cream`, `midnight`, `ocean`), `custom` for
+    /// `theme.json`, or a path to a custom theme JSON file.
+    pub theme: String,
+    /// Resolved palette for the selected theme.
+    pub palette: theme::Palette,
+    /// Display name of the active theme (from the custom file when applicable).
+    pub theme_name: String,
+    /// Error from loading a custom theme file, if any.
+    pub theme_error: Option<String>,
     pub dirty: bool,
 
     // Live share
@@ -183,12 +193,16 @@ pub struct State {
     receiver_key_sent: Option<u64>,
     menu_handle: Option<rune::AppHandle<State>>,
     menu_fp: u64,
+    native_dark: Option<bool>,
 }
 
 impl Default for State {
     fn default() -> Self {
         let (settings, settings_warning) = GuiSettings::load_with_warning();
         let onboarding = if settings.onboarded { None } else { Some(0) };
+        let theme_setting = settings.theme.clone();
+        let resolved_theme = theme::resolve(&theme_setting);
+        let banner_warning = settings_warning.or_else(|| resolved_theme.error.clone());
         let mut state = Self {
             tab: Tab::Send,
             settings_open: false,
@@ -204,6 +218,10 @@ impl Default for State {
             quick_share: settings.quick_share,
             trusted_networks: settings.trusted_networks,
             onboarded: settings.onboarded,
+            theme: theme_setting,
+            palette: resolved_theme.palette,
+            theme_name: resolved_theme.name,
+            theme_error: resolved_theme.error,
             dirty: false,
             sharing: None,
             quick: None,
@@ -230,7 +248,7 @@ impl Default for State {
             retry_files: Vec::new(),
             retry_device: None,
             busy: Busy::Idle,
-            banner: settings_warning.map(Banner::error),
+            banner: banner_warning.map(Banner::error),
             copy_status: None,
             backend: None,
             cache: None,
@@ -249,6 +267,7 @@ impl Default for State {
             receiver_key_sent: None,
             menu_handle: None,
             menu_fp: 0,
+            native_dark: None,
         };
         state.refresh_folder();
         state
@@ -267,7 +286,17 @@ impl State {
             quick_share: self.quick_share,
             trusted_networks: self.trusted_networks.clone(),
             onboarded: self.onboarded,
+            theme: self.theme.clone(),
         }
+    }
+
+    /// Re-resolve the selected theme from disk (built-ins are static) and
+    /// update the palette, display name and any custom-file error.
+    pub fn apply_theme(&mut self) {
+        let resolved = theme::resolve(&self.theme);
+        self.palette = resolved.palette;
+        self.theme_name = resolved.name;
+        self.theme_error = resolved.error;
     }
 
     pub fn active_root(&self) -> PathBuf {
@@ -569,6 +598,32 @@ pub fn stop_share(s: &mut State, _tx: &mut Tx) {
 
 pub fn open_settings(s: &mut State) {
     s.settings_open = true;
+}
+
+/// Pick a built-in theme or `custom`; updates the palette immediately and persists
+/// the choice with the rest of the settings.
+pub fn select_theme(s: &mut State, theme_id: &str) {
+    s.theme = theme_id.to_string();
+    s.apply_theme();
+    s.dirty = true;
+}
+
+/// Create the starter `theme.json` when missing, then load it. When the file
+/// already exists this reloads the user's edits into the running window.
+pub fn use_custom_theme_file(s: &mut State) {
+    let Some(path) = theme::custom_theme_path() else {
+        s.theme_error = Some("No config folder is available for theme.json.".to_string());
+        return;
+    };
+    if !path.is_file() {
+        if let Err(e) = theme::write_custom_template(&path) {
+            s.theme_error = Some(e);
+            return;
+        }
+    }
+    s.theme = theme::CUSTOM_THEME.to_string();
+    s.apply_theme();
+    s.dirty = true;
 }
 
 /// Trust the current IPv4 subnet so incoming files from it are auto-accepted.
@@ -1651,6 +1706,19 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // Match native menus/dialogs/window chrome to a dark built-in or custom
+    // theme. Headless snapshots never touch the host appearance.
+    if !rune::is_headless() && s.native_dark != Some(s.palette.dark) {
+        if let Some(handle) = &s.menu_handle {
+            handle.set_color_scheme(if s.palette.dark {
+                rune::ColorScheme::Dark
+            } else {
+                rune::ColorScheme::Light
+            });
+            s.native_dark = Some(s.palette.dark);
+        }
+    }
+
     // Keep the always-on Quick Share receiver in sync with settings once the
     // Settings/onboarding overlays are closed. Headless snapshots never touch
     // the network.
@@ -2119,6 +2187,8 @@ fn scene_idle(s: &mut State) {
     s.quick_share = true;
     s.trusted_networks.clear();
     s.onboarded = true;
+    s.theme = theme::DEFAULT_THEME.to_string();
+    s.apply_theme();
     s.dirty = false;
     s.sharing = None;
     s.quick = None;
@@ -2238,6 +2308,18 @@ fn scene_incoming(s: &mut State) {
     }];
 }
 
+fn scene_midnight(s: &mut State) {
+    scene_activity(s);
+    s.theme = "midnight".into();
+    s.apply_theme();
+}
+
+fn scene_ocean(s: &mut State) {
+    scene_sharing(s);
+    s.theme = "ocean".into();
+    s.apply_theme();
+}
+
 fn main() {
     let mut spec = AppSpec::<State> {
         fonts: &[
@@ -2254,6 +2336,8 @@ fn main() {
             ("settings", scene_settings),
             ("trusted", scene_trusted),
             ("incoming", scene_incoming),
+            ("midnight", scene_midnight),
+            ("ocean", scene_ocean),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -2262,7 +2346,9 @@ fn main() {
     spec.min_size = Some((900.0, 640.0));
     rune::prewarm_gpu();
     let mut app = rune::App::new(spec)
-        .titlebar(rune::Titlebar::new(44.0))
+        // Draw our own circular window controls in the header so they stay
+        // perfectly round and centred at the 44 pt titlebar height.
+        .titlebar(rune::Titlebar::new(44.0).controls(false))
         .on_key_capture(keys);
     let handle = app.handle();
     let initial_state = State::default();
@@ -2300,6 +2386,10 @@ mod tests {
         assert!(!s.include_hidden);
         assert!(s.quick_share);
         assert_eq!(s.folder, DEMO_FOLDER);
+        assert_eq!(s.theme, "cream");
+        assert_eq!(s.theme_name, "Cream");
+        assert_eq!(s.palette, theme::builtin_palette("cream").unwrap());
+        assert!(s.theme_error.is_none());
         assert_eq!(s.active_folder_name(), "Lanslice");
         assert_eq!(s.active_path_label(), "~/Downloads/Lanslice");
         assert_eq!(s.counts(), (4, 2, 22_183_688));
@@ -2404,6 +2494,42 @@ mod tests {
         assert_eq!(s.folder, DEMO_FOLDER);
         assert!(!s.read_only);
         assert!(s.quick_share);
+    }
+
+    #[test]
+    fn theme_scenes_and_selection_update_palette() {
+        let mut s = State::default();
+        scene_midnight(&mut s);
+        assert_eq!(s.theme, "midnight");
+        assert_eq!(s.theme_name, "Midnight");
+        assert!(s.palette.dark);
+        assert_eq!(s.palette, theme::builtin_palette("midnight").unwrap());
+
+        scene_ocean(&mut s);
+        assert_eq!(s.theme, "ocean");
+        assert_eq!(s.theme_name, "Ocean");
+        assert!(!s.palette.dark);
+        assert_eq!(s.palette, theme::builtin_palette("ocean").unwrap());
+
+        scene_idle(&mut s);
+        s.dirty = false;
+        select_theme(&mut s, "midnight");
+        assert_eq!(s.theme, "midnight");
+        assert!(s.dirty);
+        assert_eq!(s.current_settings().theme, "midnight");
+        assert_eq!(s.palette, theme::builtin_palette("midnight").unwrap());
+
+        // Unknown theme names fall back to Cream and surface a readable error.
+        s.dirty = false;
+        select_theme(&mut s, "not-a-theme");
+        assert_eq!(s.theme_name, "Cream");
+        assert_eq!(s.palette, theme::builtin_palette("cream").unwrap());
+        assert!(s
+            .theme_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("not-a-theme"));
+        assert!(s.dirty);
     }
 
     #[test]

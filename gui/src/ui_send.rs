@@ -20,7 +20,7 @@ pub(super) fn drop_scrim(t: &Palette) -> El {
                 .gap(6.0)
                 .radius(22.0)
                 .fill(t.card)
-                .border(1.5, t.orange)
+                .border(1.5, t.accent)
                 .border_dash(8.0, 6.0)
                 .items_center()
                 .child(
@@ -56,9 +56,9 @@ fn empty_state(s: &State, t: &Palette, avail_h: f32) -> El {
         .radius(10.0)
         .items_center()
         .justify_center()
-        .fill(t.orange)
-        .hover(t.orange_hover)
-        .press(Color::srgb(0xEA4B1E))
+        .fill(t.accent)
+        .hover(t.accent_hover)
+        .press(t.accent_press())
         .motion(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .a11y_hidden()
@@ -82,19 +82,19 @@ fn empty_state(s: &State, t: &Palette, avail_h: f32) -> El {
         .items_center()
         .justify_center()
         .motion(motion::SNAPPY)
-        .hover(t.orange_soft.alpha(0.45))
+        .hover(t.accent_soft.alpha(0.45))
         .focusable(true)
         .press_on_return()
-        .focus_ring(2.0, 2.0, t.ink)
+        .focus_ring(2.0, 2.0, t.text)
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut State, tx: &mut Tx| choose_files(s, tx))
         .child(
             el().size(54.0, 54.0)
                 .radius(27.0)
-                .fill(t.orange_soft)
+                .fill(t.accent_soft)
                 .center()
                 .a11y_hidden()
-                .child(text("↑").font(sans(24.0, 750.0)).color(t.orange_dark)),
+                .child(text("↑").font(sans(24.0, 750.0)).color(t.accent_dark)),
         )
         .child(
             text("Drop files to send")
@@ -157,6 +157,7 @@ fn files_card(s: &State, t: &Palette, transfer: Option<&TransferView>, list_max:
     let can_add = !locked && s.quick_pending != Some(QuickPending::Send) && n < 200;
     let add = with_help(
         button(
+            t,
             "add-files",
             "Add files…",
             Btn::Secondary,
@@ -214,7 +215,7 @@ fn files_card(s: &State, t: &Palette, transfer: Option<&TransferView>, list_max:
                     .motion(motion::SNAPPY)
                     .focusable(true)
                     .press_on_return()
-                    .focus_ring(2.0, 2.0, t.ink)
+                    .focus_ring(2.0, 2.0, t.text)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| remove_send_file(s, idx))
                     .child(text("×").font(sans(16.0, 600.0)).color(t.muted)),
@@ -272,13 +273,8 @@ fn files_card(s: &State, t: &Palette, transfer: Option<&TransferView>, list_max:
 
 fn kind_chip(kind: &str, t: &Palette) -> El {
     match kind {
-        "qr" => chip("QR", t.orange_dark, t.orange_soft, None),
-        "bluetooth" => chip(
-            "Bluetooth",
-            Color::srgb(0x3E5F8A),
-            Color::srgb(0xE1EAF4),
-            None,
-        ),
+        "qr" => chip("QR", t.accent_dark, t.accent_soft, None),
+        "bluetooth" => chip("Bluetooth", t.blue, t.blue_soft, None),
         _ => chip("LAN", t.muted, t.code_bg, None),
     }
 }
@@ -304,6 +300,7 @@ fn devices_card(s: &State, t: &Palette) -> El {
         children.push(callout(message, t.amber, t.amber_soft, "status", t));
         let open = with_help(
             button(
+                t,
                 "quick-open-settings",
                 "Open Settings",
                 Btn::Secondary,
@@ -334,6 +331,7 @@ fn devices_card(s: &State, t: &Palette) -> El {
         if !show_qr {
             let show = with_help(
                 button(
+                    t,
                     "quick-show-qr",
                     "Show QR code",
                     Btn::Ghost,
@@ -377,6 +375,7 @@ fn devices_card(s: &State, t: &Palette) -> El {
     let mut actions = row().gap(8.0).flex_wrap().items_center();
     actions = actions.child(with_help(
         button(
+            t,
             "quick-find",
             "Find nearby devices",
             Btn::Secondary,
@@ -390,6 +389,7 @@ fn devices_card(s: &State, t: &Palette) -> El {
     if !show_qr {
         actions = actions.child(with_help(
             button(
+                t,
                 "quick-show-qr",
                 "Show QR code",
                 Btn::Ghost,
@@ -409,12 +409,13 @@ fn discovering_row(s: &State, t: &Palette) -> El {
     let spinner = el()
         .size(14.0, 14.0)
         .radius(7.0)
-        .border(2.0, t.orange)
+        .border(2.0, t.accent)
         .center()
         .a11y_hidden()
-        .child(el().size(4.0, 4.0).radius(2.0).fill(t.orange_soft));
+        .child(el().size(4.0, 4.0).radius(2.0).fill(t.accent_soft));
     let stop = with_help(
         button(
+            t,
             "quick-stop",
             "Stop",
             Btn::Ghost,
@@ -433,7 +434,7 @@ fn discovering_row(s: &State, t: &Palette) -> El {
         .child(
             text("Looking for nearby devices…")
                 .font(sans(12.5, 600.0))
-                .color(t.orange_dark)
+                .color(t.accent_dark)
                 .grow(1.0),
         )
         .child(stop)
@@ -453,11 +454,11 @@ fn device_list(s: &State, t: &Palette, devices: &[DeviceView]) -> El {
         let radio = el()
             .size(20.0, 20.0)
             .radius(10.0)
-            .fill(if selected { t.orange } else { t.card })
-            .border(1.0, if selected { t.orange } else { t.card_border })
+            .fill(if selected { t.accent } else { t.card })
+            .border(1.0, if selected { t.accent } else { t.card_border })
             .center()
             .a11y_hidden()
-            .children(selected.then(|| el().size(8.0, 8.0).radius(4.0).fill(t.ink)));
+            .children(selected.then(|| el().size(8.0, 8.0).radius(4.0).fill(t.text)));
         list = list.child(
             row()
                 .key(format!("device-{}", device.id))
@@ -470,15 +471,15 @@ fn device_list(s: &State, t: &Palette, devices: &[DeviceView]) -> El {
                 .gap(10.0)
                 .radius(12.0)
                 .items_center()
-                .fill(if selected { t.orange_soft } else { t.row_bg })
+                .fill(if selected { t.accent_soft } else { t.row_bg })
                 .border(
                     if selected { 1.5 } else { 1.0 },
-                    if selected { t.orange } else { t.card_border },
+                    if selected { t.accent } else { t.card_border },
                 )
                 .motion(motion::SNAPPY)
                 .focusable(true)
                 .press_on_return()
-                .focus_ring(2.0, 2.0, t.ink)
+                .focus_ring(2.0, 2.0, t.text)
                 .cursor(Cursor::Pointer)
                 .hover(t.hover)
                 .on_press(move |s: &mut State| {
@@ -502,6 +503,7 @@ fn device_list(s: &State, t: &Palette, devices: &[DeviceView]) -> El {
 fn qr_panel(s: &State, t: &Palette) -> El {
     let new_qr = with_help(
         button(
+            t,
             "quick-new-qr",
             "New QR code",
             Btn::Secondary,
@@ -610,6 +612,7 @@ fn action_bar(s: &State, t: &Palette) -> El {
         format!("Send {} files ({})", n, fmt_size(total))
     };
     let send = button(
+        t,
         "quick-send",
         &send_label,
         Btn::Primary,
@@ -660,8 +663,8 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
 
     let (chip_label, chip_fg, chip_bg, chip_dot) = match tr.state {
         "finished" => ("Sent", t.green_dark, t.green_soft, Some(t.green)),
-        "connecting" => ("Connecting", t.orange_dark, t.orange_soft, Some(t.orange)),
-        "sending" => ("Sending", t.orange_dark, t.orange_soft, Some(t.orange)),
+        "connecting" => ("Connecting", t.accent_dark, t.accent_soft, Some(t.accent)),
+        "sending" => ("Sending", t.accent_dark, t.accent_soft, Some(t.accent)),
         "waiting" => ("Waiting for PIN", t.amber, t.amber_soft, Some(t.amber)),
         "cancelling" => ("Cancelling", t.amber, t.amber_soft, Some(t.amber)),
         "cancelled" => ("Cancelled", t.muted, t.row_bg, Some(t.muted.alpha(0.55))),
@@ -672,7 +675,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
             } else if tr.done {
                 ("Not sent", t.red, t.red_soft, Some(t.red))
             } else {
-                ("Sending", t.orange_dark, t.orange_soft, Some(t.orange))
+                ("Sending", t.accent_dark, t.accent_soft, Some(t.accent))
             }
         }
     };
@@ -695,7 +698,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
         name_col = name_col.child(
             text(line)
                 .font(sans(12.0, 550.0))
-                .color(t.orange_dark)
+                .color(t.accent_dark)
                 .wrap(),
         );
     }
@@ -710,14 +713,14 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
                 .fill(if succeeded {
                     t.green_soft
                 } else {
-                    t.orange_soft
+                    t.accent_soft
                 })
                 .center()
                 .a11y_hidden()
                 .child(text("↗").font(sans(16.0, 750.0)).color(if succeeded {
                     t.green_dark
                 } else {
-                    t.orange_dark
+                    t.accent_dark
                 })),
         )
         .child(name_col)
@@ -761,7 +764,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
         } else if finished {
             t.muted
         } else {
-            t.orange
+            t.accent
         };
         let track = el()
             .key("transfer-track")
@@ -881,6 +884,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
 
         if succeeded {
             children.push(row().w_full().justify_end().child(button(
+                t,
                 "quick-send-more",
                 "Send more",
                 Btn::Primary,
@@ -896,6 +900,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
                     .justify_end()
                     .items_center()
                     .child(button(
+                        t,
                         "quick-done",
                         "Done",
                         Btn::Secondary,
@@ -904,6 +909,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
                         send_more,
                     ))
                     .child(button(
+                        t,
                         "quick-retry",
                         "Try again",
                         Btn::Primary,
@@ -917,6 +923,7 @@ fn transfer_card(s: &State, tr: &TransferView, t: &Palette) -> El {
         let cancelling = tr.state == "cancelling" || s.quick_pending == Some(QuickPending::Cancel);
         let cancel = with_help(
             button(
+                t,
                 "quick-cancel",
                 if cancelling {
                     "Cancelling…"

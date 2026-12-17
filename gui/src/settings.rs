@@ -28,6 +28,14 @@ pub struct GuiSettings {
     /// Whether the first-run onboarding guide has been completed or skipped.
     #[serde(default)]
     pub onboarded: bool,
+    /// Built-in theme name (`cream`, `midnight`, `ocean`), `custom` for
+    /// `theme.json`, or a path to a custom theme JSON file.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    crate::theme::DEFAULT_THEME.to_string()
 }
 
 impl Default for GuiSettings {
@@ -42,6 +50,7 @@ impl Default for GuiSettings {
             quick_share: true,
             trusted_networks: Vec::new(),
             onboarded: false,
+            theme: default_theme(),
         }
     }
 }
@@ -211,7 +220,8 @@ impl GuiSettings {
     }
 }
 
-pub fn config_path() -> Option<PathBuf> {
+/// Directory holding Lanslice's per-user files (`gui-settings.json`, `theme.json`).
+pub fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         home_dir()?.join("Library").join("Application Support")
     } else if cfg!(target_os = "windows") {
@@ -222,7 +232,11 @@ pub fn config_path() -> Option<PathBuf> {
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| home_dir().map(|h| h.join(".config")))?
     };
-    Some(base.join("lanslice").join("gui-settings.json"))
+    Some(base.join("lanslice"))
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("gui-settings.json"))
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -324,6 +338,7 @@ mod tests {
         assert_eq!(s.port, "");
         assert_eq!(s.max_upload, "");
         assert!(!s.onboarded);
+        assert_eq!(s.theme, crate::theme::DEFAULT_THEME);
         let round: GuiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(round.folder, s.folder);
         assert_eq!(round.read_only, s.read_only);
@@ -334,6 +349,16 @@ mod tests {
         let partial: GuiSettings = serde_json::from_str(r#"{"folder":"/tmp/share"}"#).unwrap();
         assert!(partial.quick_share);
         assert!(!partial.read_only);
+        assert_eq!(partial.theme, crate::theme::DEFAULT_THEME);
+
+        // Theme choice round-trips.
+        let custom = GuiSettings {
+            theme: "midnight".into(),
+            ..Default::default()
+        };
+        let round: GuiSettings =
+            serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(round.theme, "midnight");
     }
 
     #[test]

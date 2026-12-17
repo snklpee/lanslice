@@ -1,19 +1,19 @@
 # lanslice Rune GUI redesign — UX and copy spec
 
-Implementation contract for the Rune GUI: screen structure, states, exact copy, shortcuts, and snapshot scenes. Use the existing Manrope/JetBrains Mono pairing and warm cream/ink/orange palette.
+Implementation contract for the Rune GUI: screen structure, states, exact copy, shortcuts, themes, and snapshot scenes. Use the existing Manrope/JetBrains Mono pairing and the default warm Cream palette (ink + signal accent); Midnight, Ocean, and custom `theme.json` palettes swap the semantic palette tokens without changing layout.
 
 ## 1. Screen map and header
 
 - **Window:** 1080×820 default, 900×640 minimum. Main content max-width 980, horizontal padding 28, 16 gap. No footer, hero card, feature bullets, version chip, or "Local network only" chip.
-- **Integrated titlebar:** the header starts at y=0 and is the first child of the root (no top padding above it), so the entire top band drags the window — including the empty space beside the traffic lights, not just the brand/tab line. It is 44 high (matches `Titlebar::new(44.0)`) and vertically centres every control on the native macOS traffic lights. Leading padding is the chrome inset + 14 (24 elsewhere); trailing padding is the chrome inset + 12 (24 elsewhere). Nothing interactive or branded may sit behind the traffic lights.
+- **Integrated titlebar:** the header starts at y=0 and is the first child of the root (no top padding above it), so the entire top band drags the window — including the empty space around the window controls, not just the brand/tab line. It is 44 high with `Titlebar::new(44.0).controls(false)` and self-drawn circular window controls at the leading edge: three 14×14 circles (radius 7, 9 px gap; keys `window-close`, `window-minimize`, `window-maximize`) with fixed traffic-light fills, pointer hover/press brightness, accessible labels `Close window` / `Minimize window` / `Enter full screen` (or `Exit full screen` while full screen) on macOS (`Restore window` or `Maximize window` elsewhere), and disabled dimming when a window action is unavailable. They remain visible in full screen so the green control can exit it, are vertically centred in the 44 high band, and use 16 leading padding (controls row 60 wide + 14 gap, so brand starts at 90) and 24 trailing padding. Nothing interactive or branded may sit behind the controls.
 - **Header (44 high):**
-  - Left: compact logo mark (24×24, the canonical `web/assets/favicon.svg` rendered as an image, keyed `brand-logo`) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs. It must match the web brand and the Dock/Cmd+Tab icon; no hand-drawn approximation.
+  - Left: circular window controls then the compact logo mark (24×24, the canonical `web/assets/favicon.svg` rendered as an image, keyed `brand-logo`) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs. It must match the web brand and the Dock/Cmd+Tab icon; no hand-drawn approximation.
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
   - Right: status chip and guide `?` icon (36×36, focusable with accessible label). On macOS, **Settings…** (`⌘,`) is a native item in the application menu (after About) and there is **no gear in the header**; non-macOS builds keep a 36×36 settings gear in the header.
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
 - **Status chip priority:** `Approve transfer` (amber, an inbound Quick Share request is waiting) → `Sharing` (green, link active) → `Sending` (orange, outbound Quick Share transfer active without a link) → `Quick Share on` (amber, always-on receiver/send-only engine active without a link) → `Idle` (gray, no engine).
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
-- **Overlays:** Settings sheet, Onboarding overlay, and Incoming Quick Share approval cover the header and content with an ink 40% scrim; focus is trapped until closed. Approval is always topmost if it arrives while Settings or onboarding is open.
+- **Overlays:** Settings sheet, Onboarding overlay, and Incoming Quick Share approval cover the header and content with the theme's ink scrim (42% light themes, 62% dark themes); focus is trapped until closed. Approval is always topmost if it arrives while Settings or onboarding is open.
 - **Native menus (macOS):** `Lanslice ▸ Settings…` (`⌘,`); top-level `Receiving` menu with `Review Incoming Transfer…` (`⇧⌘A`, enabled only when pending), checkable `Receive via Quick Share`, `Trusted Networks` submenu (`Add Current Network` when the live subnet is not yet trusted, `Manage Trusted Networks… (N)`, checked disabled entries for each trusted CIDR), separator, `Open Received Files Folder`, and `Choose Received Files Folder…`.
 
 ## 2. Send files tab
@@ -22,7 +22,7 @@ File-first: pick arbitrary files from anywhere, then discover a device or show a
 
 ### Layout
 
-- **Empty:** centred dropzone (max-width 720, min-height 320, dashed border): `Drop files to send`; body `Drop files anywhere on this tab, or choose them from Finder.`; primary button `Add files…`. No device card until at least one file exists. On pointer hover the card keeps its shape with a warm orange-tinted fill (`orange_soft` at 45%) so it never blends into the page background.
+- **Empty:** centred dropzone (max-width 720, min-height 320, dashed border): `Drop files to send`; body `Drop files anywhere on this tab, or choose them from Finder.`; primary button `Add files…`. No device card until at least one file exists. On pointer hover the card keeps its shape with a warm accent-tinted fill (`accent_soft` at 45%) so it never blends into the page background.
 - **Dragging over the tab:** dim tab scrim with centred `Drop files to add` (opaque card with orange dashed border over a 86% page-colour scrim). Drop anywhere on the tab.
 - **Staged (two columns, 1.05fr / 0.95fr):**
   - Left card `Files`: summary `{n} files · {size}` (singular `1 file`), secondary `Add files…`, scrollable rows (type badge, filename, size, remove `×`), max 200 rows.
@@ -87,6 +87,13 @@ Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `In
 ## 4. Settings sheet
 
 Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.` While sharing, also show chip `Applies next start`.
+
+**Section `Appearance`**
+
+- `Theme` radio tiles (`theme-picker`, role `radiogroup` with role `radio` tiles): `Cream` / `Warm light` (`theme-cream`), `Midnight` / `Warm dark` (`theme-midnight`), `Ocean` / `Cool light` (`theme-ocean`), `Custom` / `theme.json` (`theme-custom`). Each tile shows a four-swatch preview (bg, card, accent, text), is focusable/Return-activatable, and reports its selected state. Selecting a tile applies the palette immediately and saves `GuiSettings.theme`.
+- Active line `Active: {theme name}` and `Custom file: {display path to theme.json}`; secondary button `Create theme.json` when missing or `Reload theme.json` when present (key `theme-custom-file`; tooltip `Create or reload your custom theme.json, then edit any palette key`). Creating writes the starter file and selects Custom; reloading re-reads the file into the running window.
+- Helper copy: `Custom themes are JSON files: optional "name", "base" (cream, midnight, ocean), "dark", and a "colors" map overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow).`
+- Invalid/missing custom files show an alert callout (`theme-error`) with the readable error and fall back to Cream; the stored selection is kept so editing and reloading recovers. Built-in `theme` setting values remain `cream`, `midnight`, `ocean`; a path to a JSON file is also accepted.
 
 **Section `Share link`**
 
@@ -167,6 +174,7 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 | `Reveal` | `Reveal in Finder` (macOS) / `Reveal folder` | — | Share link: active Files card |
 | `Reset stats` | `Clear session stats and history`; confirm: `Click again to clear stats and history` | — | Activity toolbar |
 | Close settings `×` | `Close settings (Esc)` | `Esc` | Settings sheet header |
+| Window controls | `Close window`, `Minimize window`, `Enter full screen` or `Exit full screen` / `Restore window` / `Maximize window` | — | Header leading edge; dimmed/disabled when unavailable |
 | `Skip` | `Skip guide (Esc)` | `Esc` | Onboarding steps 1–3 |
 | `Choose folder…` | `Choose a folder to share` | — | Settings, onboarding step 2 |
 | `Open Settings` (Quick Share off notice) | `Open Settings (⌘,)` | `⌘,` | Send files: devices card |
@@ -205,7 +213,7 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 ## 10. Headless snapshot scenes
 
-`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all eight.
+`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all ten.
 
 - **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads/Lanslice`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on, no trusted networks; no share, no send engine, no overlay; header `Idle`.
 - **`send`:** `Send files` tab with staged `invoice-2026-12.pdf` (254,812 B) and `archive.zip` (18,642,944 B); devices `Pixel 9` (`LAN`, selected) and `Pixel 7a` (`QR`); discovery stopped, send-only engine active, no transfer; `Send 2 files (18.9 MB)` enabled; header `Quick Share on`.
@@ -215,3 +223,5 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 - **`settings`:** Settings sheet open over the `sharing` scene; `onboarded = true`; default settings fields as in `idle`; sheet shows the `Applies next start` chip; header/status dimmed behind scrim.
 - **`trusted`:** the `settings` scene with `trusted_networks = ["192.168.0.0/24"]` so Settings shows a trusted network row and remove button.
 - **`incoming`:** `idle` scene plus an inbound request from `Pixel 9` with three files (`IMG_2041.HEIC`, `trip-notes.md`, `boarding-pass.pdf`), total `18.6 MB`, PIN `4821`; approval dialog topmost, header chip `Approve transfer`.
+- **`midnight`:** `activity` scene with `theme = "midnight"`; warm dark palette, `Active: Midnight`, window controls still circular.
+- **`ocean`:** `sharing` scene with `theme = "ocean"`; cool light palette with teal signal accent.

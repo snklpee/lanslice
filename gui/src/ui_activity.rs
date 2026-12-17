@@ -46,6 +46,7 @@ fn toolbar(s: &State, t: &Palette, has_activity: bool) -> El {
     };
     let reset = with_help(
         button(
+            t,
             "reset-stats",
             label,
             Btn::Danger,
@@ -269,8 +270,8 @@ fn direction_tooltip(kind: TransferKind) -> &'static str {
 fn direction_color(kind: TransferKind, t: &Palette) -> Color {
     match kind {
         TransferKind::BrowserUpload => t.green,
-        TransferKind::BrowserDownload => Color::srgb(0x3E5F8A),
-        TransferKind::QuickSend => t.orange,
+        TransferKind::BrowserDownload => t.blue,
+        TransferKind::QuickSend => t.accent,
         TransferKind::QuickReceive => t.amber,
     }
 }
@@ -381,7 +382,7 @@ fn speed_card(stats: &StatsSnapshot, t: &Palette) -> El {
                 .min_w(1.0)
                 .h(height)
                 .radius(2.0)
-                .fill(if v > 0.0 { t.orange } else { t.track }),
+                .fill(if v > 0.0 { t.accent } else { t.track }),
         );
     }
 

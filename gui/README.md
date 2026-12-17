@@ -37,11 +37,12 @@ Network** and start the share again.
 ## Using it
 
 The 44 px header is the integrated titlebar: it starts at the top edge, is
-draggable across its full width (including the empty space around the traffic
-lights), and lines up the compact `lanslice` logo, the three tabs — **Send
-files** (default), **Share link**, and **Activity** — the right-side status
-chip, and the guide `?` button on the same horizontal line as the macOS traffic
-lights. On macOS, **Settings…** (`⌘,`) is in the app menu
+draggable across its full width, and uses self-drawn circular window controls
+(close, minimize, zoom/full screen; 14 px circles with accessible labels and
+tooltips) at the leading edge so they stay perfectly round in the band. Next
+are the compact `lanslice` logo, the three tabs — **Send files** (default),
+**Share link**, and **Activity** — and on the right the status chip and guide
+`?` button. On macOS, **Settings…** (`⌘,`) is in the app menu
 (**Lanslice ▸ Settings…**); non-macOS builds keep the header gear. The status
 chip shows `Approve transfer` (incoming request), `Sharing`, `Sending`,
 `Quick Share on`, or `Idle`. There is no permanent settings card or hero; the
@@ -162,8 +163,15 @@ always starts at step 1 and shows **Done** on the final step.
 On macOS, choose **Lanslice ▸ Settings…** (or press ⌘,); other platforms use
 the header gear. It opens a centred modal sheet with auto-saving fields and a
 **Done** footer. Receive settings update when Settings closes; while sharing,
-the sheet shows an `Applies next start` chip for share-link settings. Sections:
+the sheet shows an `Applies next start` chip for share-link settings. At the
+top of the sheet, the **Appearance** section offers **Cream**, **Midnight**,
+**Ocean**, and **Custom** theme tiles, shows the active theme and custom file
+path, and has a **Create theme.json** / **Reload theme.json** button. Choosing a
+theme recolours the window immediately and saves `GuiSettings.theme`; dark
+themes also switch native menus and dialogs to dark appearance. Sections:
 
+- **Appearance:** built-in Cream/Midnight/Ocean themes plus the custom
+  `theme.json` file (see [Themes and `theme.json`](#themes-and-themejson)).
 - **Share link:** received-files folder (native **Choose folder…** picker;
   default `~/Downloads/Lanslice`, created at startup), port (blank = random
   free port), upload limit per file (blank = unlimited), include hidden files,
@@ -209,11 +217,59 @@ platform config path and reloaded on launch:
 | Linux | `$XDG_CONFIG_HOME/lanslice/gui-settings.json` (falls back to `~/.config/...`) |
 | Windows | `%APPDATA%\lanslice\gui-settings.json` |
 
+### Themes and `theme.json`
+
+Built-in themes are **Cream** (warm light, default), **Midnight** (warm dark),
+and **Ocean** (cool light). The `theme` key in `gui-settings.json` stores
+`cream`, `midnight`, `ocean`, `custom`, or a path to a JSON theme file. Dark
+themes also set the native window/menu appearance to dark.
+
+**Custom** loads `theme.json` in the same folder as `gui-settings.json`
+(`~/Library/Application Support/lanslice/theme.json` on macOS,
+`$XDG_CONFIG_HOME/lanslice/theme.json` on Linux, or
+`%APPDATA%\lanslice\theme.json` on Windows). In Settings → **Appearance**,
+press **Create theme.json** to write the starter file; edit it and press
+**Reload theme.json** (or click the Custom tile again) to apply changes without
+restarting. The same starter is checked in as
+[`theme.example.json`](theme.example.json).
+
+A theme file is JSON:
+
+- `name` (optional): display name shown as `Active: …`.
+- `base` (optional): built-in palette to inherit (`cream`, `midnight`, or
+  `ocean`; defaults to `cream`). Omitted colours keep the base value.
+- `dark` (optional): boolean; defaults to the base palette's light/dark setting.
+- `colors` (optional): object overriding any of these palette keys with
+  `#rgb`, `#rrggbb`, or `#rrggbbaa` colours:
+  `bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`,
+  `accent_hover`, `accent_dark`, `accent_soft`, `green`, `green_dark`,
+  `green_soft`, `red`, `red_soft`, `amber`, `amber_soft`, `blue`, `blue_soft`,
+  `code_bg`, `row_bg`, `hover`, `press`, `track`, `shadow`.
+
+Example minimal custom theme (dark forest accents inheriting Midnight):
+
+```json
+{
+  "name": "Forest",
+  "base": "midnight",
+  "colors": {
+    "bg": "#0D1A12",
+    "card": "#14241A",
+    "accent": "#5BCF8F",
+    "accent_hover": "#78DFA6"
+  }
+}
+```
+
+Unknown keys, an unknown `base`, unreadable JSON, or an invalid colour show a
+readable error in Appearance and fall back to Cream until fixed; the selected
+theme is preserved so editing the file and reloading restores it.
+
 ## Headless snapshots
 
 Render deterministic UI scenes to a PNG (and optional accessibility tree) with
 no real dialogs, network, or timers, or run the bundled verification script.
-The eight scenes are listed by `--list-scenes` in this order:
+The ten scenes are listed by `--list-scenes` in this order:
 
 - `idle` — empty **Send files** tab, idle header
 - `send` — **Send files** with staged files, discovered devices, Quick Share engine active
@@ -223,6 +279,8 @@ The eight scenes are listed by `--list-scenes` in this order:
 - `settings` — Settings sheet open over the sharing scene
 - `trusted` — Settings sheet with a trusted network entry
 - `incoming` — incoming approval modal with sender, files and PIN
+- `midnight` — Activity analytics in the warm dark Midnight theme
+- `ocean` — Share link active in the cool light Ocean theme
 
 ```sh
 cargo run -p lanslice-gui -- --list-scenes
@@ -230,7 +288,7 @@ cargo run -p lanslice-gui -- --snap out.png --scene onboarding --at 0.6 --settle
 bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 ```
 
-`verify.sh` renders PNG and tree output for all eight scenes at the default
+`verify.sh` renders PNG and tree output for all ten scenes at the default
 size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, `settings`,
 `trusted`, and `incoming`, runs `gui/scripts/smoke.json` (focuses the
 `device-name` field) against the `settings` scene, plus hover, drag-hover and

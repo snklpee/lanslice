@@ -97,13 +97,17 @@ open dist/Lanslice.app
 should report `Lanslice`, `dev.lanslice.gui`, and the app bundle path.
 
 Settings live at `~/Library/Application Support/lanslice/gui-settings.json`;
-the default received-files folder is `~/Downloads/Lanslice`, created and
-rechecked at app startup. The app menu (bold **Lanslice** menu) exposes
+custom themes load from `~/Library/Application Support/lanslice/theme.json`
+(created on demand by Settings → Appearance → **Create theme.json**, or drop a
+JSON file there and press **Reload theme.json**; built-in Cream/Midnight/Ocean
+need no file). The default received-files folder is `~/Downloads/Lanslice`,
+created and rechecked at app startup. The app menu (bold **Lanslice** menu) exposes
 **Settings…** (`⌘,`) directly under About, and a **Receiving** menu offers
 **Review Incoming Transfer…**, checkable **Receive via Quick Share**,
 **Trusted Networks** (Add Current Network / Manage / entries), **Open Received
-Files Folder**, and **Choose Received Files Folder…**. The header shows only
-the status chip and guide `?`.
+Files Folder**, and **Choose Received Files Folder…**. The header shows
+self-drawn circular window controls (close, minimize, zoom/full screen), the
+logo/tabs, and only the status chip and guide `?` on the right.
 
 ## 5. Limitations
 
