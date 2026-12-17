@@ -42,12 +42,12 @@ draggable across its full width, and uses self-drawn circular window controls
 tooltips) at the leading edge so they stay perfectly round in the band. Next
 are the compact `lanslice` logo, the three tabs — **Send files** (default),
 **Share link**, and **Activity** — and on the right the status chip and guide
-`?` button. On macOS, **Settings…** (`⌘,`) is in the app menu
-(**Lanslice ▸ Settings…**); non-macOS builds keep the header gear. The status
-chip shows `Approve transfer` (incoming request), `Sharing`, `Sending`,
-`Quick Share on`, or `Idle`. There is no permanent settings card or hero; the
-active tab owns the window, and Settings, the guide, and incoming-transfer
-approval open as modal overlays over a scrim.
+`?` button and Settings gear. On macOS, **Settings…** (`⌘,`) is also in the
+app menu (**Lanslice ▸ Settings…**); the in-window gear opens the same sheet on
+every platform. The status chip shows `Approve transfer` (incoming request),
+`Sharing`, `Sending`, `Quick Share on`, or `Idle`. There is no permanent
+settings card or hero; the active tab owns the window, and Settings, the guide,
+and incoming-transfer approval open as modal overlays over a scrim.
 
 ### Always-on receiving and approval
 
@@ -160,26 +160,35 @@ always starts at step 1 and shows **Done** on the final step.
 
 ### Settings sheet
 
-On macOS, choose **Lanslice ▸ Settings…** (or press ⌘,); other platforms use
-the header gear. It opens a centred modal sheet with auto-saving fields and a
-**Done** footer. Receive settings update when Settings closes; while sharing,
-the sheet shows an `Applies next start` chip for share-link settings. At the
-top of the sheet, the **Appearance** section offers **Cream**, **Midnight**,
-**Ocean**, and **Custom** theme tiles, shows the active theme and custom file
-path, and has a **Create theme.json** / **Reload theme.json** button. Choosing a
-theme recolours the window immediately and saves `GuiSettings.theme`; dark
-themes also switch native menus and dialogs to dark appearance. Sections:
+Click the header gear (or choose **Lanslice ▸ Settings…** on macOS, or press
+⌘,). It opens a centred modal sheet with a click-through tab strip — not one
+long scroll — and a **Done** footer. Receive settings update when Settings
+closes; while sharing, the sheet shows an `Applies next start` chip for
+share-link settings. Tabs:
 
-- **Appearance:** built-in Cream/Midnight/Ocean themes plus the custom
-  `theme.json` file (see [Themes and `theme.json`](#themes-and-themejson)).
+- **Appearance:** **Mode** segments **Light**, **Dark**, and **Automatic**
+  (follows the system appearance), plus **Theme** tiles **Cream** (warm),
+  **Ocean** (cool), and **Custom** (`theme.json`). Tile previews and the
+  `Active: {name} · {Light|Dark}` line reflect the effective variant; the
+  active line can read Cream, Midnight, Ocean, Ocean Dark, or your custom
+  theme name. Selecting a tile recolours the window immediately and persists
+  `GuiSettings.theme` / `GuiSettings.theme_mode`; native menus and dialogs follow
+  explicit Light/Dark or Automatic mode. The **Create theme.json** /
+  **Reload theme.json** button creates or rereads the starter file, and its
+  tooltip (also on the Custom tile) carries the file path and schema — the
+  visible helper paragraph is gone. See
+  [Themes and `theme.json`](#themes-and-themejson).
 - **Share link:** received-files folder (native **Choose folder…** picker;
-  default `~/Downloads/Lanslice`, created at startup), port (blank = random
-  free port), upload limit per file (blank = unlimited), include hidden files,
+  default `~/Downloads/Lanslice`, created at startup), include hidden files,
   and Read-only (turns off browser uploads and Quick Share).
 - **Quick Share:** Quick Share toggle (disabled while Read-only is on, keeping
   the saved preference), device name, and **Trusted networks** (current network
   display, **Add current network**, remove entries; auto-accept applies only
   while connected to a trusted network).
+- **Advanced:** browser/QR share-link server limits: **Port** (blank = random
+  free port; placeholder `Auto`) and **Upload limit per file** (blank =
+  unlimited; placeholder `Unlimited`), with tooltips and the blank-field
+  helper.
 
 Validation errors (bad port, invalid upload limit, missing folder) are shown
 when you press **Start sharing**, not as sheet-field errors.
@@ -192,7 +201,7 @@ builds, use `Ctrl` in place of `⌘`.
 
 | Action | Shortcut | Where |
 | --- | --- | --- |
-| Open Settings | `⌘,` | macOS app menu (`Lanslice ▸ Settings…`); header gear on other platforms |
+| Open Settings | `⌘,` / header gear | Header gear on every platform; macOS also has `Lanslice ▸ Settings…` |
 | Open the guide | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | Add files | `⌘O` | Send files, when not transferring and below 200 files |
 | Find nearby devices | `⌘D` | Send files, with staged files and Quick Share available |
@@ -208,8 +217,8 @@ handling.
 
 ## Settings file
 
-Preferences, including the `onboarded` flag, are saved automatically to the
-platform config path and reloaded on launch:
+Preferences, including `onboarded`, `theme`, and `theme_mode`, are saved
+automatically to the platform config path and reloaded on launch:
 
 | Platform | Path |
 | --- | --- |
@@ -219,10 +228,21 @@ platform config path and reloaded on launch:
 
 ### Themes and `theme.json`
 
-Built-in themes are **Cream** (warm light, default), **Midnight** (warm dark),
-and **Ocean** (cool light). The `theme` key in `gui-settings.json` stores
-`cream`, `midnight`, `ocean`, `custom`, or a path to a JSON theme file. Dark
-themes also set the native window/menu appearance to dark.
+Built-in themes are color families with light and dark variants:
+
+| Theme tile | Mode Light | Mode Dark | Summary |
+| --- | --- | --- | --- |
+| **Cream** | Cream (warm cream + orange accent) | Midnight (warm charcoal + orange accent) | Warm |
+| **Ocean** | Ocean (cool blue-grey + teal accent) | Ocean Dark (deep navy + teal accent) | Cool |
+
+The `theme` key in `gui-settings.json` stores `cream`, `ocean`, `custom`, or a
+path to a JSON theme file. `theme_mode` stores `light`, `dark`, or `auto`
+(default; follows the system appearance). Explicit Light/Dark modes force the
+matching palette and native chrome; Automatic follows the system appearance
+and keeps native menus/dialogs in system mode. An older saved
+`"theme": "midnight"` migrates to `"theme": "cream"` with
+`"theme_mode": "dark"` (the Midnight palette). `midnight` is no longer a
+separate family id.
 
 **Custom** loads `theme.json` in the same folder as `gui-settings.json`
 (`~/Library/Application Support/lanslice/theme.json` on macOS,
@@ -231,39 +251,54 @@ themes also set the native window/menu appearance to dark.
 press **Create theme.json** to write the starter file; edit it and press
 **Reload theme.json** (or click the Custom tile again) to apply changes without
 restarting. The same starter is checked in as
-[`theme.example.json`](theme.example.json).
+[`theme.example.json`](theme.example.json). The visible path/schema helper was
+replaced by a tooltip on the Custom tile and the Create/Reload button.
 
 A theme file is JSON:
 
 - `name` (optional): display name shown as `Active: …`.
-- `base` (optional): built-in palette to inherit (`cream`, `midnight`, or
-  `ocean`; defaults to `cream`). Omitted colours keep the base value.
-- `dark` (optional): boolean; defaults to the base palette's light/dark setting.
-- `colors` (optional): object overriding any of these palette keys with
-  `#rgb`, `#rrggbb`, or `#rrggbbaa` colours:
-  `bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`,
+- `base` (optional): family to inherit (`cream` or `ocean`; defaults to
+  `cream`). Omitted colours keep the family's matching light/dark value.
+- `light` / `dark` (optional): sections each containing an optional `colors`
+  object. `light.colors` overrides the base's light palette and `dark.colors`
+  overrides its dark palette.
+- Palette keys accepted in `colors`, with `#rgb`, `#rrggbb`, or `#rrggbbaa`
+  colours: `bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`,
   `accent_hover`, `accent_dark`, `accent_soft`, `green`, `green_dark`,
   `green_soft`, `red`, `red_soft`, `amber`, `amber_soft`, `blue`, `blue_soft`,
   `code_bg`, `row_bg`, `hover`, `press`, `track`, `shadow`.
 
-Example minimal custom theme (dark forest accents inheriting Midnight):
+Example minimal custom theme (green accents, warm family, separate dark
+overrides):
 
 ```json
 {
   "name": "Forest",
-  "base": "midnight",
-  "colors": {
-    "bg": "#0D1A12",
-    "card": "#14241A",
-    "accent": "#5BCF8F",
-    "accent_hover": "#78DFA6"
+  "base": "cream",
+  "light": {
+    "colors": {
+      "bg": "#F3EEE2",
+      "accent": "#2A8A5A",
+      "accent_hover": "#3D9E6D"
+    }
+  },
+  "dark": {
+    "colors": {
+      "bg": "#0D1A12",
+      "card": "#14241A",
+      "accent": "#5BCF8F",
+      "accent_hover": "#78DFA6"
+    }
   }
 }
 ```
 
-Unknown keys, an unknown `base`, unreadable JSON, or an invalid colour show a
-readable error in Appearance and fall back to Cream until fixed; the selected
-theme is preserved so editing the file and reloading restores it.
+Older single-palette files (`{ "name": ..., "base": "cream"|"ocean"|"midnight",
+"dark": bool, "colors": {...} }`) still load for compatibility: the overrides
+apply to the matching variant of their base family. Unknown keys, an unknown
+`base`, unreadable JSON, or an invalid colour show a readable error in
+Appearance and fall back to Cream until fixed; the stored theme selection is
+kept so editing the file and reloading restores it.
 
 ## Headless snapshots
 
@@ -276,11 +311,11 @@ The ten scenes are listed by `--list-scenes` in this order:
 - `sharing` — active **Share link** tab with QR code, URL, and folder contents
 - `activity` — populated **Activity** analytics, chart, and history
 - `onboarding` — first-run onboarding at step 1
-- `settings` — Settings sheet open over the sharing scene
-- `trusted` — Settings sheet with a trusted network entry
+- `settings` — Settings sheet open over the sharing scene on the **Appearance** tab
+- `trusted` — Settings sheet on the **Quick Share** tab with a trusted network entry
 - `incoming` — incoming approval modal with sender, files and PIN
-- `midnight` — Activity analytics in the warm dark Midnight theme
-- `ocean` — Share link active in the cool light Ocean theme
+- `midnight` — Activity analytics with Cream family in dark mode (Midnight palette)
+- `ocean` — Share link active with Ocean family in light mode
 
 ```sh
 cargo run -p lanslice-gui -- --list-scenes
@@ -290,9 +325,11 @@ bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 
 `verify.sh` renders PNG and tree output for all ten scenes at the default
 size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, `settings`,
-`trusted`, and `incoming`, runs `gui/scripts/smoke.json` (focuses the
-`device-name` field) against the `settings` scene, plus hover, drag-hover and
-menu-dispatch checks. All scenes render and were inspected on macOS.
+`trusted`, and `incoming`, runs `gui/scripts/smoke.json` (switches to Quick
+Share and focuses the `device-name` field) against the `settings` scene, plus
+hover, drag-hover, menu-dispatch, header-gear Settings, and Share link / Quick
+Share / Advanced section-tab snapshots. All scenes render and were inspected on
+macOS.
 
 Packaging notes for the macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md). `gui/scripts/bundle-macos.sh`
 builds `dist/Lanslice.app` with `gui/icon.icns`; Finder/Explorer context-menu

@@ -28,14 +28,22 @@ pub struct GuiSettings {
     /// Whether the first-run onboarding guide has been completed or skipped.
     #[serde(default)]
     pub onboarded: bool,
-    /// Built-in theme name (`cream`, `midnight`, `ocean`), `custom` for
-    /// `theme.json`, or a path to a custom theme JSON file.
+    /// Built-in theme family (`cream`, `ocean`), `custom` for `theme.json`,
+    /// or a path to a custom theme JSON file.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Light/dark appearance selection: `light`, `dark`, or `auto` (follow the
+    /// system appearance).
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
 }
 
 fn default_theme() -> String {
     crate::theme::DEFAULT_THEME.to_string()
+}
+
+fn default_theme_mode() -> String {
+    crate::theme::DEFAULT_MODE.to_string()
 }
 
 impl Default for GuiSettings {
@@ -51,6 +59,7 @@ impl Default for GuiSettings {
             trusted_networks: Vec::new(),
             onboarded: false,
             theme: default_theme(),
+            theme_mode: default_theme_mode(),
         }
     }
 }
@@ -71,6 +80,30 @@ impl GuiSettings {
         }
     }
 
+    /// Canonicalize the theme family and appearance mode, migrating old
+    /// `theme: "midnight"` selections to the Cream family in dark mode.
+    pub fn normalize_theme(&mut self) {
+        let raw = self.theme.trim().to_string();
+        let lower = raw.to_ascii_lowercase();
+        if raw.is_empty() {
+            self.theme = default_theme();
+        } else if lower == "midnight" {
+            self.theme = default_theme();
+            if crate::theme::ThemeMode::from_setting(&self.theme_mode)
+                == crate::theme::ThemeMode::Auto
+            {
+                self.theme_mode = "dark".to_string();
+            }
+        } else if matches!(lower.as_str(), "cream" | "ocean" | "custom") {
+            self.theme = lower;
+        } else {
+            self.theme = raw;
+        }
+        self.theme_mode = crate::theme::ThemeMode::from_setting(&self.theme_mode)
+            .id()
+            .to_string();
+    }
+
     /// Load settings, preserving an unreadable file instead of silently
     /// overwriting it on the next save.
     pub fn load_with_warning() -> (Self, Option<String>) {
@@ -83,9 +116,15 @@ impl GuiSettings {
         };
         match serde_json::from_str::<GuiSettings>(&raw) {
             Ok(mut settings) => {
-                let before = settings.folder.clone();
+                let before_folder = settings.folder.clone();
+                let before_theme = settings.theme.clone();
+                let before_mode = settings.theme_mode.clone();
                 settings.normalize_folder();
-                if settings.folder != before && !rune::is_headless() {
+                settings.normalize_theme();
+                let migrated = settings.folder != before_folder
+                    || settings.theme != before_theme
+                    || settings.theme_mode != before_mode;
+                if migrated && !cfg!(test) && !rune::is_headless() {
                     settings.save();
                 }
                 (settings, None)
@@ -339,6 +378,7 @@ mod tests {
         assert_eq!(s.max_upload, "");
         assert!(!s.onboarded);
         assert_eq!(s.theme, crate::theme::DEFAULT_THEME);
+        assert_eq!(s.theme_mode, crate::theme::DEFAULT_MODE);
         let round: GuiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(round.folder, s.folder);
         assert_eq!(round.read_only, s.read_only);
@@ -350,15 +390,49 @@ mod tests {
         assert!(partial.quick_share);
         assert!(!partial.read_only);
         assert_eq!(partial.theme, crate::theme::DEFAULT_THEME);
+        assert_eq!(partial.theme_mode, crate::theme::DEFAULT_MODE);
 
-        // Theme choice round-trips.
+        // Theme family and appearance mode round-trip.
         let custom = GuiSettings {
-            theme: "midnight".into(),
+            theme: "ocean".into(),
+            theme_mode: "dark".into(),
             ..Default::default()
         };
         let round: GuiSettings =
             serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
-        assert_eq!(round.theme, "midnight");
+        assert_eq!(round.theme, "ocean");
+        assert_eq!(round.theme_mode, "dark");
+    }
+
+    #[test]
+    fn theme_normalization_migrates_legacy_midnight_and_modes() {
+        let mut old: GuiSettings =
+            serde_json::from_str(r#"{"folder":"/tmp","theme":"midnight"}"#).unwrap();
+        assert_eq!(old.theme_mode, "auto");
+        old.normalize_theme();
+        assert_eq!(old.theme, "cream");
+        assert_eq!(old.theme_mode, "dark");
+
+        let mut ocean: GuiSettings =
+            serde_json::from_str(r#"{"folder":"/tmp","theme":"ocean"}"#).unwrap();
+        ocean.normalize_theme();
+        assert_eq!(ocean.theme, "ocean");
+        assert_eq!(ocean.theme_mode, "auto");
+
+        let mut bad: GuiSettings =
+            serde_json::from_str(r#"{"folder":"/tmp","theme_mode":"weird"}"#).unwrap();
+        bad.normalize_theme();
+        assert_eq!(bad.theme, "cream");
+        assert_eq!(bad.theme_mode, "auto");
+
+        let mut path = GuiSettings {
+            theme: "/tmp/MyTheme.json".into(),
+            theme_mode: "dark".into(),
+            ..Default::default()
+        };
+        path.normalize_theme();
+        assert_eq!(path.theme, "/tmp/MyTheme.json");
+        assert_eq!(path.theme_mode, "dark");
     }
 
     #[test]

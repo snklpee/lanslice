@@ -1,3 +1,4 @@
 {"events": [
-  {"t": 0.2, "focus_key": "device-name"}
+  {"t": 0.2, "type": "click", "key": "settings-tab-quick"},
+  {"t": 0.4, "focus_key": "device-name"}
 ]}

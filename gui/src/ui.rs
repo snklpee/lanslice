@@ -777,34 +777,28 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
         24.0
     };
     let height = insets.height.max(HEADER_HEIGHT);
-    // macOS puts Settings… in the application menu (⌘,); other platforms
-    // keep the gear in the header because they have no global app menu.
-    let gear = if cfg!(target_os = "macos") {
-        None
-    } else {
-        Some(with_help(
-            icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
-            "Settings",
-            Some(Key::Comma),
-        ))
-    };
+    // Settings is reachable from the in-window gear on every platform, and
+    // from the app menu (⌘,) on macOS as well.
+    let gear = with_help(
+        icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
+        "Settings",
+        Some(Key::Comma),
+    );
     let guide = with_help(
         icon_button("guide-button", "Quick guide", t, open_onboarding)
             .child(text("?").font(sans(15.0, 750.0)).color(t.text)),
         "Quick guide",
         Some(Key::Question),
     );
-    let mut actions = row()
+    let actions = row()
         .grow(1.0)
         .min_w(0.0)
         .items_center()
         .justify_end()
         .gap(8.0)
-        .child(header_status(s, t));
-    if let Some(gear) = gear {
-        actions = actions.child(gear);
-    }
-    actions = actions.child(guide);
+        .child(header_status(s, t))
+        .child(gear)
+        .child(guide);
 
     let mut left = row().grow(1.0).min_w(0.0).items_center().gap(14.0);
     if let Some(controls) = controls {
@@ -832,7 +826,7 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = s.palette;
+    let t = s.active_palette(cx.system_dark());
     let insets = cx.chrome_insets();
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let (_win_w, win_h) = cx.window_size();
@@ -922,7 +916,7 @@ mod tests {
 
     #[test]
     fn file_category_handles_unicode_and_missing_extensions() {
-        let t = crate::theme::builtin_palette(crate::theme::DEFAULT_THEME).unwrap();
+        let t = crate::theme::builtin_variant(crate::theme::DEFAULT_THEME, false).unwrap();
         let (_, _, tag) = file_category("photo.éé", false, &t);
         assert_eq!(tag.chars().count(), 2);
         let (_, _, tag) = file_category("README", false, &t);

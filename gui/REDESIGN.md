@@ -1,6 +1,6 @@
 # lanslice Rune GUI redesign — UX and copy spec
 
-Implementation contract for the Rune GUI: screen structure, states, exact copy, shortcuts, themes, and snapshot scenes. Use the existing Manrope/JetBrains Mono pairing and the default warm Cream palette (ink + signal accent); Midnight, Ocean, and custom `theme.json` palettes swap the semantic palette tokens without changing layout.
+Implementation contract for the Rune GUI: screen structure, states, exact copy, shortcuts, themes, and snapshot scenes. Use the existing Manrope/JetBrains Mono pairing and the default warm Cream palette (ink + signal accent). Theme families Cream (Cream light / Midnight dark) and Ocean (Ocean light / Ocean Dark dark), plus custom `theme.json` palettes and Light/Dark/Automatic mode, swap the semantic palette tokens without changing layout.
 
 ## 1. Screen map and header
 
@@ -9,7 +9,7 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 - **Header (44 high):**
   - Left: circular window controls then the compact logo mark (24×24, the canonical `web/assets/favicon.svg` rendered as an image, keyed `brand-logo`) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs. It must match the web brand and the Dock/Cmd+Tab icon; no hand-drawn approximation.
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
-  - Right: status chip and guide `?` icon (36×36, focusable with accessible label). On macOS, **Settings…** (`⌘,`) is a native item in the application menu (after About) and there is **no gear in the header**; non-macOS builds keep a 36×36 settings gear in the header.
+  - Right: status chip, Settings gear (36×36 icon button, key `settings-button`, focusable with accessible label `Settings` and tooltip `Settings (⌘,)`), and guide `?` icon (36×36, focusable with accessible label). The gear is present in the header on every platform, including macOS; macOS also exposes **Settings…** (`⌘,`) in the application menu (after About).
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
 - **Status chip priority:** `Approve transfer` (amber, an inbound Quick Share request is waiting) → `Sharing` (green, link active) → `Sending` (orange, outbound Quick Share transfer active without a link) → `Quick Share on` (amber, always-on receiver/send-only engine active without a link) → `Idle` (gray, no engine).
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
@@ -88,26 +88,33 @@ Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `In
 
 Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.` While sharing, also show chip `Applies next start`.
 
-**Section `Appearance`**
+**Navigation:** a click-through tab strip (`settings-tabs`, role `tablist`, label `Settings sections`) under the persistent note with role `tab` controls `Appearance` (`settings-tab-appearance`), `Share link` (`settings-tab-share`), `Quick Share` (`settings-tab-quick`), and `Advanced` (`settings-tab-advanced`). The active tab uses the accent-soft fill and accent-dark text; only the selected section body renders, making the sheet compact (no single long scroll). Selecting a tab keeps the sheet open and updates `State.settings_section`; sections reset to Appearance in snapshot scenes. A11y: tabs report selected state, are focusable, and activate on Return/click.
 
-- `Theme` radio tiles (`theme-picker`, role `radiogroup` with role `radio` tiles): `Cream` / `Warm light` (`theme-cream`), `Midnight` / `Warm dark` (`theme-midnight`), `Ocean` / `Cool light` (`theme-ocean`), `Custom` / `theme.json` (`theme-custom`). Each tile shows a four-swatch preview (bg, card, accent, text), is focusable/Return-activatable, and reports its selected state. Selecting a tile applies the palette immediately and saves `GuiSettings.theme`.
-- Active line `Active: {theme name}` and `Custom file: {display path to theme.json}`; secondary button `Create theme.json` when missing or `Reload theme.json` when present (key `theme-custom-file`; tooltip `Create or reload your custom theme.json, then edit any palette key`). Creating writes the starter file and selects Custom; reloading re-reads the file into the running window.
-- Helper copy: `Custom themes are JSON files: optional "name", "base" (cream, midnight, ocean), "dark", and a "colors" map overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow).`
-- Invalid/missing custom files show an alert callout (`theme-error`) with the readable error and fall back to Cream; the stored selection is kept so editing and reloading recovers. Built-in `theme` setting values remain `cream`, `midnight`, `ocean`; a path to a JSON file is also accepted.
+### `Appearance` tab
 
-**Section `Share link`**
+- `Mode` (`theme-mode-picker`, role `radiogroup`, label `Theme mode`): three equal radio segments in a row — `Light` (`theme-mode-light`, tooltip `Always use the light appearance`), `Dark` (`theme-mode-dark`, tooltip `Always use the dark appearance`), and `Automatic` (`theme-mode-auto`, tooltip `Follow the system appearance`). Selected segment uses `accent_soft` fill, 2 px `accent` border, and 750-weight text. Selecting sets `GuiSettings.theme_mode` (`light` / `dark` / `auto`) and persists immediately; Automatic follows the system appearance live, while explicit Light/Dark force it. Native menus/dialogs use matching `ColorScheme` (`Light`, `Dark`, or `System`).
+- `Theme` (`theme-picker`, role `radiogroup`, label `Theme`): three equal radio tiles — `Cream` / `Warm` (`theme-cream`), `Ocean` / `Cool` (`theme-ocean`), `Custom` / `theme.json` (`theme-custom`). Each tile shows a four-swatch preview (bg, card, accent, text) of the family's current effective variant (light previews in Light, dark previews in Dark): Cream previews Cream or Midnight; Ocean previews Ocean or Ocean Dark. Selecting sets `GuiSettings.theme` (`cream` / `ocean` / `custom`) and persists immediately. Tiles are focusable/Return-activatable, report selected state, and have 2 px accent selected border.
+- Active line + action row: left `Active: {variant name} · {Light|Dark}` (e.g. `Active: Cream · Light`, `Active: Midnight · Dark`, `Active: Ocean · Light`, `Active: Ocean Dark · Dark`, or `Active: {custom name} · {Light|Dark}`); right secondary button `Create theme.json` when the custom file is missing or `Reload theme.json` when present (`theme-custom-file`, 30 high). Creating writes the starter file and selects Custom; reloading re-reads the file into the running window.
+- **Theme creation info is only in tooltips** (not visible copy): the Custom tile and the Create/Reload button both carry a tooltip with the custom file path and schema, beginning `Custom theme file: {display path}. Click Create to write a starter JSON, or edit the file and click Reload. JSON keys: name, base (cream or ocean), and optional light/dark sections, each with colors overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow).` No visible helper paragraph or custom-file path line is shown in the sheet.
+- Invalid/missing custom files show an alert callout (`theme-error`) with the readable error and fall back to Cream; the stored selection is kept so editing and reloading recovers. Accepted theme selections are `cream`, `ocean`, `custom`, or a path to a JSON file. Legacy saved `theme: "midnight"` normalizes to `cream` + dark mode.
+
+### `Share link` tab
 
 - `Received files folder`: folder badge, name/path; secondary `Choose folder…` (native folder picker, title `Choose a folder to share`); helper `Quick Share receives and browser uploads are saved here. The default folder is created at startup; change it anytime.` Default is `~/Downloads/Lanslice`.
-- `Port` placeholder `Auto`, tooltip `Leave blank for a random free port`; `Upload limit per file` placeholder `Unlimited`, tooltip `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.`; helper `Blank port picks a free port; blank limit means unlimited.`
 - Toggle `Include hidden files` — `Share dotfiles and hidden folders.`
 - Toggle `Read-only` — `Turn off browser uploads and Quick Share.`
 
-**Section `Quick Share`**
+### `Quick Share` tab
 
 - Toggle `Quick Share` — `Receive from and send to nearby Android devices.` When Read-only is on, show it disabled/off with subtitle `Off while Read-only is on.` (retain the saved preference). Quick Share receive stays on while Lanslice is open.
 - `Device name` placeholder `lanslice (your-hostname)`. Tooltip: `Name shown to nearby Android devices`.
 - **Trusted networks** block (`trusted-networks`): heading `Trusted networks`, helper `Auto-accept incoming files only while connected to a trusted network.`, secondary `Add current network` (disabled when no live subnet or it is already trusted; tooltip `Auto-accept incoming Quick Share files while connected to this network`), current network line `Current network: {cidr}` / `Current network: {cidr} (trusted)` / `No Wi-Fi/Ethernet network detected.` List rows (mono CIDR, green dot, ghost `Remove`, tooltip `Stop auto-accepting transfers on this network`); empty copy `No trusted networks. Every incoming transfer asks for approval.`
 - Closing copy: `Quick Share receive stays on while Lanslice is open. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.`
+
+### `Advanced` tab
+
+- Intro copy: `Browser and QR share link server settings. Leave fields blank for defaults.`
+- `Port` placeholder `Auto`, tooltip `Leave blank for a random free port`; `Upload limit per file` placeholder `Unlimited`, tooltip `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.`; helper `Blank port picks a free port; blank limit means unlimited.` These server limits live under Advanced (not under Share link).
 
 **Footer:** primary `Done`. Validation errors (`Port must be a number from 0 to 65535`, `Upload limit: {e}`, `Choose a folder to share first`) appear on Start sharing, not as sheet-field errors. Field edits save immediately.
 
@@ -152,14 +159,15 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 | Control | Tooltip copy | Shortcut | Where shown |
 | --- | --- | --- | --- |
-| Settings gear (non-macOS) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| Settings gear (all platforms) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| Theme mode segments | `Always use the light appearance` / `Always use the dark appearance` / `Follow the system appearance` | — | Settings, Appearance |
 | `Accept files` / `Decline` (incoming approval) | `Save these files to your received-files folder` / `Decline this transfer` | — | Incoming approval dialog |
 | `Add current network` | `Auto-accept incoming Quick Share files while connected to this network` | — | Settings, Trusted networks |
 | `Remove` trusted network | `Stop auto-accepting transfers on this network` | — | Settings, Trusted networks |
-| `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet, dismissing the guide first if it is open |
+| `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet as the header gear, dismissing the guide first if it is open |
 | Guide `?` | `Quick guide (⌘?)` | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
-| `Port` field | `Leave blank for a random free port` | — | Settings |
-| `Upload limit per file` field | `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.` | — | Settings |
+| `Port` field | `Leave blank for a random free port` | — | Settings, Advanced |
+| `Upload limit per file` field | `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.` | — | Settings, Advanced |
 | `Device name` field | `Name shown to nearby Android devices` | — | Settings |
 | `Add files…` | `Add files (⌘O)` | `⌘O` | Send files: dropzone and Files card |
 | `Find nearby devices` | `Find nearby devices (⌘D)` | `⌘D` | Send files: devices card |
@@ -184,7 +192,7 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 **Shortcut resolution rules**
 
-- `⌘,` opens Settings (macOS app menu item or non-macOS gear); `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
+- `⌘,` opens Settings from the header gear on every platform or from the macOS app menu item; `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
 - While Settings or Onboarding is open, only `Esc`, dialog buttons, and standard Enter/click activation work; page shortcuts are suppressed.
 - `⌘↩` activates the visible primary action: **Send** on Send files only when a valid selection exists (≥1 staged file, a selected device, no active/pending transfer); otherwise **Start sharing / Stop sharing** on Share link. It is a no-op when that primary is disabled (including Send files without a valid selection) or on Activity; it never triggers a hidden action from another tab.
 - `⌘O` works only on Send files when not transferring and below 200 files. `⌘D` works only on Send files when ≥1 file exists, Quick Share is available, and no transfer is active; it starts the send-only engine if needed.
@@ -213,15 +221,15 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 ## 10. Headless snapshot scenes
 
-`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all ten.
+`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all ten, plus scripts that click the header Settings gear and each Settings section tab.
 
 - **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads/Lanslice`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on, no trusted networks; no share, no send engine, no overlay; header `Idle`.
 - **`send`:** `Send files` tab with staged `invoice-2026-12.pdf` (254,812 B) and `archive.zip` (18,642,944 B); devices `Pixel 9` (`LAN`, selected) and `Pixel 7a` (`QR`); discovery stopped, send-only engine active, no transfer; `Send 2 files (18.9 MB)` enabled; header `Quick Share on`.
 - **`sharing`:** `Share link` tab active with demo folder `~/Downloads/Lanslice` (`Lanslice`), URL `http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/`, IP `192.168.1.24`, iface `en0`, port `45120`, `quick_ready = true`, Read-only off, browser QR settled, copy status empty, and the six demo folder items (4 files, 2 folders); header `Sharing`.
 - **`activity`:** `Activity` tab with populated analytics: 12 completed files, 248.6 MB, active Quick Share send to `Pixel 9` at `18.2 MB/s` with ETA `1s`, active transfer time 18.0 s, average `13.8 MB/s`, peak observed `22.4 MB/s`, files/sec `0.67 files/s` (12 ≥ 10), 1 active transfer; directions Browser upload 5 / 82.4 MB, Browser download 2 / 34.1 MB, Quick Share send 3 / 96.0 MB, Quick Share receive 2 / 36.1 MB; 60 deterministic chart bars peaking at 22.4 MB/s; 9 history rows matching the direction totals (5 Browser upload with filenames, 2 Browser download with filenames, 1 Quick Share send · Pixel 9, 1 Quick Share receive · Pixel 7a), newest first; active link share behind it, header `Sharing`.
 - **`onboarding`:** onboarding overlay at Step 1 (`Send files`) over the empty `Send files` tab; `onboarded = false`; no share; header and tabs dimmed/inert behind scrim.
-- **`settings`:** Settings sheet open over the `sharing` scene; `onboarded = true`; default settings fields as in `idle`; sheet shows the `Applies next start` chip; header/status dimmed behind scrim.
-- **`trusted`:** the `settings` scene with `trusted_networks = ["192.168.0.0/24"]` so Settings shows a trusted network row and remove button.
+- **`settings`:** Settings sheet open over the `sharing` scene on the **Appearance** tab; `onboarded = true`; default settings fields as in `idle` (`theme = cream`, `theme_mode = light`); sheet shows the `Applies next start` chip; header/status dimmed behind scrim.
+- **`trusted`:** the `settings` scene on the **Quick Share** tab with `trusted_networks = ["192.168.0.0/24"]` so Settings shows a trusted network row and remove button.
 - **`incoming`:** `idle` scene plus an inbound request from `Pixel 9` with three files (`IMG_2041.HEIC`, `trip-notes.md`, `boarding-pass.pdf`), total `18.6 MB`, PIN `4821`; approval dialog topmost, header chip `Approve transfer`.
-- **`midnight`:** `activity` scene with `theme = "midnight"`; warm dark palette, `Active: Midnight`, window controls still circular.
-- **`ocean`:** `sharing` scene with `theme = "ocean"`; cool light palette with teal signal accent.
+- **`midnight`:** `activity` scene with Cream family + dark mode (`theme = cream`, `theme_mode = dark`); Midnight warm dark palette, window controls still circular.
+- **`ocean`:** `sharing` scene with Ocean family + light mode (`theme = ocean`, `theme_mode = light`); cool light palette with teal signal accent.

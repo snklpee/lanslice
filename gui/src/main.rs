@@ -45,6 +45,14 @@ pub enum Tab {
     Activity,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Appearance,
+    ShareLink,
+    QuickShare,
+    Advanced,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub text: String,
@@ -112,6 +120,8 @@ struct FolderScan {
 pub struct State {
     pub tab: Tab,
     pub settings_open: bool,
+    /// Active click-through section in the Settings sheet.
+    pub settings_section: SettingsSection,
     /// Current onboarding step (`Some(0..=3)`), or `None` when closed.
     pub onboarding: Option<usize>,
     pub onboarding_replay: bool,
@@ -127,12 +137,15 @@ pub struct State {
     pub quick_share: bool,
     pub trusted_networks: Vec<String>,
     pub onboarded: bool,
-    /// Selected theme id (`cream`, `midnight`, `ocean`), `custom` for
-    /// `theme.json`, or a path to a custom theme JSON file.
+    /// Selected theme family (`cream`, `ocean`), `custom` for `theme.json`, or
+    /// a path to a custom theme JSON file.
     pub theme: String,
-    /// Resolved palette for the selected theme.
-    pub palette: theme::Palette,
-    /// Display name of the active theme (from the custom file when applicable).
+    /// Light/dark appearance mode: `light`, `dark`, or `auto` (system).
+    pub theme_mode: String,
+    /// Resolved light and dark palettes for the selected theme family/file.
+    pub palette_light: theme::Palette,
+    pub palette_dark: theme::Palette,
+    /// Display name of the selected theme family (from the custom file when applicable).
     pub theme_name: String,
     /// Error from loading a custom theme file, if any.
     pub theme_error: Option<String>,
@@ -193,7 +206,7 @@ pub struct State {
     receiver_key_sent: Option<u64>,
     menu_handle: Option<rune::AppHandle<State>>,
     menu_fp: u64,
-    native_dark: Option<bool>,
+    native_scheme: Option<&'static str>,
 }
 
 impl Default for State {
@@ -201,11 +214,13 @@ impl Default for State {
         let (settings, settings_warning) = GuiSettings::load_with_warning();
         let onboarding = if settings.onboarded { None } else { Some(0) };
         let theme_setting = settings.theme.clone();
+        let theme_mode = settings.theme_mode.clone();
         let resolved_theme = theme::resolve(&theme_setting);
         let banner_warning = settings_warning.or_else(|| resolved_theme.error.clone());
         let mut state = Self {
             tab: Tab::Send,
             settings_open: false,
+            settings_section: SettingsSection::Appearance,
             onboarding,
             onboarding_replay: false,
             reset_confirm: false,
@@ -219,7 +234,9 @@ impl Default for State {
             trusted_networks: settings.trusted_networks,
             onboarded: settings.onboarded,
             theme: theme_setting,
-            palette: resolved_theme.palette,
+            theme_mode,
+            palette_light: resolved_theme.light,
+            palette_dark: resolved_theme.dark,
             theme_name: resolved_theme.name,
             theme_error: resolved_theme.error,
             dirty: false,
@@ -267,7 +284,7 @@ impl Default for State {
             receiver_key_sent: None,
             menu_handle: None,
             menu_fp: 0,
-            native_dark: None,
+            native_scheme: None,
         };
         state.refresh_folder();
         state
@@ -287,16 +304,30 @@ impl State {
             trusted_networks: self.trusted_networks.clone(),
             onboarded: self.onboarded,
             theme: self.theme.clone(),
+            theme_mode: self.theme_mode.clone(),
         }
     }
 
     /// Re-resolve the selected theme from disk (built-ins are static) and
-    /// update the palette, display name and any custom-file error.
+    /// update the light/dark palettes, display name and any custom-file error.
     pub fn apply_theme(&mut self) {
         let resolved = theme::resolve(&self.theme);
-        self.palette = resolved.palette;
+        self.palette_light = resolved.light;
+        self.palette_dark = resolved.dark;
         self.theme_name = resolved.name;
         self.theme_error = resolved.error;
+    }
+
+    pub fn active_dark(&self, system_dark: bool) -> bool {
+        theme::ThemeMode::from_setting(&self.theme_mode).is_dark(system_dark)
+    }
+
+    pub fn active_palette(&self, system_dark: bool) -> theme::Palette {
+        if self.active_dark(system_dark) {
+            self.palette_dark
+        } else {
+            self.palette_light
+        }
     }
 
     pub fn active_root(&self) -> PathBuf {
@@ -606,6 +637,15 @@ pub fn select_theme(s: &mut State, theme_id: &str) {
     s.theme = theme_id.to_string();
     s.apply_theme();
     s.dirty = true;
+}
+
+pub fn select_theme_mode(s: &mut State, mode: &str) {
+    s.theme_mode = theme::ThemeMode::from_setting(mode).id().to_string();
+    s.dirty = true;
+}
+
+pub fn select_settings_section(s: &mut State, section: SettingsSection) {
+    s.settings_section = section;
 }
 
 /// Create the starter `theme.json` when missing, then load it. When the file
@@ -1706,16 +1746,19 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // Match native menus/dialogs/window chrome to a dark built-in or custom
-    // theme. Headless snapshots never touch the host appearance.
-    if !rune::is_headless() && s.native_dark != Some(s.palette.dark) {
+    // Match native menus/dialogs/window chrome to the selected appearance
+    // mode: Light/Dark force chrome, while Automatic follows the system.
+    // Headless snapshots never touch the host appearance.
+    let mode = theme::ThemeMode::from_setting(&s.theme_mode);
+    let mode_id = mode.id();
+    if !rune::is_headless() && s.native_scheme != Some(mode_id) {
         if let Some(handle) = &s.menu_handle {
-            handle.set_color_scheme(if s.palette.dark {
-                rune::ColorScheme::Dark
-            } else {
-                rune::ColorScheme::Light
+            handle.set_color_scheme(match mode {
+                theme::ThemeMode::Light => rune::ColorScheme::Light,
+                theme::ThemeMode::Dark => rune::ColorScheme::Dark,
+                theme::ThemeMode::Auto => rune::ColorScheme::System,
             });
-            s.native_dark = Some(s.palette.dark);
+            s.native_scheme = Some(mode_id);
         }
     }
 
@@ -2187,7 +2230,9 @@ fn scene_idle(s: &mut State) {
     s.quick_share = true;
     s.trusted_networks.clear();
     s.onboarded = true;
+    s.settings_section = SettingsSection::Appearance;
     s.theme = theme::DEFAULT_THEME.to_string();
+    s.theme_mode = "light".to_string();
     s.apply_theme();
     s.dirty = false;
     s.sharing = None;
@@ -2289,6 +2334,7 @@ fn scene_settings(s: &mut State) {
 
 fn scene_trusted(s: &mut State) {
     scene_settings(s);
+    s.settings_section = SettingsSection::QuickShare;
     s.trusted_networks = vec!["192.168.0.0/24".into()];
 }
 
@@ -2310,13 +2356,15 @@ fn scene_incoming(s: &mut State) {
 
 fn scene_midnight(s: &mut State) {
     scene_activity(s);
-    s.theme = "midnight".into();
+    s.theme = theme::DEFAULT_THEME.to_string();
+    s.theme_mode = "dark".to_string();
     s.apply_theme();
 }
 
 fn scene_ocean(s: &mut State) {
     scene_sharing(s);
     s.theme = "ocean".into();
+    s.theme_mode = "light".to_string();
     s.apply_theme();
 }
 
@@ -2387,8 +2435,18 @@ mod tests {
         assert!(s.quick_share);
         assert_eq!(s.folder, DEMO_FOLDER);
         assert_eq!(s.theme, "cream");
+        assert_eq!(s.theme_mode, "light");
         assert_eq!(s.theme_name, "Cream");
-        assert_eq!(s.palette, theme::builtin_palette("cream").unwrap());
+        assert_eq!(s.settings_section, SettingsSection::Appearance);
+        assert_eq!(
+            s.active_palette(false),
+            theme::builtin_variant("cream", false).unwrap()
+        );
+        assert_eq!(
+            s.active_palette(true),
+            theme::builtin_variant("cream", false).unwrap(),
+            "explicit Light mode ignores the system appearance"
+        );
         assert!(s.theme_error.is_none());
         assert_eq!(s.active_folder_name(), "Lanslice");
         assert_eq!(s.active_path_label(), "~/Downloads/Lanslice");
@@ -2485,8 +2543,13 @@ mod tests {
         assert!(!s.settings_open);
         assert!(s.sharing.is_none());
 
+        scene_trusted(&mut s);
+        assert_eq!(s.settings_section, SettingsSection::QuickShare);
+        assert_eq!(s.trusted_networks, vec!["192.168.0.0/24".to_string()]);
+
         scene_settings(&mut s);
         assert!(s.settings_open);
+        assert_eq!(s.settings_section, SettingsSection::Appearance);
         assert_eq!(s.tab, Tab::ShareLink);
         assert!(s.sharing.is_some());
         assert!(s.onboarded);
@@ -2500,30 +2563,61 @@ mod tests {
     fn theme_scenes_and_selection_update_palette() {
         let mut s = State::default();
         scene_midnight(&mut s);
-        assert_eq!(s.theme, "midnight");
-        assert_eq!(s.theme_name, "Midnight");
-        assert!(s.palette.dark);
-        assert_eq!(s.palette, theme::builtin_palette("midnight").unwrap());
+        assert_eq!(s.theme, "cream");
+        assert_eq!(s.theme_mode, "dark");
+        assert_eq!(s.theme_name, "Cream");
+        assert!(s.active_dark(false));
+        assert_eq!(
+            s.active_palette(false),
+            theme::builtin_variant("cream", true).unwrap()
+        );
 
         scene_ocean(&mut s);
         assert_eq!(s.theme, "ocean");
+        assert_eq!(s.theme_mode, "light");
         assert_eq!(s.theme_name, "Ocean");
-        assert!(!s.palette.dark);
-        assert_eq!(s.palette, theme::builtin_palette("ocean").unwrap());
+        assert!(!s.active_dark(true));
+        assert_eq!(
+            s.active_palette(false),
+            theme::builtin_variant("ocean", false).unwrap()
+        );
 
+        // Automatic mode follows the system appearance; explicit modes override it.
         scene_idle(&mut s);
         s.dirty = false;
-        select_theme(&mut s, "midnight");
-        assert_eq!(s.theme, "midnight");
+        select_theme(&mut s, "ocean");
+        select_theme_mode(&mut s, "auto");
+        assert_eq!(s.theme_mode, "auto");
+        assert_eq!(s.current_settings().theme_mode, "auto");
+        assert!(!s.active_dark(false));
+        assert!(s.active_dark(true));
+        assert_eq!(
+            s.active_palette(true),
+            theme::builtin_variant("ocean", true).unwrap()
+        );
         assert!(s.dirty);
-        assert_eq!(s.current_settings().theme, "midnight");
-        assert_eq!(s.palette, theme::builtin_palette("midnight").unwrap());
+
+        s.dirty = false;
+        select_theme_mode(&mut s, "dark");
+        assert!(s.active_dark(false));
+        assert!(s.dirty);
+        select_theme_mode(&mut s, "light");
+        assert!(!s.active_dark(true));
+
+        // Settings sections are switchable.
+        select_settings_section(&mut s, SettingsSection::Advanced);
+        assert_eq!(s.settings_section, SettingsSection::Advanced);
+        select_settings_section(&mut s, SettingsSection::QuickShare);
+        assert_eq!(s.settings_section, SettingsSection::QuickShare);
 
         // Unknown theme names fall back to Cream and surface a readable error.
         s.dirty = false;
         select_theme(&mut s, "not-a-theme");
         assert_eq!(s.theme_name, "Cream");
-        assert_eq!(s.palette, theme::builtin_palette("cream").unwrap());
+        assert_eq!(
+            s.active_palette(false),
+            theme::builtin_variant("cream", false).unwrap()
+        );
         assert!(s
             .theme_error
             .as_deref()

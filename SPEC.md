@@ -135,15 +135,16 @@ definitions):
   14 px gap) then the compact 24 px mark + `lanslice` wordmark. The rest of the header
   vertically centres the three tabs — `Send files` (default), `Share link`, and
   `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
-  `Quick Share on`, `Idle`), and guide `?`, with 24 px trailing padding. Close
-  closes the window, minimize minimizes it, and maximize enters full screen on
-  macOS (restoring/full-screen toggling) or toggles zoom elsewhere. On macOS,
-  Settings lives in the application menu as `Settings…` with `⌘,` (no header
-  gear); other platforms keep the header gear. Active tab owns the main surface;
-  no permanent settings card, hero, or footer. Settings and onboarding are
-  modal overlays over a themed scrim with focus trapping. The Send dropzone
-  uses a warm accent-tinted hover fill, not the page-adjacent neutral hover
-  colour.
+  `Quick Share on`, `Idle`), Settings gear (36 px icon button, key
+  `settings-button`, all platforms), and guide `?`, with 24 px trailing
+  padding. Close closes the window, minimize minimizes it, and maximize enters
+  full screen on macOS (restoring/full-screen toggling) or toggles zoom
+  elsewhere. On macOS, Settings is also in the application menu as `Settings…`
+  with `⌘,`; the in-window gear opens the same sheet everywhere. Active tab
+  owns the main surface; no permanent settings card, hero, or footer. Settings
+  and onboarding are modal overlays over a themed scrim with focus trapping.
+  The Send dropzone uses a warm accent-tinted hover fill, not the
+  page-adjacent neutral hover colour.
 - **Performance**: browser transfers use 256 KiB download chunks, 1 MiB
   buffered upload writes and `TCP_NODELAY`; Quick Share performance depends on
   the pinned `rqs_lib` transport and the release build.
@@ -198,25 +199,34 @@ definitions):
   Two-click reset clears counters/history/series/clock, preserves in-flight
   transfers, and rebases them so only post-reset bytes count.
 - **Appearance and themes**: `GuiSettings.theme` (default `cream`) selects a
-  built-in palette — `cream` (warm light), `midnight` (warm dark), or `ocean`
-  (cool light) — or `custom` to load `theme.json` beside `gui-settings.json`.
-  A JSON path in the `theme` setting loads that file directly. Custom files
-  accept optional `name`, `base` (`cream`/`midnight`/`ocean`), `dark`, and a
-  `colors` object overriding any palette key (`bg`, `card`, `card_border`,
-  `ink`, `text`, `muted`, `accent`, `accent_hover`, `accent_dark`,
-  `accent_soft`, `green`, `green_dark`, `green_soft`, `red`, `red_soft`,
-  `amber`, `amber_soft`, `blue`, `blue_soft`, `code_bg`, `row_bg`, `hover`,
-  `press`, `track`, `shadow`). Settings has an Appearance section with four
-  theme tiles plus a Create/Reload `theme.json` button and the active custom
-  file path; invalid or missing custom files fall back to Cream and show a
-  readable error. Dark themes also switch native window/menu appearance via
-  `AppHandle::set_color_scheme`. The starter template is mirrored in
-  `gui/theme.example.json`.
-- **Settings sheet**: auto-saving fields for appearance/theme, received-files folder (native
-  folder dialog; default `~/Downloads/Lanslice`), port, per-file upload limit,
-  include hidden, read-only, Quick Share toggle, device name, and trusted
-  networks (current subnet shown; Add current network / Remove), with
-  validation shown on Start sharing. Persisted in
+  built-in family — `cream` (warm: Cream light, Midnight dark) or `ocean` (cool:
+  Ocean light, Ocean Dark dark) — or `custom` to load `theme.json` beside
+  `gui-settings.json`; a JSON path in `theme` loads that file directly.
+  `GuiSettings.theme_mode` (`light`, `dark`, or `auto` default) chooses which
+  palette applies; `auto` follows the system appearance (`Cx::system_dark`).
+  An older saved `theme: "midnight"` normalizes to `cream` + `dark`. Native
+  chrome follows the mode via `AppHandle::set_color_scheme` (`Light`, `Dark`,
+  or `System`). Custom files accept optional `name`, `base` (`cream` or
+  `ocean`), and optional `light`/`dark` sections each containing a `colors`
+  object overriding any palette key (`bg`, `card`, `card_border`, `ink`,
+  `text`, `muted`, `accent`, `accent_hover`, `accent_dark`, `accent_soft`,
+  `green`, `green_dark`, `green_soft`, `red`, `red_soft`, `amber`,
+  `amber_soft`, `blue`, `blue_soft`, `code_bg`, `row_bg`, `hover`, `press`,
+  `track`, `shadow`). Legacy single-palette files (`base` + bool `dark` +
+  top-level `colors`) still load. Settings → Appearance shows Mode segments
+  (`Light`/`Dark`/`Automatic`), Cream/Ocean/Custom theme tiles with live
+  previews, an `Active: {name} · {Light|Dark}` line, and a Create/Reload
+  `theme.json` button; the custom file path and format live in tooltips, and
+  invalid/missing custom files fall back to Cream with a readable error. The
+  starter template is mirrored in `gui/theme.example.json`.
+- **Settings sheet**: click-through tab strip (`settings-tabs`) with
+  `Appearance`, `Share link`, `Quick Share`, and `Advanced` sections rendered
+  one at a time. Auto-saving fields cover appearance/theme; received-files
+  folder (native folder dialog; default `~/Downloads/Lanslice`), include
+  hidden, and read-only under Share link; Quick Share toggle, device name, and
+  trusted networks (current subnet shown; Add current network / Remove) under
+  Quick Share; port and per-file upload limit under Advanced, with validation
+  shown on Start sharing. Persisted in
   `gui-settings.json` at the platform config path
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
@@ -252,8 +262,10 @@ definitions):
   order — `idle`, `send`, `sharing`, `activity`, `onboarding`, `settings`,
   `trusted`, `incoming`, `midnight`, `ocean` — rendered with `--snap`/`--tree`
   and `--scene <id>`; `gui/scripts/verify.sh` captures all ten plus tall
-  variants, hover states, a Settings `device-name` smoke script, and the
-  Settings menu dispatch. Snapshot checks and visual inspection pass on macOS.
+  variants, hover states, a Settings `device-name` smoke script (Quick Share
+  tab), the Settings menu dispatch, header gear dispatch, and Share link /
+  Quick Share / Advanced section-tab snapshots. Snapshot checks and visual
+  inspection pass on macOS.
 - Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
   `rune bundle`); notes in `gui/PACKAGING.md`. Identifier `dev.lanslice.gui`,
   `gui/icon.icns` generated from the padded SVG artifact `gui/icon.svg` by
@@ -277,11 +289,13 @@ Crate layout:
 - `gui/src/backend.rs` — background Tokio runtime owning the always-on
   `QuickReceiver`, share session, stats tracker, incoming accept/reject
   commands, and send-only Quick Share fallback.
-- `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded` and
-  `theme`), platform config path, validation and conversion to `ShareSettings`.
-- `gui/src/theme.rs` — built-in Cream/Midnight/Ocean palettes, per-theme
-  accent/hover/scrim derivation, custom `theme.json` loading/validation,
-  starter template writer, and tests.
+- `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded`,
+  `theme`, and `theme_mode`, with legacy `midnight` migration), platform config
+  path, validation and conversion to `ShareSettings`.
+- `gui/src/theme.rs` — Cream/Ocean theme families with light/dark variants
+  (Cream/Midnight, Ocean/Ocean Dark), `ThemeMode`, accent/hover/scrim
+  derivation, custom `theme.json` light/dark section loading/validation with
+  legacy single-palette compatibility, starter template writer, and tests.
 - `gui/src/ui.rs` and UI modules under `gui/src/ui*.rs` — Rune views for the
   header/tabs, file-first Send files, Share link, Activity, Settings sheet, and
   onboarding overlay.
@@ -307,7 +321,7 @@ Crate layout:
 - Vanilla HTML/CSS/JS, zero external requests, no inline styles/scripts, works offline.
 - Phone-first responsive at 320px → tablet → desktop; all touch targets ≥44px; no horizontal
   page scroll. Desktop uses two columns (browse + upload), mobile puts upload first.
-- Brand **lanslice**: default Cream theme (warm cream background, ink text, signal-orange accent; Midnight, Ocean, and custom JSON themes available), local Manrope +
+- Brand **lanslice**: default Cream theme family (warm cream background, ink text, signal-orange accent in light; Midnight dark variant, Ocean/Ocean Dark cool family, and custom JSON light/dark themes available), local Manrope +
   JetBrains Mono fonts (in `web/assets/fonts/`), subtle grid/beam motif, rounded cards, strong
   typographic hierarchy. Distinctive and polished, not a generic admin dashboard.
 - Header (brand + "Local network only" pill); hero showing shared folder name, counts/size,

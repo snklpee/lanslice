@@ -141,8 +141,8 @@ with [Rune](https://github.com/anomalyco/rune) (MIT; see
 What it does:
 
 - **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
-  with a header status chip and guide `?` button. On macOS, **Settings…**
-  (`⌘,`) lives in the app menu; other platforms keep the header gear.
+  with a header status chip, Settings gear, and guide `?` button. On macOS,
+  **Settings…** (`⌘,`) is also in the app menu.
 - **Always-on Quick Share receiving** — while Lanslice is open with Quick Share
   enabled, the Mac stays visible to Android devices on the same network. The
   default **received-files folder** is `~/Downloads/Lanslice`, created and
@@ -167,25 +167,28 @@ What it does:
   1-second throughput, not link capacity), files per second after 10 completed
   files, direction breakdown, a 60-second speed chart, and a newest-first
   history with a two-click reset.
-- **Themes** — **Cream** (warm light default), **Midnight** (warm dark), and
-  **Ocean** (cool light) are built in; pick one under **Settings → Appearance**.
-  A custom theme lives in `theme.json` beside the settings file (same folder as
-  `gui-settings.json` on macOS, Linux, and Windows): it can inherit a built-in
-  `base`, optionally set `dark`, and override any palette colour in `colors`
-  (`bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`, `accent_hover`,
-  `accent_dark`, `accent_soft`, `green`, `green_dark`, `green_soft`, `red`,
-  `red_soft`, `amber`, `amber_soft`, `blue`, `blue_soft`, `code_bg`, `row_bg`,
-  `hover`, `press`, `track`, `shadow`). Settings can create a starter
-  `theme.json` or reload it after editing; the same file is checked in as
-  [`gui/theme.example.json`](gui/theme.example.json). Dark themes also switch
-  native menus and dialogs to dark appearance.
+- **Themes and appearance** — choose **Light**, **Dark**, or **Automatic**
+  (follow the system appearance) and a theme family: **Cream** (warm palette:
+  Cream in light, Midnight in dark) or **Ocean** (cool palette: Ocean in light,
+  Ocean Dark in dark), or **Custom**. A custom theme lives in `theme.json`
+  beside the settings file (same folder as `gui-settings.json` on macOS, Linux,
+  and Windows): it can inherit `base` (`cream` or `ocean`) and override any
+  palette colour independently in optional `light` and `dark` sections
+  (`colors` keys: `bg`, `card`, `card_border`, `ink`, `text`, `muted`, `accent`,
+  `accent_hover`, `accent_dark`, `accent_soft`, `green`, `green_dark`,
+  `green_soft`, `red`, `red_soft`, `amber`, `amber_soft`, `blue`, `blue_soft`,
+  `code_bg`, `row_bg`, `hover`, `press`, `track`, `shadow`). Settings can create
+  a starter `theme.json` or reload it after editing, with the file path and
+  format in a tooltip; the starter is checked in as
+  [`gui/theme.example.json`](gui/theme.example.json). Explicit Light/Dark modes
+  and Automatic mode also match native menus and dialogs.
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
-  from `?` or ⌘?) and a Settings sheet (`Lanslice ▸ Settings…` on macOS, gear
-  elsewhere) for appearance/theme, received-files folder, port, upload limit,
-  hidden files, read-only, Quick Share toggle, device name, and trusted
-  networks. Settings save automatically; receive settings update when Settings
-  closes, and share-link changes apply next start. The settings JSON includes an
-  `onboarded` flag at
+  from `?` or ⌘?) and a Settings sheet opened from the header gear on every
+  platform (and `Lanslice ▸ Settings…` on macOS). Click-through tabs split it
+  into **Appearance**, **Share link**, **Quick Share**, and **Advanced** (port
+  and upload limit live under Advanced). Settings save automatically; receive
+  settings update when Settings closes, and share-link changes apply next
+  start. The settings JSON includes `onboarded`, `theme`, and `theme_mode` at
   `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
   `%APPDATA%\lanslice\gui-settings.json` on Windows.

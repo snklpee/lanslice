@@ -66,6 +66,68 @@ Quick Share in this product).
 - Errors (folder missing, files unreadable, too many files) show the normal
   in-app notice, never a silent no-op.
 
+## Self-hostable sync server / relay (backlog)
+
+Goal: optional, user-configurable sync server/relay support so files can be
+shared with devices that are **not on the same local network**, without giving
+up the default host-only LAN/offline behavior. This is future work and is not
+part of the current build; direct LAN sharing and Quick Share stay the default
+and should remain fully usable with no server configured.
+
+### Shape of the feature
+
+- **Configurable server:** host/URL, TLS settings, optional account or workspace
+  name, and per-device credentials entered in Settings → Advanced (or a
+  dedicated Relay/Sync section later). No hard-coded hosted service; bundle
+  documentation and deployment manifests for running the relay yourself.
+- **MFA-authenticated access:** account/login protection suitable for exposing
+  a relay to the internet — at least TOTP or WebAuthn/passkeys, recovery codes,
+  per-device sessions that can be revoked, and clear re-auth/expiry behavior.
+  Avoid putting long-lived shared secrets in URLs; use short-lived capability
+  tokens plus sender/receiver confirmation where practical.
+- **Self-hostable relay server:** a small server component (standalone binary
+  or container) with storage quotas, session/expiry policy, and auditable
+  logs. Keep transport/relay code separable from the CLI/GUI so operators can
+  deploy it behind a reverse proxy.
+- **Resumable transfers:** chunked, content-addressed upload/download with
+  checksums, retry/backoff, and resume across app restarts and network
+  changes. A receiver should be able to fetch only what it needs and verify
+  every chunk before finalizing a file; interrupted downloads/upload sessions
+  should not require starting from zero.
+- **LAN-first routing:** when sender and receiver are on the same network,
+  prefer direct local transfer (browser/Quick Share) and use the relay only for
+  cross-network sharing. Explicitly show whether a transfer is local or via
+  the relay, with relay progress/queue status separate from local transfers.
+- **Privacy posture:** prefer client-side end-to-end encryption for stored
+  chunks and metadata minimization so a self-hosted relay sees ciphertext and
+  only the routing/account data it needs; document key exchange, recovery, and
+  what the server operator can observe. Make relay use opt-in per share and
+  give a clear off switch.
+
+### Throughput expectation and limitations
+
+Relay transfers are inherently bounded by the slowest hop in the path: the
+self-hosted relay server's bandwidth/disk, the sender's internet uplink, and
+the receiver's internet downlink (plus any reverse-proxy or storage limits on
+the relay). They will not approach same-LAN Quick Share throughput. The UI
+should set expectations honestly (show measured speed/ETA and the limiting
+server state when known) and allow pausing/cancelling/resuming without
+blocking local sharing.
+
+### Acceptance criteria
+
+- Sharing works on the local network with relay disabled and no server
+  configured; existing LAN behavior is unchanged.
+- An operator can self-host the relay from documented steps and configure the
+  app to use it with TLS + MFA-protected access.
+- Interrupted relay uploads/downloads resume correctly after reconnect or app
+  restart, with checksum verification and no corrupt partial files exposed.
+- Revoking a device/session or wrong MFA credentials fails closed with clear
+  errors; expired shares stop working.
+- Cross-network shares are opt-in, visibly labeled as relayed, and tested with
+  a physical remote receiver; local-network shares continue to use the direct
+  path.
+
 ## Other follow-ups
 
 - Verify Quick Share send/receive against physical Android phones.

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::*;
 use crate::{
     add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
-    onboarding_next, remove_trusted_network, select_theme, settings::display_path, theme,
-    use_custom_theme_file,
+    onboarding_next, remove_trusted_network, select_settings_section, select_theme,
+    select_theme_mode, settings::display_path, theme, use_custom_theme_file, SettingsSection,
 };
 
 fn scrim(t: &Palette) -> El {
@@ -16,18 +16,45 @@ fn scrim(t: &Palette) -> El {
         .fill(t.scrim())
 }
 
-fn section_title(title: &str, t: &Palette) -> El {
-    text(title).font(sans(15.0, 760.0)).color(t.text)
+fn mode_segment(key: &str, mode: theme::ThemeMode, t: &Palette, selected: bool) -> El {
+    let id = mode.id().to_string();
+    el().key(key)
+        .role("radio")
+        .label(format!("{} appearance", mode.label()))
+        .description(mode.tooltip())
+        .a11y_selected(selected)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(38.0)
+        .radius(10.0)
+        .center()
+        .fill(if selected { t.accent_soft } else { t.row_bg })
+        .border(
+            if selected { 2.0 } else { 1.0 },
+            if selected { t.accent } else { t.card_border },
+        )
+        .hover(t.hover)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.text)
+        .cursor(Cursor::Pointer)
+        .help(mode.tooltip())
+        .on_press(move |s: &mut State| select_theme_mode(s, &id))
+        .child(
+            text(mode.label())
+                .font(sans(12.5, if selected { 750.0 } else { 600.0 }))
+                .color(t.text),
+        )
 }
 
 fn theme_tile(
-    key: &str,
     label: &str,
     subtitle: &str,
     preview: &Palette,
     t: &Palette,
     selected: bool,
     theme_id: &str,
+    hint: Option<String>,
 ) -> El {
     let swatch = |color: Color, radius: f32, border: Color| {
         let mut s = el().size(11.0, 11.0).radius(radius).fill(color);
@@ -44,8 +71,8 @@ fn theme_tile(
         .child(swatch(preview.accent, 5.5, Color::TRANSPARENT))
         .child(swatch(preview.text, 5.5, Color::TRANSPARENT));
     let id = theme_id.to_string();
-    col()
-        .key(key)
+    let mut tile = col()
+        .key(format!("theme-{theme_id}"))
         .role("radio")
         .label(format!("{label} theme"))
         .description(subtitle)
@@ -74,12 +101,39 @@ fn theme_tile(
                 .font(sans(10.5, 500.0))
                 .color(t.muted)
                 .truncate(),
-        )
+        );
+    if let Some(hint) = hint {
+        tile = tile.help(hint);
+    }
+    tile
 }
 
 fn appearance_section(s: &State, t: &Palette) -> El {
     let selected_builtin = |id: &str| s.theme.trim().eq_ignore_ascii_case(id);
     let custom_selected = !theme::BUILTIN_IDS.iter().any(|id| selected_builtin(id));
+    let current_mode = theme::ThemeMode::from_setting(&s.theme_mode);
+    let effective_dark = t.dark;
+
+    let mut modes = row()
+        .key("theme-mode-picker")
+        .role("radiogroup")
+        .label("Theme mode")
+        .w_full()
+        .gap(8.0)
+        .items_center();
+    for mode in [
+        theme::ThemeMode::Light,
+        theme::ThemeMode::Dark,
+        theme::ThemeMode::Auto,
+    ] {
+        modes = modes.child(mode_segment(
+            &format!("theme-mode-{}", mode.id()),
+            mode,
+            t,
+            current_mode == mode,
+        ));
+    }
+
     let mut tiles = row()
         .key("theme-picker")
         .role("radiogroup")
@@ -88,36 +142,21 @@ fn appearance_section(s: &State, t: &Palette) -> El {
         .gap(8.0)
         .items_start();
     for id in theme::BUILTIN_IDS {
-        let Some(preview) = theme::builtin_palette(id) else {
+        let Some(preview) = theme::builtin_variant(id, effective_dark) else {
             continue;
         };
         let label = theme::builtin_label(id).unwrap_or(id);
         let summary = theme::builtin_summary(id).unwrap_or("");
         tiles = tiles.child(theme_tile(
-            &format!("theme-{id}"),
             label,
             summary,
             &preview,
             t,
             selected_builtin(id),
             id,
+            None,
         ));
     }
-    let fallback_preview = theme::builtin_palette(theme::DEFAULT_THEME).unwrap_or(s.palette);
-    let custom_preview = if custom_selected {
-        s.palette
-    } else {
-        fallback_preview
-    };
-    tiles = tiles.child(theme_tile(
-        "theme-custom",
-        "Custom",
-        "theme.json",
-        &custom_preview,
-        t,
-        custom_selected,
-        theme::CUSTOM_THEME,
-    ));
 
     let custom_path = theme::custom_theme_path();
     let custom_path_label = custom_path
@@ -130,36 +169,64 @@ fn appearance_section(s: &State, t: &Palette) -> El {
     } else {
         "Create theme.json"
     };
+    let custom_tooltip = format!(
+        "Custom theme file: {custom_path_label}. Click Create to write a starter JSON, or edit the file and click Reload. JSON keys: name, base (cream or ocean), and optional light/dark sections, each with colors overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow)."
+    );
+    let fallback_preview =
+        theme::builtin_variant(theme::DEFAULT_THEME, effective_dark).unwrap_or(*t);
+    let custom_preview = if custom_selected {
+        *t
+    } else {
+        fallback_preview
+    };
+    tiles = tiles.child(theme_tile(
+        "Custom",
+        "theme.json",
+        &custom_preview,
+        t,
+        custom_selected,
+        theme::CUSTOM_THEME,
+        Some(custom_tooltip.clone()),
+    ));
+
+    let active_name = theme::BUILTIN_IDS
+        .iter()
+        .find(|id| selected_builtin(id))
+        .and_then(|id| theme::builtin_variant_name(id, effective_dark))
+        .map(str::to_owned)
+        .unwrap_or_else(|| s.theme_name.clone());
+    let appearance = if effective_dark { "Dark" } else { "Light" };
 
     let mut section = col()
         .key("appearance")
         .w_full()
-        .gap(10.0)
-        .child(section_title("Appearance", t))
-        .child(field_label("Theme", t))
-        .child(tiles)
+        .gap(14.0)
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field_label("Mode", t))
+                .child(modes),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(field_label("Theme", t))
+                .child(tiles),
+        )
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .items_center()
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(format!("Active: {}", s.theme_name))
-                                .font(sans(11.5, 650.0))
-                                .color(t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!("Custom file: {custom_path_label}"))
-                                .font(mono(10.5, 500.0))
-                                .color(t.muted)
-                                .truncate_middle(),
-                        ),
+                    col().grow(1.0).min_w(0.0).gap(1.0).child(
+                        text(format!("Active: {active_name} · {appearance}"))
+                            .font(sans(11.5, 650.0))
+                            .color(t.text)
+                            .truncate(),
+                    ),
                 )
                 .child(with_help(
                     button(
@@ -171,15 +238,9 @@ fn appearance_section(s: &State, t: &Palette) -> El {
                         30.0,
                         |s: &mut State, _tx: &mut Tx| use_custom_theme_file(s),
                     ),
-                    "Create or reload your custom theme.json, then edit any palette key",
+                    custom_tooltip,
                     None,
                 )),
-        )
-        .child(
-            text("Custom themes are JSON files: optional \"name\", \"base\" (cream, midnight, ocean), \"dark\", and a \"colors\" map overriding any palette key (bg, card, card_border, ink, text, muted, accent, accent_hover, accent_dark, accent_soft, green, green_dark, green_soft, red, red_soft, amber, amber_soft, blue, blue_soft, code_bg, row_bg, hover, press, track, shadow).")
-                .font(sans(11.5, 500.0))
-                .color(t.muted)
-                .wrap(),
         );
     if let Some(err) = &s.theme_error {
         section =
@@ -188,9 +249,36 @@ fn appearance_section(s: &State, t: &Palette) -> El {
     section
 }
 
+fn settings_tab(key: &str, label: &str, section: SettingsSection, active: bool, t: &Palette) -> El {
+    el().key(key)
+        .role("tab")
+        .label(label)
+        .a11y_selected(active)
+        .h(34.0)
+        .px(12.0)
+        .radius(9.0)
+        .center()
+        .fill(if active {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.text)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| select_settings_section(s, section))
+        .child(
+            text(label)
+                .font(sans(12.5, if active { 750.0 } else { 600.0 }))
+                .color(if active { t.accent_dark } else { t.muted }),
+        )
+}
+
 pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
     let max_h = (win_h - 64.0).max(360.0);
-    let body_max = (max_h - 178.0).max(220.0);
+    let body_max = (max_h - 226.0).max(200.0);
 
     let close = with_help(
         icon_button("close-settings", "Close settings", t, close_settings)
@@ -207,6 +295,42 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         head = head.child(chip("Applies next start", t.amber, t.amber_soft, None));
     }
     head = head.child(el().grow(1.0)).child(close);
+
+    let tabs = row()
+        .key("settings-tabs")
+        .role("tablist")
+        .label("Settings sections")
+        .w_full()
+        .gap(4.0)
+        .items_center()
+        .child(settings_tab(
+            "settings-tab-appearance",
+            "Appearance",
+            SettingsSection::Appearance,
+            s.settings_section == SettingsSection::Appearance,
+            t,
+        ))
+        .child(settings_tab(
+            "settings-tab-share",
+            "Share link",
+            SettingsSection::ShareLink,
+            s.settings_section == SettingsSection::ShareLink,
+            t,
+        ))
+        .child(settings_tab(
+            "settings-tab-quick",
+            "Quick Share",
+            SettingsSection::QuickShare,
+            s.settings_section == SettingsSection::QuickShare,
+            t,
+        ))
+        .child(settings_tab(
+            "settings-tab-advanced",
+            "Advanced",
+            SettingsSection::Advanced,
+            s.settings_section == SettingsSection::Advanced,
+            t,
+        ));
 
     let folder_name = folder_name_of(&s.folder);
     let folder_path = if s.folder.trim().is_empty() {
@@ -300,9 +424,9 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
     };
 
     let share_section = col()
+        .key("share-link-section")
         .w_full()
         .gap(10.0)
-        .child(section_title("Share link", t))
         .child(
             col()
                 .w_full()
@@ -312,33 +436,6 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         )
         .child(
             text("Quick Share receives and browser uploads are saved here. The default folder is created at startup; change it anytime.")
-                .font(sans(11.5, 500.0))
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .items_start()
-                .child(
-                    col()
-                        .w(110.0)
-                        .gap(6.0)
-                        .child(field_label("Port", t))
-                        .child(port_input),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .child(field_label("Upload limit per file", t))
-                        .child(limit_input),
-                ),
-        )
-        .child(
-            text("Blank port picks a free port; blank limit means unlimited.")
                 .font(sans(11.5, 500.0))
                 .color(t.muted)
                 .wrap(),
@@ -372,6 +469,44 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                         s.dirty = true;
                     },
                 )),
+        );
+
+    let advanced_section = col()
+        .key("advanced-section")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text("Browser and QR share link server settings. Leave fields blank for defaults.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_start()
+                .child(
+                    col()
+                        .w(110.0)
+                        .gap(6.0)
+                        .child(field_label("Port", t))
+                        .child(port_input),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .child(field_label("Upload limit per file", t))
+                        .child(limit_input),
+                ),
+        )
+        .child(
+            text("Blank port picks a free port; blank limit means unlimited.")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
         );
 
     let current_networks = lanslice::net::current_subnet_cidrs();
@@ -485,9 +620,9 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .child(trusted_list);
 
     let quick_section = col()
+        .key("quick-share-section")
         .w_full()
         .gap(10.0)
-        .child(section_title("Quick Share", t))
         .child(toggle_row(
             "toggle-quick-share",
             "Quick Share",
@@ -515,17 +650,20 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 .wrap(),
         );
 
-    let appearance = appearance_section(s, t);
+    let body_content = match s.settings_section {
+        SettingsSection::Appearance => appearance_section(s, t),
+        SettingsSection::ShareLink => share_section,
+        SettingsSection::QuickShare => quick_section,
+        SettingsSection::Advanced => advanced_section,
+    };
     let body = col()
         .key("settings-body")
         .w_full()
         .max_h(body_max)
         .min_h(0.0)
-        .gap(20.0)
+        .gap(16.0)
         .scroll(ScrollSpec::default())
-        .child(appearance)
-        .child(share_section)
-        .child(quick_section);
+        .child(body_content);
 
     let footer = row().w_full().justify_end().items_center().child(button(
         t,
@@ -544,7 +682,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .w(600.0)
         .max_h(max_h)
         .padding(24.0)
-        .gap(14.0)
+        .gap(12.0)
         .radius(22.0)
         .fill(t.card)
         .border(1.0, t.card_border)
@@ -557,6 +695,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 .color(t.muted)
                 .wrap(),
         )
+        .child(tabs)
         .child(body)
         .child(footer);
 

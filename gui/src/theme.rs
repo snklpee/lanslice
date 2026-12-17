@@ -1,21 +1,74 @@
-//! App palettes: built-in themes plus a user-editable `theme.json`.
+//! App theme families, appearance modes, and a user-editable `theme.json`.
 //!
-//! Built-ins are `cream` (the warm light default), `midnight` (warm dark), and
-//! `ocean` (cool light). The `custom` selection loads `theme.json` next to
+//! Built-in families are `cream` (warm: Cream in light, Midnight in dark) and
+//! `ocean` (cool: Ocean in light, Ocean Dark in dark). The appearance mode
+//! (`light`, `dark`, or `auto` to follow the system) picks which palette is
+//! active. The `custom` theme selection loads `theme.json` next to
 //! `gui-settings.json`; a `.json` path in the `theme` setting loads that file
-//! directly. A custom file can inherit any built-in through `base` and
-//! override only the palette keys it wants.
+//! directly. A custom file inherits a family through `base` and can override
+//! colours independently in its `light` and `dark` sections.
 
 use std::path::{Path, PathBuf};
 
 use rune::Color;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::settings::{config_dir, display_path, expand_folder_path};
 
 pub const DEFAULT_THEME: &str = "cream";
 pub const CUSTOM_THEME: &str = "custom";
-pub const BUILTIN_IDS: [&str; 3] = ["cream", "midnight", "ocean"];
+pub const BUILTIN_IDS: [&str; 2] = ["cream", "ocean"];
+pub const DEFAULT_MODE: &str = "auto";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    Auto,
+}
+
+impl ThemeMode {
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::Auto => "Automatic",
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Light => "Always use the light appearance",
+            Self::Dark => "Always use the dark appearance",
+            Self::Auto => "Follow the system appearance",
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Light => false,
+            Self::Dark => true,
+            Self::Auto => system_dark,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -45,7 +98,7 @@ pub struct Palette {
     pub press: Color,
     pub track: Color,
     pub shadow: Color,
-    /// Whether this is a dark palette (drives native chrome and scrim strength).
+    /// Whether this is a dark palette (drives scrim strength and settings previews).
     pub dark: bool,
 }
 
@@ -75,19 +128,9 @@ impl Palette {
     }
 }
 
-pub fn builtin_palette(id: &str) -> Option<Palette> {
-    match id.trim().to_ascii_lowercase().as_str() {
-        "cream" => Some(cream()),
-        "midnight" => Some(midnight()),
-        "ocean" => Some(ocean()),
-        _ => None,
-    }
-}
-
 pub fn builtin_label(id: &str) -> Option<&'static str> {
     match id.trim().to_ascii_lowercase().as_str() {
         "cream" => Some("Cream"),
-        "midnight" => Some("Midnight"),
         "ocean" => Some("Ocean"),
         _ => None,
     }
@@ -95,9 +138,24 @@ pub fn builtin_label(id: &str) -> Option<&'static str> {
 
 pub fn builtin_summary(id: &str) -> Option<&'static str> {
     match id.trim().to_ascii_lowercase().as_str() {
-        "cream" => Some("Warm light"),
-        "midnight" => Some("Warm dark"),
-        "ocean" => Some("Cool light"),
+        "cream" => Some("Warm"),
+        "ocean" => Some("Cool"),
+        _ => None,
+    }
+}
+
+pub fn builtin_variant_name(id: &str, dark: bool) -> Option<&'static str> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "cream" => Some(if dark { "Midnight" } else { "Cream" }),
+        "ocean" => Some(if dark { "Ocean Dark" } else { "Ocean" }),
+        _ => None,
+    }
+}
+
+pub fn builtin_variant(id: &str, dark: bool) -> Option<Palette> {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "cream" => Some(if dark { midnight() } else { cream() }),
+        "ocean" => Some(if dark { ocean_dark() } else { ocean() }),
         _ => None,
     }
 }
@@ -195,22 +253,65 @@ fn ocean() -> Palette {
     }
 }
 
+fn ocean_dark() -> Palette {
+    Palette {
+        bg: Color::srgb(0x0C161C),
+        card: Color::srgb(0x12212A),
+        card_border: Color::srgb(0x243A46),
+        ink: Color::srgb(0x071116),
+        text: Color::srgb(0xE6F1F5),
+        muted: Color::srgb(0x9DB2BD),
+        accent: Color::srgb(0x31B8C4),
+        accent_hover: Color::srgb(0x4CCBD5),
+        accent_dark: Color::srgb(0x86DDE4),
+        accent_soft: Color::srgb(0x123A42),
+        green: Color::srgb(0x4CC08F),
+        green_dark: Color::srgb(0x8FE6C1),
+        green_soft: Color::srgb(0x1B3A30),
+        red: Color::srgb(0xFF8071),
+        red_soft: Color::srgb(0x47231F),
+        amber: Color::srgb(0xF0C06B),
+        amber_soft: Color::srgb(0x3E311B),
+        blue: Color::srgb(0x8FB5E8),
+        blue_soft: Color::srgb(0x1E324C),
+        code_bg: Color::srgb(0x192B34),
+        row_bg: Color::srgb(0x182831),
+        hover: Color::srgb(0x20343F),
+        press: Color::srgb(0x273E4A),
+        track: Color::srgb(0x263B46),
+        shadow: Color::srgb(0x000000).alpha(0.35),
+        dark: true,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ThemeResolution {
-    pub palette: Palette,
+    pub light: Palette,
+    pub dark: Palette,
     pub name: String,
     pub error: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct ThemeFile {
+struct RawThemeFile {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
     base: Option<String>,
     #[serde(default)]
-    dark: Option<bool>,
+    light: Option<ModeSection>,
+    /// New files use an object (`{"colors": {...}}`); older files used a bool.
+    #[serde(default)]
+    dark: Option<Value>,
+    /// Legacy single-palette files put overrides directly here.
+    #[serde(default)]
+    colors: Option<ColorOverrides>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ModeSection {
     #[serde(default)]
     colors: ColorOverrides,
 }
@@ -317,9 +418,18 @@ fn apply_overrides(palette: &mut Palette, colors: &ColorOverrides) -> Result<(),
     Ok(())
 }
 
-/// Load and validate a custom theme file. Any omitted colour inherits from
-/// `base` (default `cream`); `dark` defaults to the base palette's appearance.
-pub fn load_theme_file(path: &Path) -> Result<(String, Palette), String> {
+fn theme_name(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Custom")
+        .to_string()
+}
+
+/// Load and validate a custom theme file. Returns `(name, light palette, dark
+/// palette)`. New files inherit `base` (`cream` or `ocean`) and override colours
+/// in optional `light` / `dark` sections; legacy single-palette files with a
+/// top-level `colors` map still load.
+pub fn load_theme_file(path: &Path) -> Result<(String, Palette, Palette), String> {
     let raw = std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("No custom theme file found at {}", display_path(path))
@@ -327,33 +437,95 @@ pub fn load_theme_file(path: &Path) -> Result<(String, Palette), String> {
             format!("Cannot read custom theme file {}: {e}", display_path(path))
         }
     })?;
-    let file: ThemeFile = serde_json::from_str(&raw)
+    let file: RawThemeFile = serde_json::from_str(&raw)
         .map_err(|e| format!("Invalid theme file {}: {e}", display_path(path)))?;
-    let base_id = file
+    let base_raw = file
         .base
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_THEME);
-    let Some(mut palette) = builtin_palette(base_id) else {
+    let base = base_raw.to_ascii_lowercase();
+    let name = theme_name(file.name.as_deref());
+
+    let mut dark_section: Option<ModeSection> = None;
+    let mut legacy_dark_flag = false;
+    match file.dark {
+        Some(Value::Object(map)) => {
+            let section: ModeSection = serde_json::from_value(Value::Object(map))
+                .map_err(|e| format!("Invalid theme file {}: dark: {e}", display_path(path)))?;
+            dark_section = Some(section);
+        }
+        Some(Value::Bool(flag)) => legacy_dark_flag = flag,
+        Some(Value::Null) | None => {}
+        Some(_) => {
+            return Err(format!(
+                "Invalid theme file {}: dark must be an object with optional colors",
+                display_path(path)
+            ));
+        }
+    }
+
+    // Older single-palette files: { name, base, dark?: bool, colors: {...} }.
+    if let Some(colors) = file.colors {
+        if file.light.is_some() || dark_section.is_some() {
+            return Err(format!(
+                "Invalid theme file {}: put colors inside the light and dark sections instead of combining them with a top-level colors map",
+                display_path(path)
+            ));
+        }
+        let (family, target_dark) = match base.as_str() {
+            "cream" => ("cream", false),
+            "ocean" => ("ocean", false),
+            "midnight" => ("cream", true),
+            _ => {
+                return Err(format!(
+                    "Invalid theme file {}: unknown base {base_raw:?} (expected cream, ocean, or midnight for older files)",
+                    display_path(path)
+                ));
+            }
+        };
+        let _ = legacy_dark_flag;
+        let mut light = builtin_variant(family, false).expect("built-in light palette");
+        let mut dark = builtin_variant(family, true).expect("built-in dark palette");
+        if target_dark {
+            apply_overrides(&mut dark, &colors)
+                .map_err(|e| format!("Invalid theme file {}: {e}", display_path(path)))?;
+        } else {
+            apply_overrides(&mut light, &colors)
+                .map_err(|e| format!("Invalid theme file {}: {e}", display_path(path)))?;
+        }
+        return Ok((name, light, dark));
+    }
+
+    if legacy_dark_flag && (file.light.is_some() || dark_section.is_some()) {
         return Err(format!(
-            "Invalid theme file {}: unknown base {base_id:?} (expected cream, midnight, or ocean)",
+            "Invalid theme file {}: use a dark object for overrides, not a boolean",
             display_path(path)
         ));
-    };
-    apply_overrides(&mut palette, &file.colors)
-        .map_err(|e| format!("Invalid theme file {}: {e}", display_path(path)))?;
-    if let Some(dark) = file.dark {
-        palette.dark = dark;
     }
-    let name = file
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Custom")
-        .to_string();
-    Ok((name, palette))
+    let family = match base.as_str() {
+        "cream" => "cream",
+        "ocean" => "ocean",
+        "midnight" => "cream",
+        _ => {
+            return Err(format!(
+                "Invalid theme file {}: unknown base {base_raw:?} (expected cream or ocean)",
+                display_path(path)
+            ));
+        }
+    };
+    let mut light = builtin_variant(family, false).expect("built-in light palette");
+    let mut dark = builtin_variant(family, true).expect("built-in dark palette");
+    if let Some(section) = file.light {
+        apply_overrides(&mut light, &section.colors)
+            .map_err(|e| format!("Invalid theme file {}: light: {e}", display_path(path)))?;
+    }
+    if let Some(section) = dark_section {
+        apply_overrides(&mut dark, &section.colors)
+            .map_err(|e| format!("Invalid theme file {}: dark: {e}", display_path(path)))?;
+    }
+    Ok((name, light, dark))
 }
 
 /// Path of the default custom theme file next to `gui-settings.json`.
@@ -363,45 +535,41 @@ pub fn custom_theme_path() -> Option<PathBuf> {
 
 fn custom_resolution(path: &Path) -> ThemeResolution {
     match load_theme_file(path) {
-        Ok((name, palette)) => ThemeResolution {
-            palette,
+        Ok((name, light, dark)) => ThemeResolution {
+            light,
+            dark,
             name,
             error: None,
         },
         Err(e) => {
-            let palette = builtin_palette(DEFAULT_THEME).unwrap_or_else(cream);
-            ThemeResolution {
-                palette,
-                name: "Cream".to_string(),
-                error: Some(format!("{e}. Using Cream.")),
-            }
+            let mut fallback = fallback_resolution(format!("{e}. Using Cream."));
+            fallback.error = Some(format!("{e}. Using Cream."));
+            fallback
         }
     }
 }
 
-fn builtin_resolution(id: &str) -> ThemeResolution {
-    let key = id.trim().to_ascii_lowercase();
-    let palette = builtin_palette(&key).unwrap_or_else(cream);
-    let name = builtin_label(&key).unwrap_or("Cream").to_string();
+fn builtin_resolution(family: &str) -> ThemeResolution {
     ThemeResolution {
-        palette,
-        name,
+        light: builtin_variant(family, false).expect("built-in light palette"),
+        dark: builtin_variant(family, true).expect("built-in dark palette"),
+        name: builtin_label(family).unwrap_or("Cream").to_string(),
         error: None,
     }
 }
 
 fn fallback_resolution(error: String) -> ThemeResolution {
-    let palette = builtin_palette(DEFAULT_THEME).unwrap_or_else(cream);
     ThemeResolution {
-        palette,
+        light: builtin_variant(DEFAULT_THEME, false).expect("built-in light palette"),
+        dark: builtin_variant(DEFAULT_THEME, true).expect("built-in dark palette"),
         name: "Cream".to_string(),
         error: Some(error),
     }
 }
 
-/// Resolve the `theme` setting: a built-in name, `custom` for `theme.json`, or
-/// a path to a JSON theme file. Invalid selections fall back to Cream with a
-/// readable error instead of failing to start.
+/// Resolve the `theme` setting: a built-in family (`cream`, `ocean`), `custom`
+/// for `theme.json`, or a path to a JSON theme file. Invalid selections fall
+/// back to the Cream family with a readable error instead of failing to start.
 pub fn resolve(selection: &str) -> ThemeResolution {
     let selected = selection.trim();
     let key = if selected.is_empty() {
@@ -409,10 +577,14 @@ pub fn resolve(selection: &str) -> ThemeResolution {
     } else {
         selected
     };
-    if builtin_palette(key).is_some() {
-        return builtin_resolution(key);
+    let lower = key.to_ascii_lowercase();
+    if lower == "cream" || lower == "midnight" {
+        return builtin_resolution("cream");
     }
-    if key.eq_ignore_ascii_case(CUSTOM_THEME) {
+    if lower == "ocean" {
+        return builtin_resolution("ocean");
+    }
+    if lower == CUSTOM_THEME {
         let Some(path) = custom_theme_path() else {
             return fallback_resolution(
                 "No config folder is available for theme.json. Using Cream.".to_string(),
@@ -427,7 +599,7 @@ pub fn resolve(selection: &str) -> ThemeResolution {
         return custom_resolution(&path);
     }
     fallback_resolution(format!(
-        "Unknown theme {key:?}. Built-in themes are cream, midnight, and ocean; use \"custom\" for theme.json or a path to a JSON file. Using Cream."
+        "Unknown theme {key:?}. Built-in themes are cream and ocean; use \"custom\" for theme.json or a path to a JSON file. Using Cream."
     ))
 }
 
@@ -436,33 +608,63 @@ pub fn resolve(selection: &str) -> ThemeResolution {
 pub const EXAMPLE_THEME_JSON: &str = r##"{
   "name": "My theme",
   "base": "cream",
-  "dark": false,
-  "colors": {
-    "bg": "#F2E9DA",
-    "card": "#FBF6EC",
-    "card_border": "#E0D3BE",
-    "ink": "#1D1712",
-    "text": "#201913",
-    "muted": "#706356",
-    "accent": "#FF5A2B",
-    "accent_hover": "#FF744F",
-    "accent_dark": "#C9411A",
-    "accent_soft": "#FFE4D6",
-    "green": "#2F7D5B",
-    "green_dark": "#245F46",
-    "green_soft": "#E1EFE6",
-    "red": "#B93A2B",
-    "red_soft": "#F9E2DC",
-    "amber": "#8A5A12",
-    "amber_soft": "#F8EBCF",
-    "blue": "#3E5F8A",
-    "blue_soft": "#E1EAF4",
-    "code_bg": "#EEE4D3",
-    "row_bg": "#F5EEE2",
-    "hover": "#F1E8D9",
-    "press": "#EADFCC",
-    "track": "#E9DECC",
-    "shadow": "#1D171214"
+  "light": {
+    "colors": {
+      "bg": "#F2E9DA",
+      "card": "#FBF6EC",
+      "card_border": "#E0D3BE",
+      "ink": "#1D1712",
+      "text": "#201913",
+      "muted": "#706356",
+      "accent": "#FF5A2B",
+      "accent_hover": "#FF744F",
+      "accent_dark": "#C9411A",
+      "accent_soft": "#FFE4D6",
+      "green": "#2F7D5B",
+      "green_dark": "#245F46",
+      "green_soft": "#E1EFE6",
+      "red": "#B93A2B",
+      "red_soft": "#F9E2DC",
+      "amber": "#8A5A12",
+      "amber_soft": "#F8EBCF",
+      "blue": "#3E5F8A",
+      "blue_soft": "#E1EAF4",
+      "code_bg": "#EEE4D3",
+      "row_bg": "#F5EEE2",
+      "hover": "#F1E8D9",
+      "press": "#EADFCC",
+      "track": "#E9DECC",
+      "shadow": "#1D171214"
+    }
+  },
+  "dark": {
+    "colors": {
+      "bg": "#15110E",
+      "card": "#201A16",
+      "card_border": "#3A2F27",
+      "ink": "#1A120D",
+      "text": "#F6EDE1",
+      "muted": "#B5A595",
+      "accent": "#FF6B3D",
+      "accent_hover": "#FF835F",
+      "accent_dark": "#FFB08E",
+      "accent_soft": "#482A1E",
+      "green": "#4CC08F",
+      "green_dark": "#8FE6C1",
+      "green_soft": "#1E3A2B",
+      "red": "#FF8071",
+      "red_soft": "#4A231E",
+      "amber": "#F2C06B",
+      "amber_soft": "#40311A",
+      "blue": "#8FB5E8",
+      "blue_soft": "#213147",
+      "code_bg": "#2A221C",
+      "row_bg": "#29221C",
+      "hover": "#332A23",
+      "press": "#3C3028",
+      "track": "#3B2F26",
+      "shadow": "#00000059"
+    }
   }
 }
 "##;
@@ -483,28 +685,41 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn builtin_themes_resolve_and_are_distinct() {
-        let cream = builtin_palette("cream").unwrap();
-        let midnight = builtin_palette("Midnight").unwrap();
-        let ocean = builtin_palette("OCEAN").unwrap();
-        assert!(!cream.dark);
-        assert!(midnight.dark);
-        assert!(!ocean.dark);
-        assert_ne!(cream.bg, midnight.bg);
-        assert_ne!(cream.accent, ocean.accent);
-        assert_eq!(builtin_label("cream"), Some("Cream"));
-        assert_eq!(builtin_summary("midnight"), Some("Warm dark"));
+    fn builtin_families_and_modes_resolve() {
+        assert_eq!(ThemeMode::from_setting("light"), ThemeMode::Light);
+        assert_eq!(ThemeMode::from_setting("dark"), ThemeMode::Dark);
+        assert_eq!(ThemeMode::from_setting("auto"), ThemeMode::Auto);
+        assert_eq!(ThemeMode::from_setting("bogus"), ThemeMode::Auto);
+        assert_eq!(ThemeMode::Auto.id(), "auto");
+        assert_eq!(ThemeMode::Auto.label(), "Automatic");
+        assert!(!ThemeMode::Light.is_dark(true));
+        assert!(ThemeMode::Dark.is_dark(false));
+        assert!(ThemeMode::Auto.is_dark(true));
 
-        let res = resolve("midnight");
-        assert_eq!(res.name, "Midnight");
-        assert!(res.palette.dark);
+        let cream_light = builtin_variant("cream", false).unwrap();
+        let cream_dark = builtin_variant("cream", true).unwrap();
+        let ocean_light = builtin_variant("ocean", false).unwrap();
+        let ocean_dark = builtin_variant("ocean", true).unwrap();
+        assert!(!cream_light.dark);
+        assert!(cream_dark.dark);
+        assert!(!ocean_light.dark);
+        assert!(ocean_dark.dark);
+        assert_eq!(builtin_variant_name("cream", false), Some("Cream"));
+        assert_eq!(builtin_variant_name("cream", true), Some("Midnight"));
+        assert_eq!(builtin_variant_name("ocean", false), Some("Ocean"));
+        assert_eq!(builtin_variant_name("ocean", true), Some("Ocean Dark"));
+        assert_ne!(ocean_light.bg, ocean_dark.bg);
+
+        let res = resolve("ocean");
+        assert_eq!(res.name, "Ocean");
+        assert_eq!(res.light, ocean_light);
+        assert_eq!(res.dark, ocean_dark);
         assert!(res.error.is_none());
-        assert_eq!(res.palette.bg, midnight.bg);
 
-        // Missing/unknown selections fall back to Cream with a message.
         let empty = resolve("");
         assert_eq!(empty.name, "Cream");
-        assert_eq!(empty.palette, cream);
+        assert_eq!(empty.light, cream_light);
+        assert_eq!(empty.dark, cream_dark);
         assert!(empty.error.is_none());
         let unknown = resolve("neon");
         assert_eq!(unknown.name, "Cream");
@@ -512,37 +727,84 @@ mod tests {
     }
 
     #[test]
-    fn custom_theme_inherits_base_and_overrides_colors() {
+    fn custom_theme_inherits_base_and_overrides_variants() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("theme.json");
         std::fs::write(
             &path,
             r##"{
               "name": "Forest",
-              "base": "midnight",
-              "colors": {
-                "bg": "#0D1A12",
-                "accent": "#5BCF8F",
-                "shadow": "#00000080"
-              }
+              "base": "ocean",
+              "light": { "colors": { "bg": "#E0F0E0", "accent": "#2A8A5A" } },
+              "dark": { "colors": { "bg": "#07130D", "shadow": "#00000080" } }
             }"##,
         )
         .unwrap();
-        let (name, palette) = load_theme_file(&path).unwrap();
+        let (name, light, dark) = load_theme_file(&path).unwrap();
         assert_eq!(name, "Forest");
-        let midnight = builtin_palette("midnight").unwrap();
-        assert!(palette.dark, "inherits dark from base");
-        assert_eq!(palette.bg, Color::srgb(0x0D1A12));
-        assert_eq!(palette.accent, Color::srgb(0x5BCF8F));
-        assert_eq!(palette.card, midnight.card, "unmentioned keys inherit base");
-        assert!((palette.shadow.a - 0x80 as f32 / 255.0).abs() < 0.001);
+        let ocean_light = builtin_variant("ocean", false).unwrap();
+        let ocean_dark = builtin_variant("ocean", true).unwrap();
+        assert_eq!(light.bg, Color::srgb(0xE0F0E0));
+        assert_eq!(light.accent, Color::srgb(0x2A8A5A));
+        assert_eq!(
+            light.card, ocean_light.card,
+            "unmentioned light keys inherit base"
+        );
+        assert_eq!(dark.bg, Color::srgb(0x07130D));
+        assert_eq!(
+            dark.accent, ocean_dark.accent,
+            "unmentioned dark keys inherit base"
+        );
+        assert!(!light.dark);
+        assert!(dark.dark);
+        assert!((dark.shadow.a - 0x80 as f32 / 255.0).abs() < 0.001);
 
-        // A custom file selected through the setting path resolves directly.
         let res = resolve(&path.to_string_lossy());
         assert_eq!(res.name, "Forest");
-        assert_eq!(res.palette.bg, Color::srgb(0x0D1A12));
-        assert!(res.palette.dark);
+        assert_eq!(res.light.bg, Color::srgb(0xE0F0E0));
+        assert_eq!(res.dark.bg, Color::srgb(0x07130D));
         assert!(res.error.is_none());
+    }
+
+    #[test]
+    fn legacy_single_palette_theme_still_loads() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        std::fs::write(
+            &path,
+            r##"{
+              "name": "Old",
+              "base": "midnight",
+              "dark": true,
+              "colors": { "bg": "#010203", "accent": "#445566" }
+            }"##,
+        )
+        .unwrap();
+        let (name, light, dark) = load_theme_file(&path).unwrap();
+        assert_eq!(name, "Old");
+        let cream = builtin_variant("cream", false).unwrap();
+        assert_eq!(
+            light, cream,
+            "legacy midnight override leaves the light variant at base"
+        );
+        assert_eq!(dark.bg, Color::srgb(0x010203));
+        assert_eq!(dark.accent, Color::srgb(0x445566));
+        assert!(dark.dark);
+
+        let old_cream = dir.path().join("old-cream.json");
+        std::fs::write(
+            &old_cream,
+            r##"{"name":"Old Cream","base":"cream","dark":false,"colors":{"bg":"#FEFEFE"}}"##,
+        )
+        .unwrap();
+        let (_, light, dark) = load_theme_file(&old_cream).unwrap();
+        assert_eq!(light.bg, Color::srgb(0xFEFEFE));
+        assert_eq!(
+            dark,
+            builtin_variant("cream", false)
+                .map(|_| builtin_variant("cream", true).unwrap())
+                .unwrap()
+        );
     }
 
     #[test]
@@ -554,12 +816,12 @@ mod tests {
             .contains("No custom theme file found"));
 
         let bad_color = dir.path().join("bad-color.json");
-        std::fs::write(&bad_color, r##"{"colors":{"bg":"blue"}}"##).unwrap();
+        std::fs::write(&bad_color, r##"{"light":{"colors":{"bg":"blue"}}}"##).unwrap();
         let err = load_theme_file(&bad_color).unwrap_err();
-        assert!(err.contains("colors.bg"), "{err}");
+        assert!(err.contains("light") && err.contains("colors.bg"), "{err}");
 
         let bad_key = dir.path().join("bad-key.json");
-        std::fs::write(&bad_key, r##"{"colors":{"backgroud":"#ffffff"}}"##).unwrap();
+        std::fs::write(&bad_key, r##"{"dark":{"colors":{"backgroud":"#ffffff"}}}"##).unwrap();
         let err = load_theme_file(&bad_key).unwrap_err();
         assert!(err.contains("backgroud"), "{err}");
 
@@ -567,6 +829,15 @@ mod tests {
         std::fs::write(&bad_base, r##"{"base":"neon"}"##).unwrap();
         let err = load_theme_file(&bad_base).unwrap_err();
         assert!(err.contains("unknown base"), "{err}");
+
+        let mixed = dir.path().join("mixed.json");
+        std::fs::write(
+            &mixed,
+            r##"{"colors":{"bg":"#ffffff"},"light":{"colors":{"bg":"#000000"}}}"##,
+        )
+        .unwrap();
+        let err = load_theme_file(&mixed).unwrap_err();
+        assert!(err.contains("instead of combining"), "{err}");
 
         let fallback = resolve(&bad_color.to_string_lossy());
         assert_eq!(fallback.name, "Cream");
@@ -584,19 +855,26 @@ mod tests {
             EXAMPLE_THEME_JSON,
             "gui/theme.example.json must mirror EXAMPLE_THEME_JSON"
         );
-        let parsed: ThemeFile = serde_json::from_str(EXAMPLE_THEME_JSON).unwrap();
+        let parsed: RawThemeFile = serde_json::from_str(EXAMPLE_THEME_JSON).unwrap();
         assert_eq!(parsed.name.as_deref(), Some("My theme"));
         assert_eq!(parsed.base.as_deref(), Some("cream"));
-        assert_eq!(parsed.colors.accent.as_deref(), Some("#FF5A2B"));
+        assert!(parsed.light.is_some());
 
         let dir = tempdir().unwrap();
         let path = dir.path().join("nested").join("theme.json");
         write_custom_template(&path).unwrap();
-        let (name, palette) = load_theme_file(&path).unwrap();
+        let (name, light, dark) = load_theme_file(&path).unwrap();
         assert_eq!(name, "My theme");
-        let cream = builtin_palette("cream").unwrap();
-        assert_eq!(palette.bg, cream.bg);
-        assert_eq!(palette.accent, cream.accent);
-        assert_eq!(palette.dark, cream.dark);
+        let cream = builtin_variant("cream", false).unwrap();
+        let midnight = builtin_variant("cream", true).unwrap();
+        for (got, want) in [(&light, &cream), (&dark, &midnight)] {
+            assert_eq!(got.bg, want.bg);
+            assert_eq!(got.card, want.card);
+            assert_eq!(got.accent, want.accent);
+            assert_eq!(got.text, want.text);
+            assert_eq!(got.dark, want.dark);
+        }
+        assert!(!light.dark);
+        assert!(dark.dark);
     }
 }

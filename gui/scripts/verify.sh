@@ -52,3 +52,13 @@ file "$OUT_DIR/gui-idle-drag-hover.png"
 run "$BIN" --snap "$OUT_DIR/gui-menu-settings.png" --scene idle \
   --script gui/scripts/menu-settings.json --at 0.6 --settle
 file "$OUT_DIR/gui-menu-settings.png"
+
+# Header Settings gear opens the same sheet; click-through Settings sections.
+run "$BIN" --snap "$OUT_DIR/gui-settings-gear.png" --scene idle \
+  --script gui/scripts/gear-settings.json --at 0.6 --settle
+file "$OUT_DIR/gui-settings-gear.png"
+for section in share quick advanced; do
+  run "$BIN" --snap "$OUT_DIR/gui-settings-$section.png" --scene settings \
+    --script "gui/scripts/settings-$section.json" --at 0.6 --settle
+  file "$OUT_DIR/gui-settings-$section.png"
+done
