@@ -18,7 +18,7 @@ One command shares a folder with every nearby screen:
 
 ## Platform targets
 
-- **Immediate:** macOS (Apple Silicon first), native single binary, CLI only.
+- **Immediate:** macOS (Apple Silicon first), native desktop app in a drag-to-Applications DMG plus a separate CLI archive.
 - **Architecture:** cross-platform Rust (`web` server is OS-independent; Quick Share engine is
   `asulwer/rquickshare`'s `rqs_lib`, which has Windows/Linux/macOS support). CI builds for
   macOS, Linux and Windows; Windows/Linux are best-effort until tested.
@@ -135,12 +135,12 @@ definitions):
   14 px gap) then the compact 24 px mark + `lanslice` wordmark. The rest of the header
   vertically centres the three tabs — `Send files` (default), `Share link`, and
   `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
-  `Quick Share on`, `Idle`), Settings gear (36 px icon button, key
+  `Quick Share on`, hidden when idle), Settings button (36 px high, key
   `settings-button`, all platforms), and guide `?`, with 24 px trailing
   padding. Close closes the window, minimize minimizes it, and maximize enters
   full screen on macOS (restoring/full-screen toggling) or toggles zoom
   elsewhere. On macOS, Settings is also in the application menu as `Settings…`
-  with `⌘,`; the in-window gear opens the same sheet everywhere. Active tab
+  with `⌘,`; the in-window button opens the same sheet everywhere. Active tab
   owns the main surface; no permanent settings card, hero, or footer. Settings
   and onboarding are modal overlays over a themed scrim with focus trapping.
   The Send dropzone uses a warm accent-tinted hover fill, not the
@@ -230,8 +230,8 @@ definitions):
   `gui-settings.json` at the platform config path
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
-  `%APPDATA%\lanslice\gui-settings.json` on Windows). Changes apply on the next
-  start; an `Applies next start` chip shows while sharing.
+  `%APPDATA%\lanslice\gui-settings.json` on Windows). Appearance updates immediately. Receive changes apply when Settings closes.
+  Link changes apply the next time sharing starts. The folder shortcut opens Share link directly.
 - **Onboarding**: first-run four-step guided overlay when persisted
   `GuiSettings.onboarded` is `false` (default `false`); step 2 can choose the
   shared folder. Skip/Esc/completion sets `onboarded = true`; replaying from `?`
@@ -263,7 +263,7 @@ definitions):
   `trusted`, `incoming`, `midnight`, `ocean` — rendered with `--snap`/`--tree`
   and `--scene <id>`; `gui/scripts/verify.sh` captures all ten plus tall
   variants, hover states, a Settings `device-name` smoke script (Quick Share
-  tab), the Settings menu dispatch, header gear dispatch, and Share link /
+  tab), the Settings menu dispatch, header Settings button dispatch, and Share link /
   Quick Share / Advanced section-tab snapshots. Snapshot checks and visual
   inspection pass on macOS.
 - Packaging: `gui/scripts/bundle-macos.sh` + `gui/rune.toml` (also usable with
