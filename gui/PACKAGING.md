@@ -1,6 +1,6 @@
 # Packaging `lanslice-gui` as a macOS `.app`
 
-## 1. Build and open (implemented)
+## 1. Build and open
 
 From the repo root:
 
@@ -10,7 +10,16 @@ bash gui/scripts/bundle-macos.sh --no-open  # build only
 bash gui/scripts/bundle-macos.sh --debug    # unoptimized debug build
 ```
 
-The script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
+To package a drag-to-Applications DMG (release build, does not open the app):
+
+```sh
+bash gui/scripts/package-macos.sh              # build release app, then create dist/Lanslice-<version>-<arch>.dmg
+bash gui/scripts/package-macos.sh --skip-build # reuse existing dist/Lanslice.app as-is
+```
+
+`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`). `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
+
+The bundle script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
 into `gui/icon.icns` when the icns is missing or older than the SVG (the
 generated icns is checked in), writes the bundle, ad-hoc signs it with
 `codesign --force --deep --sign -`, registers it with LaunchServices, and
@@ -63,11 +72,13 @@ dist/Lanslice.app/Contents/
   enabled on macOS.
 - `NSHumanReadableCopyright`
 
-For distribution, sign with a `Developer ID Application` identity using
-hardened runtime and a secure timestamp, then notarize and staple. Those steps
-are not automated yet; the local script only does ad-hoc signing, so another
-Mac will need right-click → Open (or `xattr -dr com.apple.quarantine`) unless a
-notarized release bundle is produced.
+The local scripts only do ad-hoc signing (`codesign --force --deep --sign -`).
+That is fine for local development on this Mac, but it is not a trusted
+distribution signature. For distribution, sign with a `Developer ID
+Application` identity using hardened runtime and a secure timestamp, then
+notarize and staple the app (and ideally the DMG). Those steps are not
+automated yet, so builds packaged here are not suitable for general
+distribution.
 
 ## 3. Logo and icon
 
@@ -104,7 +115,7 @@ plus Light/Dark/Automatic mode need no file; the custom file's path and JSON
 format (optional `name`, `base`, `light`/`dark` sections each with `colors`) are
 in the tooltip on the Custom tile and Create/Reload button. The default
 received-files folder is `~/Downloads/Lanslice`, created and rechecked at app
-startup. Settings is reachable from the in-window header gear on every
+startup. Settings is reachable from the in-window header Settings button on every
 platform and, on macOS, from the app menu (bold **Lanslice** menu) as
 **Settings…** (`⌘,`) directly under About; its click-through tabs are
 **Appearance**, **Share link**, **Quick Share**, and **Advanced** (port and
@@ -113,12 +124,15 @@ checkable **Receive via Quick Share**, **Trusted Networks** (Add Current
 Network / Manage / entries), **Open Received Files Folder**, and **Choose
 Received Files Folder…**. The header shows self-drawn circular window controls
 (close, minimize, zoom/full screen), the logo/tabs, and the status chip,
-Settings gear, and guide `?` on the right.
+Settings button, and guide `?` on the right.
 
 ## 5. Limitations
 
-- Local script uses ad-hoc signing; notarization/DMG creation are not yet
-  automated and `release.yml` still ships only CLI binaries.
+- Local scripts use ad-hoc signing and are not notarized. `package-macos.sh`
+  creates a DMG, but Developer ID signing, hardened runtime, notarization, and
+  stapling are not automated.
+  Another Mac will treat the app as untrusted, so a notarized build is required
+  before distributing it.
 - Finder / Explorer context-menu integration (see `../ROADMAP.md`) requires a
   real signed Finder/Share extension or Windows/Linux shell extension and is
   not part of this bundle yet.

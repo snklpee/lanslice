@@ -42,10 +42,10 @@ draggable across its full width, and uses self-drawn circular window controls
 tooltips) at the leading edge so they stay perfectly round in the band. Next
 are the compact `lanslice` logo, the three tabs — **Send files** (default),
 **Share link**, and **Activity** — and on the right the status chip and guide
-`?` button and Settings gear. On macOS, **Settings…** (`⌘,`) is also in the
-app menu (**Lanslice ▸ Settings…**); the in-window gear opens the same sheet on
+`?` button and Settings button. On macOS, **Settings…** (`⌘,`) is also in the
+app menu (**Lanslice ▸ Settings…**); the in-window button opens the same sheet on
 every platform. The status chip shows `Approve transfer` (incoming request),
-`Sharing`, `Sending`, `Quick Share on`, or `Idle`. There is no permanent
+`Sharing`, `Sending`, or `Quick Share on`. It disappears when idle. There is no permanent
 settings card or hero; the active tab owns the window, and Settings, the guide,
 and incoming-transfer approval open as modal overlays over a scrim.
 
@@ -160,11 +160,11 @@ always starts at step 1 and shows **Done** on the final step.
 
 ### Settings sheet
 
-Click the header gear (or choose **Lanslice ▸ Settings…** on macOS, or press
+Click the header Settings button (or choose **Lanslice ▸ Settings…** on macOS, or press
 ⌘,). It opens a centred modal sheet with a click-through tab strip — not one
 long scroll — and a **Done** footer. Receive settings update when Settings
-closes; while sharing, the sheet shows an `Applies next start` chip for
-share-link settings. Tabs:
+closes. Link changes take effect next time you start sharing. **Change in Settings**
+opens **Share link** directly. Tabs:
 
 - **Appearance:** **Mode** segments **Light**, **Dark**, and **Automatic**
   (follows the system appearance), plus **Theme** tiles **Cream** (warm),
@@ -201,7 +201,7 @@ builds, use `Ctrl` in place of `⌘`.
 
 | Action | Shortcut | Where |
 | --- | --- | --- |
-| Open Settings | `⌘,` / header gear | Header gear on every platform; macOS also has `Lanslice ▸ Settings…` |
+| Open Settings | `⌘,` / header Settings button | Header Settings button on every platform; macOS also has `Lanslice ▸ Settings…` |
 | Open the guide | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | Add files | `⌘O` | Send files, when not transferring and below 200 files |
 | Find nearby devices | `⌘D` | Send files, with staged files and Quick Share available |
@@ -327,7 +327,7 @@ bash gui/scripts/verify.sh /tmp/lanslice-gui-snapshots
 size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, `settings`,
 `trusted`, and `incoming`, runs `gui/scripts/smoke.json` (switches to Quick
 Share and focuses the `device-name` field) against the `settings` scene, plus
-hover, drag-hover, menu-dispatch, header-gear Settings, and Share link / Quick
+hover, drag-hover, menu-dispatch, header Settings, and Share link / Quick
 Share / Advanced section-tab snapshots. All scenes render and were inspected on
 macOS.
 
@@ -343,6 +343,5 @@ plans are in [`../ROADMAP.md`](../ROADMAP.md).
 - Headless snapshots render deterministic scenes in memory and do not exercise
   a real window, native file/folder dialogs, drag-and-drop from Finder, or live
   network activity.
-- `gui/scripts/bundle-macos.sh` builds an ad-hoc signed local `.app`; CI
-  release packaging/notarisation is still a follow-up step, and `release.yml`
-  still ships only the CLI binaries.
+- `bash gui/scripts/package-macos.sh` builds a drag-to-Applications DMG.
+  The app is ad-hoc signed. Downloaded builds may be blocked by Gatekeeper.
