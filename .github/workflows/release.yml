@@ -19,9 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -38,38 +38,80 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --locked -p lanslice --target ${{ matrix.target }}
 
-      - name: Package (unix)
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # Non-macOS builds enable rqs_lib's experimental BLE feature. On
+          # Linux that pulls bluer -> dbus -> libdbus-sys, which needs
+          # pkg-config and libdbus-1 headers at build time. Rune dlopens its
+          # X11/Wayland/Vulkan libraries at runtime, so no extra -dev
+          # packages are needed to compile the GUI.
+          sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+
+      - name: Build CLI
+        run: cargo build --release --locked -p lanslice --target ${{ matrix.target }}
+
+      - name: Build portable GUI (Linux/Windows)
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked -p lanslice-gui --target ${{ matrix.target }}
+
+      - name: Package Unix binaries
         if: runner.os != 'Windows'
         run: |
-          set -eu
-          name="lanslice-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          cp README.md THIRD_PARTY.md LICENSE "dist/$name/"
-          cp "target/${{ matrix.target }}/release/lanslice" "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          shasum -a 256 "dist/$name.tar.gz" > "dist/$name.tar.gz.sha256"
+          set -euo pipefail
+          name="lanslice-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
+          stage="$RUNNER_TEMP/lanslice-package/$name"
+          mkdir -p "$stage" dist
+          cp README.md THIRD_PARTY.md LICENSE "$stage/"
+          cp "target/${{ matrix.target }}/release/lanslice" "$stage/"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp "target/${{ matrix.target }}/release/lanslice-gui" "$stage/"
+          fi
+          tar -C "$(dirname "$stage")" -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 
-      - name: Package (windows)
+      - name: Package CLI and GUI (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "lanslice-$env:GITHUB_REF_NAME-${{ matrix.target }}"
-          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
-          Copy-Item README.md, THIRD_PARTY.md, LICENSE -Destination "dist/$name/"
-          Copy-Item "target/${{ matrix.target }}/release/lanslice.exe" -Destination "dist/$name/"
-          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          $ref = $env:GITHUB_REF_NAME.Replace('/', '-')
+          $name = "lanslice-$ref-${{ matrix.target }}"
+          $stage = Join-Path $env:RUNNER_TEMP "lanslice-package/$name"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item README.md, THIRD_PARTY.md, LICENSE -Destination $stage
+          Copy-Item "target/${{ matrix.target }}/release/lanslice.exe" -Destination $stage
+          Copy-Item "target/${{ matrix.target }}/release/lanslice-gui.exe" -Destination $stage
+          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
           (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash | Out-File "dist/$name.zip.sha256"
+
+      - name: Package GUI DMG (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          bash gui/scripts/package-macos.sh
+          cd dist
+          for dmg in *.dmg; do
+            shasum -a 256 "$dmg" > "$dmg.sha256"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.dmg
+            dist/*.dmg.sha256
           if-no-files-found: error
 
   publish:
     needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
