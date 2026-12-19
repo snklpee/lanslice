@@ -131,6 +131,6 @@ blocking local sharing.
 ## Other follow-ups
 
 - Verify Quick Share send/receive against physical Android phones.
-- Signed/notarized macOS release bundle and DMG, plus Windows/Linux packaging.
+- Developer ID signing and notarization for the macOS DMG, plus native Windows and Linux installers.
 - Larger, hardware-tested throughput work on the Quick Share transport
   (chunking, zero-copy framing) once a phone is available to measure it.

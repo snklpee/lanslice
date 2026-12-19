@@ -48,6 +48,25 @@ the gap `lanslice` fills.
 
 ## Install
 
+### macOS 13 or later
+
+Open the Lanslice DMG for your Mac (`arm64` for Apple silicon or `x86_64` for Intel).
+Drag **Lanslice** onto **Applications**, eject the disk image, then launch
+**Lanslice** from Applications. Allow Local Network access for nearby devices.
+
+To make the DMG from this checkout with Rust, Xcode command line tools and
+`protoc` installed, run `bash gui/scripts/package-macos.sh`. Find it in `dist/`.
+The app is ad-hoc signed. Gatekeeper may block downloaded copies because
+these builds are not notarized. See the [packaging guide](gui/PACKAGING.md).
+
+### Windows and Linux
+
+Extract the Windows ZIP and run `lanslice-gui.exe`, or unpack the Linux
+tarball and run `./lanslice-gui` from the extracted directory. Both release
+archives also include the CLI. These desktop builds are experimental.
+
+### Build the CLI
+
 Requires Rust 1.85+ and `protoc` (for the Quick Share protobuf definitions).
 
 ```sh
@@ -64,7 +83,7 @@ cargo build --release
 cargo install --path .
 ```
 
-The binary has no runtime dependencies on macOS, Linux, or Windows.
+Linux builds with Bluetooth support require D-Bus. Install `pkg-config` and `libdbus-1-dev` on Ubuntu before building.
 
 ## Usage
 
@@ -141,7 +160,7 @@ with [Rune](https://github.com/anomalyco/rune) (MIT; see
 What it does:
 
 - **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
-  with a header status chip, Settings gear, and guide `?` button. On macOS,
+  with a header status chip, Settings button, and guide `?` button. On macOS,
   **Settings…** (`⌘,`) is also in the app menu.
 - **Always-on Quick Share receiving** — while Lanslice is open with Quick Share
   enabled, the Mac stays visible to Android devices on the same network. The
@@ -183,7 +202,7 @@ What it does:
   [`gui/theme.example.json`](gui/theme.example.json). Explicit Light/Dark modes
   and Automatic mode also match native menus and dialogs.
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
-  from `?` or ⌘?) and a Settings sheet opened from the header gear on every
+  from `?` or ⌘?) and a Settings sheet opened from the header Settings button on every
   platform (and `Lanslice ▸ Settings…` on macOS). Click-through tabs split it
   into **Appearance**, **Share link**, **Quick Share**, and **Advanced** (port
   and upload limit live under Advanced). Settings save automatically; receive

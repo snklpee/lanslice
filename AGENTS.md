@@ -1,0 +1,62 @@
+# Agent guide
+
+`lanslice` shares one local folder over a token-scoped LAN web server (QR link) and native Android Quick Share (mDNS/TCP/QR on macOS; experimental BLE only on Linux/Windows). Rust workspace: root `lanslice` crate plus optional Rune desktop GUI in `gui/`.
+
+## Repo map
+
+- `src/` — CLI and backend library: `web/` (Axum router, path validation, uploads/downloads), `session.rs` (share lifecycle), `quick.rs` (Quick Share receive/send, approval policy), `net.rs`, `stats.rs`, `qr.rs`, `cli.rs`, `app.rs`.
+- `web/` — vanilla static frontend embedded in the binary (`index.html`, `assets/app.css`, `assets/app.js`, fonts, `favicon.svg`). No build step.
+- `gui/` — Rune desktop app (`lanslice-gui`): `src/main.rs` (app/scenes/events), `backend.rs` (Tokio runtime, receiver, share session, stats), `settings.rs`, `theme.rs`, `ui*.rs`. `gui/scripts/` holds bundle/package/verify scripts and snapshot input scripts. `gui/README.md` and `gui/REDESIGN.md` document UX; `gui/PACKAGING.md` covers macOS bundles/DMG.
+- `tests/` — integration tests (`web_api.rs`, `session.rs`); most units live in `#[cfg(test)]` modules.
+- `SPEC.md` — authoritative product/API/UX contract; `README.md` user docs; `ROADMAP.md` future work; `THIRD_PARTY.md` attribution/licences.
+- `.github/workflows/` — CI (`ci.yml`) and desktop and CLI release (`release.yml`). `dist/` and `target/` are ignored build outputs.
+
+## Build and test
+
+Prerequisites: Rust 1.85+, `protoc` in `PATH` (or `/opt/homebrew/bin/protoc`), and network access on the first build for pinned `rqs_lib` and Rune git dependencies.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked -p lanslice --all-targets -- -D warnings
+cargo test --locked -p lanslice --all-targets
+
+cargo check --locked -p lanslice-gui
+cargo clippy --locked -p lanslice-gui --all-targets -- -D warnings
+cargo test --locked -p lanslice-gui
+```
+
+Use a manual Release workflow run for package testing. Only a pushed `v*` tag publishes a release. macOS jobs produce separate CLI archives and DMGs. Windows and Linux package both binaries together. Check each archive and its SHA-256 before distribution.
+
+Release CLI: `cargo build --release` → `target/release/lanslice`.
+
+macOS app:
+
+```sh
+bash gui/scripts/bundle-macos.sh --no-open   # dist/Lanslice.app, ad-hoc signed; build only
+bash gui/scripts/package-macos.sh          # release build + dist/Lanslice-<version>-<arch>.dmg
+```
+
+## Security invariants (do not weaken)
+
+- Every web route lives under `/s/<token>/` (22 base64url chars from 16 random bytes). Requests without the exact token get 404; the QR/URL is effectively the password. Plain HTTP on a trusted LAN only — no TLS, no cloud/account, no external requests.
+- Expose only the chosen directory. Server-side path validation must reject traversal, absolute paths, backslashes, control chars, invalid/Windows-reserved names, `.lanslice-*` reserved names, symlinks, and special files. Dotfiles stay hidden unless `--include-hidden`; symlinks and reserved names are never served even then.
+- Uploads are streamed raw-body `PUT`s and never overwrite: collisions become `name (1).ext`. Enforce upload size limits and read-only mode (`--read-only` disables browser uploads and Quick Share receive).
+- Keep response headers intact: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, `no-store`, and the strict self-only CSP. Web assets must stay inline-script/style free with zero external requests; never build DOM from server strings with `innerHTML`.
+- Quick Share incoming transfers are never auto-accepted by default: queue an approval showing sender, files, size, and PIN. Auto-accept is allowed only when the current IPv4 network matches the persisted `trusted_networks` CIDR list. Never persist `--yes` semantics as a GUI default.
+- Do not silently add web-access token or approval bypasses, and keep `tests/web_api.rs` coverage for token gating, traversal/symlink denial, upload rename/limit/read-only, range downloads, and headers.
+- On macOS `rqs_lib` must stay without the `experimental` BLE feature (mDNS/TCP/QR only) so CoreBluetooth cannot block startup; only non-macOS enables it. Keep `NSLocalNetworkUsageDescription` in the bundle.
+- macOS packaging is ad-hoc signed only; never claim notarization/hardened-runtime distribution readiness.
+
+## GUI smoke checks
+
+Use the debug binary for snapshots. Release builds can ignore Rune tooling flags and open a real window with networking enabled.
+
+```sh
+cargo build -p lanslice-gui
+bash gui/scripts/verify.sh   # expects target/debug/lanslice-gui; default output under $TMPDIR
+./target/debug/lanslice-gui --list-scenes
+cargo run -p lanslice-gui -- --snap out.png --scene idle --at 0.6 --settle
+cargo run -p lanslice-gui -- --tree out.json --scene settings --at 0.6 --settle
+```
+
+`verify.sh` renders all ten scenes (`idle`, `send`, `sharing`, `activity`, `onboarding`, `settings`, `trusted`, `incoming`, `midnight`, `ocean`) as PNG + accessibility tree, tall variants, `gui/scripts/smoke.json` (Quick Share tab + focus `device-name`), hover/drag-hover states, menu, header and folder Settings dispatch, and Settings section tabs. Headless snapshots do not cover real windows, native file dialogs, Finder drag-and-drop, or live device transfers. Verify GUI changes on macOS; Linux/Windows are untested, and real Android Quick Share transfers still need hardware validation.
