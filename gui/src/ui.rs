@@ -628,8 +628,8 @@ fn tabs(s: &State, t: &Palette) -> El {
         ))
 }
 
-fn header_status(s: &State, t: &Palette) -> El {
-    if !s.quick_state.incoming.is_empty() {
+fn header_status(s: &State, t: &Palette) -> Option<El> {
+    let status = if !s.quick_state.incoming.is_empty() {
         chip("Approve transfer", t.amber, t.amber_soft, Some(t.amber))
     } else if s.sharing.is_some() {
         chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
@@ -638,36 +638,9 @@ fn header_status(s: &State, t: &Palette) -> El {
     } else if s.quick.is_some() || s.quick_state.available {
         chip("Quick Share on", t.amber, t.amber_soft, Some(t.amber))
     } else {
-        chip("Idle", t.muted, t.row_bg, Some(t.muted.alpha(0.55)))
-    }
-}
-
-fn sliders_icon(t: &Palette) -> El {
-    let slider = |knob_x: f32| {
-        el().w(16.0)
-            .h(4.0)
-            .a11y_hidden()
-            .child(
-                el().absolute(0.0, 1.25)
-                    .w(16.0)
-                    .h(1.5)
-                    .radius(0.75)
-                    .fill(t.text),
-            )
-            .child(
-                el().absolute(knob_x, 0.0)
-                    .size(4.0, 4.0)
-                    .radius(2.0)
-                    .fill(t.text),
-            )
+        return None;
     };
-    col()
-        .gap(3.0)
-        .items_center()
-        .a11y_hidden()
-        .child(slider(2.0))
-        .child(slider(10.0))
-        .child(slider(5.0))
+    Some(status)
 }
 
 const HEADER_HEIGHT: f32 = 44.0;
@@ -777,10 +750,16 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
         24.0
     };
     let height = insets.height.max(HEADER_HEIGHT);
-    // Settings is reachable from the in-window gear on every platform, and
-    // from the app menu (⌘,) on macOS as well.
-    let gear = with_help(
-        icon_button("settings-button", "Settings", t, open_settings).child(sliders_icon(t)),
+    let settings = with_help(
+        button(
+            t,
+            "settings-button",
+            "Settings",
+            Btn::Secondary,
+            true,
+            36.0,
+            |s, _| open_settings(s),
+        ),
         "Settings",
         Some(Key::Comma),
     );
@@ -790,15 +769,16 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
         "Quick guide",
         Some(Key::Question),
     );
-    let actions = row()
+    let mut actions = row()
         .grow(1.0)
         .min_w(0.0)
         .items_center()
         .justify_end()
-        .gap(8.0)
-        .child(header_status(s, t))
-        .child(gear)
-        .child(guide);
+        .gap(8.0);
+    if let Some(status) = header_status(s, t) {
+        actions = actions.child(status);
+    }
+    let actions = actions.child(settings).child(guide);
 
     let mut left = row().grow(1.0).min_w(0.0).items_center().gap(14.0);
     if let Some(controls) = controls {

@@ -9,9 +9,9 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 - **Header (44 high):**
   - Left: circular window controls then the compact logo mark (24×24, the canonical `web/assets/favicon.svg` rendered as an image, keyed `brand-logo`) + `lanslice` wordmark (17 pt / 800), vertically centred with the tabs. It must match the web brand and the Dock/Cmd+Tab icon; no hand-drawn approximation.
   - Centre: tab list `Send files` (default), `Share link`, `Activity`, 44 high. Active tab uses orange underline and ink text.
-  - Right: status chip, Settings gear (36×36 icon button, key `settings-button`, focusable with accessible label `Settings` and tooltip `Settings (⌘,)`), and guide `?` icon (36×36, focusable with accessible label). The gear is present in the header on every platform, including macOS; macOS also exposes **Settings…** (`⌘,`) in the application menu (after About).
+  - Right: status chip, Settings button (36 px high, key `settings-button`, focusable with accessible label `Settings` and tooltip `Settings (⌘,)`), and guide `?` icon (36×36, focusable with accessible label). The button is present in the header on every platform, including macOS; macOS also exposes **Settings…** (`⌘,`) in the application menu (after About).
   - The header's bottom hairline separates it from the tab body; drag hover / overlays never shift the header.
-- **Status chip priority:** `Approve transfer` (amber, an inbound Quick Share request is waiting) → `Sharing` (green, link active) → `Sending` (orange, outbound Quick Share transfer active without a link) → `Quick Share on` (amber, always-on receiver/send-only engine active without a link) → `Idle` (gray, no engine).
+- **Status chip priority:** `Approve transfer` (amber, an inbound Quick Share request is waiting) → `Sharing` (green, link active) → `Sending` (orange, outbound Quick Share transfer active without a link) → `Quick Share on` (amber, always-on receiver/send-only engine active without a link). Hide the chip when idle.
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
 - **Overlays:** Settings sheet, Onboarding overlay, and Incoming Quick Share approval cover the header and content with the theme's ink scrim (42% light themes, 62% dark themes); focus is trapped until closed. Approval is always topmost if it arrives while Settings or onboarding is open.
 - **Native menus (macOS):** `Lanslice ▸ Settings…` (`⌘,`); top-level `Receiving` menu with `Review Incoming Transfer…` (`⇧⌘A`, enabled only when pending), checkable `Receive via Quick Share`, `Trusted Networks` submenu (`Add Current Network` when the live subnet is not yet trusted, `Manage Trusted Networks… (N)`, checked disabled entries for each trusted CIDR), separator, `Open Received Files Folder`, and `Choose Received Files Folder…`.
@@ -68,7 +68,7 @@ The only place for browser/QR folder sharing. The folder comes from Settings or 
 
 - **Idle:** one folder card: label `Folder`, folder name, display path (`~` shortened), ghost `Change in Settings`; body: when Quick Share is enabled, `Quick Share receive stays on while Lanslice is open, saving incoming files here. Start to show a browser QR code and link.`; primary `Start sharing` (busy `Starting…`). If no folder is configured, show `No folder selected` / `Choose a folder in Settings.` and primary `Open Settings` instead of Start. If Quick Share is off, body `Start to show a QR code and link for this folder. Quick Share receive is off in Settings.`
 - **Starting:** folder card with disabled `Starting…`; status line `Opening your link…`. Failure shows the backend message in an inline alert and returns to idle.
-- **Active:** header status `Sharing`; folder card shows active folder, name/path, chip `Sharing`, and primary `Stop sharing` (busy `Stopping…`). Controls for settings changes remain in Settings and apply next start.
+- **Active:** header status `Sharing`; folder card shows active folder, name/path and primary `Stop sharing` (busy `Stopping…`). Controls for settings changes remain in Settings and apply next start.
 - **Active body:**
   - **QR card (left):** 188 QR image, heading `Scan to open`, body `Scan with any phone camera to browse, download and upload.`; URL in a monospace field; buttons `Copy link` (primary) and `Open in browser` (secondary). Copy success shows inline `Link copied` for 2 s (announced in a live region).
   - **Link status card (right):** rows `via {iface} · {ip} · port {port}` (omit `via …` when loopback); chip `Browser + Quick Share` or `Browser only`; `Read-only` amber chip when applicable. Quick Share copy:
@@ -86,7 +86,7 @@ Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `In
 
 ## 4. Settings sheet
 
-Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Persistent note under header: `Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.` While sharing, also show chip `Applies next start`.
+Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Settings save automatically. Show receive and link timing only in relevant sections. The folder shortcut opens Share link directly.
 
 **Navigation:** a click-through tab strip (`settings-tabs`, role `tablist`, label `Settings sections`) under the persistent note with role `tab` controls `Appearance` (`settings-tab-appearance`), `Share link` (`settings-tab-share`), `Quick Share` (`settings-tab-quick`), and `Advanced` (`settings-tab-advanced`). The active tab uses the accent-soft fill and accent-dark text; only the selected section body renders, making the sheet compact (no single long scroll). Selecting a tab keeps the sheet open and updates `State.settings_section`; sections reset to Appearance in snapshot scenes. A11y: tabs report selected state, are focusable, and activate on Return/click.
 
@@ -159,12 +159,12 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 | Control | Tooltip copy | Shortcut | Where shown |
 | --- | --- | --- | --- |
-| Settings gear (all platforms) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
+| Settings button (all platforms) | `Settings (⌘,)` | `⌘,` | Header, all tabs |
 | Theme mode segments | `Always use the light appearance` / `Always use the dark appearance` / `Follow the system appearance` | — | Settings, Appearance |
 | `Accept files` / `Decline` (incoming approval) | `Save these files to your received-files folder` / `Decline this transfer` | — | Incoming approval dialog |
 | `Add current network` | `Auto-accept incoming Quick Share files while connected to this network` | — | Settings, Trusted networks |
 | `Remove` trusted network | `Stop auto-accepting transfers on this network` | — | Settings, Trusted networks |
-| `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet as the header gear, dismissing the guide first if it is open |
+| `Settings…` (macOS) | Native app-menu item with key equivalent `⌘,` (no tooltip) | `⌘,` | macOS menu bar, all tabs; opens the same sheet as the header Settings button, dismissing the guide first if it is open |
 | Guide `?` | `Quick guide (⌘?)` | `⌘?` (`Cmd+Shift+/`) | Header, all tabs |
 | `Port` field | `Leave blank for a random free port` | — | Settings, Advanced |
 | `Upload limit per file` field | `Per-file limit, e.g. 500MB or 4GiB. Leave blank for unlimited.` | — | Settings, Advanced |
@@ -192,7 +192,7 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 **Shortcut resolution rules**
 
-- `⌘,` opens Settings from the header gear on every platform or from the macOS app menu item; `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
+- `⌘,` opens Settings from the header Settings button on every platform or from the macOS app menu item; `⌘?` opens the guide (also accepts `Cmd+Shift+/`); `Esc` closes Settings or Onboarding (`Esc` in Onboarding equals `Skip`) and cancels `Confirm reset`; otherwise `Esc` is a no-op.
 - While Settings or Onboarding is open, only `Esc`, dialog buttons, and standard Enter/click activation work; page shortcuts are suppressed.
 - `⌘↩` activates the visible primary action: **Send** on Send files only when a valid selection exists (≥1 staged file, a selected device, no active/pending transfer); otherwise **Start sharing / Stop sharing** on Share link. It is a no-op when that primary is disabled (including Send files without a valid selection) or on Activity; it never triggers a hidden action from another tab.
 - `⌘O` works only on Send files when not transferring and below 200 files. `⌘D` works only on Send files when ≥1 file exists, Quick Share is available, and no transfer is active; it starts the send-only engine if needed.
@@ -221,14 +221,14 @@ All control tooltips use Rune `.help("<text>")`; build them through one helper �
 
 ## 10. Headless snapshot scenes
 
-`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all ten, plus scripts that click the header Settings gear and each Settings section tab.
+`--list-scenes` returns exactly these ids in this order; all render deterministically at 1080×820 with no real dialogs, network, or timers. Update `verify.sh` to capture all ten, plus scripts that click the header Settings button and each Settings section tab.
 
-- **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads/Lanslice`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on, no trusted networks; no share, no send engine, no overlay; header `Idle`.
+- **`idle`:** `Send files` tab empty dropzone; `onboarded = true`; defaults `folder = ~/Downloads/Lanslice`, empty device name/port/limit, Read-only off, hidden files off, Quick Share on, no trusted networks; no share, no send engine, no overlay; no status chip.
 - **`send`:** `Send files` tab with staged `invoice-2026-12.pdf` (254,812 B) and `archive.zip` (18,642,944 B); devices `Pixel 9` (`LAN`, selected) and `Pixel 7a` (`QR`); discovery stopped, send-only engine active, no transfer; `Send 2 files (18.9 MB)` enabled; header `Quick Share on`.
 - **`sharing`:** `Share link` tab active with demo folder `~/Downloads/Lanslice` (`Lanslice`), URL `http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/`, IP `192.168.1.24`, iface `en0`, port `45120`, `quick_ready = true`, Read-only off, browser QR settled, copy status empty, and the six demo folder items (4 files, 2 folders); header `Sharing`.
 - **`activity`:** `Activity` tab with populated analytics: 12 completed files, 248.6 MB, active Quick Share send to `Pixel 9` at `18.2 MB/s` with ETA `1s`, active transfer time 18.0 s, average `13.8 MB/s`, peak observed `22.4 MB/s`, files/sec `0.67 files/s` (12 ≥ 10), 1 active transfer; directions Browser upload 5 / 82.4 MB, Browser download 2 / 34.1 MB, Quick Share send 3 / 96.0 MB, Quick Share receive 2 / 36.1 MB; 60 deterministic chart bars peaking at 22.4 MB/s; 9 history rows matching the direction totals (5 Browser upload with filenames, 2 Browser download with filenames, 1 Quick Share send · Pixel 9, 1 Quick Share receive · Pixel 7a), newest first; active link share behind it, header `Sharing`.
 - **`onboarding`:** onboarding overlay at Step 1 (`Send files`) over the empty `Send files` tab; `onboarded = false`; no share; header and tabs dimmed/inert behind scrim.
-- **`settings`:** Settings sheet open over the `sharing` scene on the **Appearance** tab; `onboarded = true`; default settings fields as in `idle` (`theme = cream`, `theme_mode = light`); sheet shows the `Applies next start` chip; header/status dimmed behind scrim.
+- **`settings`:** Settings sheet open over the `sharing` scene on the **Appearance** tab; `onboarded = true`; default settings fields as in `idle` (`theme = cream`, `theme_mode = light`); header/status dimmed behind scrim.
 - **`trusted`:** the `settings` scene on the **Quick Share** tab with `trusted_networks = ["192.168.0.0/24"]` so Settings shows a trusted network row and remove button.
 - **`incoming`:** `idle` scene plus an inbound request from `Pixel 9` with three files (`IMG_2041.HEIC`, `trip-notes.md`, `boarding-pass.pdf`), total `18.6 MB`, PIN `4821`; approval dialog topmost, header chip `Approve transfer`.
 - **`midnight`:** `activity` scene with Cream family + dark mode (`theme = cream`, `theme_mode = dark`); Midnight warm dark palette, window controls still circular.

@@ -286,15 +286,13 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         "Close settings",
         Some(Key::Esc),
     );
-    let mut head = row()
+    let head = row()
         .w_full()
         .items_center()
         .gap(10.0)
-        .child(text("Settings").font(sans(20.0, 800.0)).color(t.text));
-    if s.sharing.is_some() {
-        head = head.child(chip("Applies next start", t.amber, t.amber_soft, None));
-    }
-    head = head.child(el().grow(1.0)).child(close);
+        .child(text("Settings").font(sans(20.0, 800.0)).color(t.text))
+        .child(el().grow(1.0))
+        .child(close);
 
     let tabs = row()
         .key("settings-tabs")
@@ -656,14 +654,26 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         SettingsSection::QuickShare => quick_section,
         SettingsSection::Advanced => advanced_section,
     };
-    let body = col()
+    let timing = match s.settings_section {
+        SettingsSection::ShareLink if s.sharing.is_some() =>
+            Some("Changes to the current link apply the next time you start sharing. Quick Share receive updates when you close Settings."),
+        SettingsSection::ShareLink | SettingsSection::QuickShare =>
+            Some("Quick Share receive updates when you close Settings."),
+        SettingsSection::Advanced if s.sharing.is_some() =>
+            Some("Changes apply the next time you start sharing."),
+        _ => None,
+    };
+    let mut body = col()
         .key("settings-body")
         .w_full()
         .max_h(body_max)
         .min_h(0.0)
         .gap(16.0)
-        .scroll(ScrollSpec::default())
-        .child(body_content);
+        .scroll(ScrollSpec::default());
+    if let Some(timing) = timing {
+        body = body.child(text(timing).font(sans(12.0, 500.0)).color(t.muted).wrap());
+    }
+    let body = body.child(body_content);
 
     let footer = row().w_full().justify_end().items_center().child(button(
         t,
@@ -689,12 +699,6 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         .drop_shadow(0.0, 18.0, 48.0, t.modal_shadow())
         .modal(true, |s: &mut State| close_settings(s))
         .child(head)
-        .child(
-            text("Changes save automatically. Receive settings update when you close Settings; share-link changes apply next start.")
-                .font(sans(12.0, 500.0))
-                .color(t.muted)
-                .wrap(),
-        )
         .child(tabs)
         .child(body)
         .child(footer);

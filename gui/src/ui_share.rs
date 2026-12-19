@@ -1,7 +1,10 @@
 use lanslice::session::{FolderItem, ShareInfo};
 
 use super::*;
-use crate::{copy_link, open_browser, refresh_listing, reveal_folder, start_share, stop_share};
+use crate::{
+    copy_link, open_browser, refresh_listing, reveal_folder, select_settings_section, start_share,
+    stop_share, SettingsSection,
+};
 
 pub(super) fn share_tab(s: &State, t: &Palette, _avail_h: f32) -> El {
     let mut content = col().w_full().gap(16.0);
@@ -26,6 +29,11 @@ fn folder_badge(t: &Palette) -> El {
         .child(text("DIR").font(mono(11.0, 750.0)).color(t.accent_dark))
 }
 
+fn open_share_settings(s: &mut State, _: &mut Tx) {
+    select_settings_section(s, SettingsSection::ShareLink);
+    open_settings(s);
+}
+
 fn change_in_settings(t: &Palette) -> El {
     with_help(
         button(
@@ -35,7 +43,7 @@ fn change_in_settings(t: &Palette) -> El {
             Btn::Ghost,
             true,
             36.0,
-            |s, _| open_settings(s),
+            open_share_settings,
         ),
         "Open Settings to change the shared folder",
         None,
@@ -65,7 +73,7 @@ fn idle_folder_card(s: &State, t: &Palette) -> El {
                 Btn::Primary,
                 s.busy == Busy::Idle,
                 40.0,
-                |s, _| open_settings(s),
+                open_share_settings,
             ),
             "Open Settings",
             Some(Key::Comma),
@@ -171,7 +179,6 @@ fn active_folder_card(s: &State, t: &Palette) -> El {
     let right = row()
         .gap(8.0)
         .items_center()
-        .child(chip("Sharing", t.green_dark, t.green_soft, Some(t.green)))
         .child(change_in_settings(t))
         .child(stop);
     card(

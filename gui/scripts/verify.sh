@@ -53,7 +53,7 @@ run "$BIN" --snap "$OUT_DIR/gui-menu-settings.png" --scene idle \
   --script gui/scripts/menu-settings.json --at 0.6 --settle
 file "$OUT_DIR/gui-menu-settings.png"
 
-# Header Settings gear opens the same sheet; click-through Settings sections.
+# Header Settings button opens the same sheet; click-through Settings sections.
 run "$BIN" --snap "$OUT_DIR/gui-settings-gear.png" --scene idle \
   --script gui/scripts/gear-settings.json --at 0.6 --settle
 file "$OUT_DIR/gui-settings-gear.png"
@@ -61,4 +61,28 @@ for section in share quick advanced; do
   run "$BIN" --snap "$OUT_DIR/gui-settings-$section.png" --scene settings \
     --script "gui/scripts/settings-$section.json" --at 0.6 --settle
   file "$OUT_DIR/gui-settings-$section.png"
+done
+
+# Both global entry points open Appearance on a fresh launch.
+for script in menu-settings gear-settings; do
+  run "$BIN" --tree "$OUT_DIR/gui-$script.json" --scene idle \
+    --script "gui/scripts/$script.json" --at 0.6 --settle
+  grep -q '"key": "theme-mode-picker"' "$OUT_DIR/gui-$script.json" || {
+    echo "$script did not open Appearance" >&2
+    exit 1
+  }
+done
+
+# The folder shortcut must land directly on Share link, even in a small window.
+run "$BIN" --tree "$OUT_DIR/gui-folder-settings.json" --scene sharing \
+  --script gui/scripts/share-folder-settings.json --size 900x640 --at 0.6 --settle
+grep -q '"key": "choose-folder"' "$OUT_DIR/gui-folder-settings.json" || {
+  echo "Folder shortcut did not open Share link settings" >&2
+  exit 1
+}
+
+# Exercise the longest status label alongside the Settings button.
+for scene in incoming sharing; do
+  run "$BIN" --snap "$OUT_DIR/gui-$scene-small.png" --scene "$scene" \
+    --size 900x640 --at 0.6 --settle
 done
