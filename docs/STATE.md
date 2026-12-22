@@ -28,12 +28,20 @@
 
 ## Known gaps
 
-- Not exercised: a physical Android phone, a real logout/login or reboot, real
+- Receiving from and sending to a physical Android phone works; not exercised: a
+  real logout/login or reboot, real
   sleep/wake and Wi-Fi changes, and upgrade over an earlier installed build.
 - Not exercised live: card on a second display or over a full-screen app, and
   grouped browser uploads (unit tests only).
 - An interrupted Quick Share receive leaves its partial files in the folder
   (`rqs_lib` behaviour).
+- Receiving from a phone over Wi-Fi is limited by packet loss, not by our code
+  (measured 2026-12-22, phone and Mac on one 5 GHz router). Loopback Quick Share
+  receive reaches ~800 MB/s; Mac to phone holds ~40 MB/s; phone to Mac swings
+  between 3 and 42 MB/s because each loss makes the phone's single TCP connection
+  back off. A smaller receive window did not help. Browser test uploads, median
+  of 5: 1 connection 9.8 MB/s, 2: 16, 4: 20, 8: 23.5. Quick Share uses one
+  connection chosen by the sender, so only browser uploads could be split.
 - macOS rejects notifications from a bundle in a temporary folder; test copies
   must run from an Applications folder.
 - Linux and Windows desktop builds are unverified.
@@ -42,5 +50,6 @@
 
 ## Next action
 
-- Send a file from a physical Android phone to the installed 0.2.0-alpha.1 app, with the
-  window closed, then again after sleep/wake and after a Wi-Fi change.
+- Repeat a phone transfer with the Mac on Ethernet to see whether the router to
+  Mac Wi-Fi leg causes the loss. Then decide on parallel browser uploads.
+- Receive with the window closed, after sleep/wake and after a Wi-Fi change.
