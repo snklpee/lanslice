@@ -9,7 +9,9 @@ Share** sheet, so they can push files straight in without opening a browser.
 
 No cloud. No account. No app on the phone. Nothing leaves your local network.
 
-> Status: pre-release, `0.2.0`. The browser path is built and tested on macOS.
+> Status: pre-release, `0.2.0-alpha.1` (SemVer: patch fixes, minor compatible
+> features; pre-releases use `-alpha.N`, `-beta.N`, `-rc.N`).
+> The browser path is built and tested on macOS.
 > The Quick Share engine is integrated and its discovery has been verified on this
 > machine; end-to-end transfer with a physical Android phone still needs a real
 > device test. See [Limitations](#limitations).
@@ -57,7 +59,9 @@ Drag **Lanslice** onto **Applications**, eject the disk image, then launch
 To make the DMG from this checkout with Rust, Xcode command line tools and
 `protoc` installed, run `bash gui/scripts/package-macos.sh`. Find it in `dist/`.
 The app is ad-hoc signed. Gatekeeper may block downloaded copies because
-these builds are not notarized. See the [packaging guide](gui/PACKAGING.md).
+these builds are not notarized. Prerelease DMGs include the full version in their
+name, for example `Lanslice-0.2.0-alpha.1-arm64.dmg`. See the
+[packaging guide](gui/PACKAGING.md).
 
 ### Windows and Linux
 
@@ -236,6 +240,13 @@ share link running. Quit from the menu bar icon (**Quit Lanslice**) or press
   opens the approval dialog. Only pressing **Accept** accepts; dismissing the
   notification does nothing. Auto-accepted, received, and failed transfers also
   notify. Notifications can be turned off in Settings → **Background**.
+- **Transfer card** — a small card in the top-right corner (below the menu bar
+  on the display with the pointer) shows incoming requests with **Accept** and
+  **Decline** always visible, live progress while receiving, and **Show in
+  Finder** when files have arrived. Only an explicit Accept press accepts, and
+  Accept is ignored briefly after the card appears or changes request. One card
+  shows at a time; system notifications are still saved silently to Notification
+  Center. The card follows the Notifications setting.
 - **Start at login** — off by default. Toggle it in Settings → **Background**
   or from the menu bar icon. A login launch starts in the background without a
   window or Dock icon.

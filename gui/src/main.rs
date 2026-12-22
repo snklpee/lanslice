@@ -5,6 +5,7 @@
 //! and link, and track transfer activity.
 
 mod backend;
+mod card;
 mod notify;
 mod platform;
 mod settings;
@@ -33,6 +34,7 @@ use rune::{AppSpec, Chord, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, WakeK
 use rune::login_item::LoginItemStatus;
 
 use backend::{Backend, Command, Event};
+use card::CardAction;
 use notify::ClickAction;
 use settings::{display_path, GuiSettings};
 use tray::{AppTray, TrayAction, TrayModel};
@@ -46,6 +48,8 @@ const MAX_SEND_FILES: usize = 200;
 const POLL_MS: u64 = 350;
 /// Poll interval while the window is closed.
 const POLL_HIDDEN_MS: u64 = 1000;
+/// While the card shows progress or a result about to time out.
+const POLL_CARD_MS: u64 = 250;
 const NETWORK_CHECK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +237,11 @@ pub struct State {
     tray_tried: bool,
     notify_tracker: notify::Tracker,
     notify_asked: bool,
+    deck: card::Deck,
+    card: Option<rune::OverlayHandle<card::CardState>>,
+    /// What the card shows now; `None` while it is hidden.
+    card_shown: Option<(card::Content, usize)>,
+    card_palettes: Option<(theme::Palette, theme::Palette)>,
     keep_awake_hold: platform::KeepAwake,
     networks: Option<Vec<String>>,
     network_checked: Instant,
@@ -328,6 +337,10 @@ impl Default for State {
             tray_tried: false,
             notify_tracker: notify::Tracker::default(),
             notify_asked: false,
+            deck: card::Deck::default(),
+            card: None,
+            card_shown: None,
+            card_palettes: None,
             keep_awake_hold: platform::KeepAwake::default(),
             networks: None,
             network_checked: Instant::now(),
@@ -867,8 +880,92 @@ fn notification_clicked(s: &mut State, action: ClickAction, tx: &mut Tx) {
         ClickAction::Accept(id) => accept_incoming(s, &id),
         ClickAction::Decline(id) => reject_incoming(s, &id),
         ClickAction::Open => show_window(s),
-        ClickAction::Reveal => open_received_folder_or_window(s, tx),
+        ClickAction::Reveal(key) => {
+            let paths = s.notify_tracker.paths_for(&key);
+            reveal_received(s, &paths, tx);
+        }
     }
+}
+
+/// Select the received files, or open their folder when they have moved.
+fn reveal_received(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
+    if !platform::reveal_files(paths) {
+        open_received_folder_or_window(s, tx);
+    }
+}
+
+fn is_waiting(s: &State, request: &str) -> bool {
+    s.quick_state.incoming.iter().any(|r| r.id == request)
+}
+
+fn card_action(s: &mut State, action: CardAction, tx: &mut Tx) {
+    match action {
+        // A press can cross with the sender giving up.
+        CardAction::Accept(id) if is_waiting(s, &id) => accept_incoming(s, &id),
+        CardAction::Decline(id) if is_waiting(s, &id) => reject_incoming(s, &id),
+        CardAction::Accept(_) | CardAction::Decline(_) => {}
+        CardAction::Dismiss(subject) => s.deck.dismiss(&subject),
+        CardAction::Open => show_window(s),
+        CardAction::Reveal(subject, paths) => {
+            reveal_received(s, &paths, tx);
+            s.deck.dismiss(&subject);
+        }
+    }
+    sync_card(s);
+    tx.wake_after_key(WAKE_POLL, Duration::from_millis(POLL_CARD_MS));
+}
+
+/// The card can be drawn on this system, as far as is known.
+fn card_usable(s: &State) -> bool {
+    s.notifications && s.card.as_ref().is_some_and(|card| card.failure().is_none())
+}
+
+/// Bring the card in line with the deck.
+fn sync_card(s: &mut State) {
+    if s.app_handle().is_none() {
+        return;
+    }
+    let next = if card_usable(s) {
+        s.deck.current()
+    } else {
+        None
+    };
+    let palettes = (s.active_palette(false), s.active_palette(true));
+    let palettes_changed = s.card_palettes != Some(palettes);
+    if next == s.card_shown && !(palettes_changed && next.is_some()) {
+        return;
+    }
+    let Some(card) = &s.card else { return };
+    let was_hidden = s.card_shown.is_none();
+    match next.clone() {
+        Some((content, waiting)) => {
+            let new_stage = s
+                .card_shown
+                .as_ref()
+                .is_none_or(|(shown, _)| !shown.same_stage(&content));
+            if new_stage && content.wants_sound() {
+                platform::chime();
+            }
+            card.update(move |c, _| {
+                c.palettes = palettes;
+                if was_hidden {
+                    // Reappearing restarts the Accept guard, even for the same request.
+                    c.set(None, 0, Instant::now());
+                }
+                c.set(Some(content), waiting, Instant::now());
+            });
+            if was_hidden {
+                card.show();
+            }
+        }
+        None => {
+            card.hide();
+            // No leave event comes from a hidden card.
+            s.deck.set_hovered(false, Instant::now());
+        }
+    }
+    s.card_palettes = Some(palettes);
+    s.card_shown = next;
 }
 
 /// Create the menu bar icon once and keep its menu current.
@@ -891,16 +988,20 @@ fn sync_tray(s: &mut State) {
     }
 }
 
-/// Notifications, tray, keep-awake and network tracking. Runs on every poll,
+/// Notifications, card, tray, keep-awake and network tracking. Runs on every poll,
 /// also while the window is closed.
 fn sync_background(s: &mut State) {
+    s.deck
+        .sync(&s.quick_state.incoming, &s.stats_snapshot, Instant::now());
     let mut ops = s
         .notify_tracker
         .diff(&s.quick_state.incoming, &s.stats_snapshot);
     if !s.notifications {
         ops.retain(|op| matches!(op, notify::Op::Withdraw { .. }));
     }
-    notify::apply(&ops);
+    let card_usable = card_usable(s);
+    notify::apply(&ops, |subject| card_usable && s.deck.covers(subject));
+    sync_card(s);
 
     // Ask before the first transfer, but not on top of the first-run guide.
     if s.notifications && !s.notify_asked && !s.guide_showing() {
@@ -997,20 +1098,28 @@ pub fn remove_trusted_network(s: &mut State, idx: usize) {
 
 /// Approve an inbound Quick Share request from the GUI.
 pub fn accept_incoming(s: &mut State, id: &str) {
+    if !s.deck.answered(id, true) {
+        return;
+    }
     if let Some(backend) = &s.backend {
         backend.send(Command::IncomingAccept(id.to_string()));
     }
     s.quick_state.incoming.retain(|r| r.id != id);
     s.quick_fp = 0;
+    sync_card(s);
 }
 
 /// Decline an inbound Quick Share request from the GUI.
 pub fn reject_incoming(s: &mut State, id: &str) {
+    if !s.deck.answered(id, false) {
+        return;
+    }
     if let Some(backend) = &s.backend {
         backend.send(Command::IncomingReject(id.to_string()));
     }
     s.quick_state.incoming.retain(|r| r.id != id);
     s.quick_fp = 0;
+    sync_card(s);
 }
 
 /// macOS app-menu entry for Settings. If the guide is open, finish it first so
@@ -2277,7 +2386,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         || s.folder_scan_inflight
         || receiver_wanted
     {
-        let ms = if s.window_hidden() {
+        let ms = if s.deck.busy() && s.card_shown.is_some() {
+            POLL_CARD_MS
+        } else if s.window_hidden() {
             POLL_HIDDEN_MS
         } else {
             POLL_MS
@@ -2398,6 +2509,7 @@ fn demo_history_entry(
         ok: true,
         cancelled: false,
         finished_unix_ms: 1_797_430_000_000,
+        paths: Vec::new(),
     }
 }
 
@@ -2739,6 +2851,24 @@ fn main() {
         .on_reopen(reopened)
         .on_power(power_changed);
     let handle = app.handle();
+    let initial_state = State::default();
+    let actions = handle.clone();
+    let hovers = handle.clone();
+    let transfer_card = app.overlay(
+        card::overlay_spec(),
+        card::CardState::new(
+            (
+                initial_state.active_palette(false),
+                initial_state.active_palette(true),
+            ),
+            Arc::new(move |action| {
+                actions.update(move |s: &mut State, tx| card_action(s, action, tx));
+            }),
+            Arc::new(move |inside| {
+                hovers.update(move |s: &mut State, _| s.deck.set_hovered(inside, Instant::now()));
+            }),
+        ),
+    );
     if !rune::is_headless() {
         platform::prevent_app_nap();
         let clicks = handle.clone();
@@ -2756,7 +2886,6 @@ fn main() {
             }
         });
     }
-    let initial_state = State::default();
     let initial_menu = menu_items_for_state(&initial_state);
     for item in initial_menu {
         app = app.menu_item(item);
@@ -2764,6 +2893,7 @@ fn main() {
     app = app.init(move || {
         let mut state = initial_state;
         state.menu_handle = Some(handle);
+        state.card = Some(transfer_card);
         state
     });
     app.run();
@@ -3259,6 +3389,7 @@ mod tests {
         assert_eq!(s.quick_fp, 0);
 
         // Reject removes the queued request as well.
+        let mut s = State::default();
         scene_incoming(&mut s);
         reject_incoming(&mut s, "incoming-demo");
         assert!(s.quick_state.incoming.is_empty());

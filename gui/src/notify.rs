@@ -1,6 +1,7 @@
 //! System notifications for incoming and received files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 
 use lanslice::quick::IncomingRequestView;
 use lanslice::stats::{ActiveTransferView, HistoryEntryView, StatsSnapshot, TransferKind};
@@ -15,15 +16,34 @@ pub enum Op {
         title: String,
         body: String,
     },
-    /// Informational; clicking it opens the app or reveals the folder.
+    /// Informational; clicking it opens the app or reveals saved files.
     Info {
         id: String,
         title: String,
         body: String,
-        reveal: bool,
+        /// Key into [`Tracker::paths_for`]; Some marks a received notification.
+        reveal: Option<String>,
     },
     /// Withdraw the approval notification for this request id.
     Withdraw { request: String },
+}
+
+impl Op {
+    /// Id the transfer card tracks, when an op belongs to one.
+    pub fn subject(&self) -> Option<&str> {
+        match self {
+            Op::Approval { request, .. } | Op::Withdraw { request } => Some(request),
+            Op::Info { id, .. } => {
+                if let Some(rest) = id.strip_prefix("transfer:") {
+                    Some(rest)
+                } else if id.starts_with("received-browser:") {
+                    Some(crate::card::BROWSER)
+                } else {
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// What a click on one of our notifications asks for.
@@ -32,11 +52,12 @@ pub enum ClickAction {
     Accept(String),
     Decline(String),
     Open,
-    Reveal,
+    Reveal(String),
 }
 
 const INFO_KIND: &str = "kind";
 const INFO_REQUEST: &str = "request";
+const INFO_REVEAL: &str = "reveal";
 const KIND_APPROVAL: &str = "approval";
 const KIND_RECEIVED: &str = "received";
 const KIND_INFO: &str = "info";
@@ -48,6 +69,7 @@ const MAX_NAME_CHARS: usize = 60;
 const MAX_FILE_NAME_CHARS: usize = 40;
 const MAX_PIN_CHARS: usize = 24;
 const MAX_LISTED_FILES: usize = 3;
+const MAX_REMEMBERED_PATHS: usize = 200;
 
 #[derive(Debug, Default)]
 struct QueuedMemory {
@@ -71,6 +93,8 @@ pub struct Tracker {
     active_candidates: BTreeSet<String>,
     /// History entries already handled, keyed by `(id, finished_unix_ms)`.
     seen_history: BTreeSet<(String, u64)>,
+    /// Saved paths per reveal key, oldest first, bounded in memory.
+    saved_paths: VecDeque<(String, Vec<PathBuf>)>,
 }
 
 impl Tracker {
@@ -83,6 +107,25 @@ impl Tracker {
         self.diff_history(stats, &mut ops);
         self.prune(stats, &current_active_quick);
         ops
+    }
+
+    /// Saved paths notified under `key`; empty when unknown.
+    pub fn paths_for(&self, key: &str) -> Vec<PathBuf> {
+        self.saved_paths
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, paths)| paths.clone())
+            .unwrap_or_default()
+    }
+
+    fn remember_paths(&mut self, key: String, paths: Vec<PathBuf>) {
+        if let Some(pos) = self.saved_paths.iter().position(|(k, _)| *k == key) {
+            self.saved_paths.remove(pos);
+        }
+        self.saved_paths.push_back((key, paths));
+        while self.saved_paths.len() > MAX_REMEMBERED_PATHS {
+            self.saved_paths.pop_front();
+        }
     }
 
     fn diff_incoming(&mut self, incoming: &[IncomingRequestView], ops: &mut Vec<Op>) {
@@ -179,7 +222,13 @@ impl Tracker {
 
             match entry.kind {
                 TransferKind::QuickReceive if entry.ok => {
-                    ops.push(received_quick_op(entry));
+                    let key = format!(
+                        "{}:{}",
+                        transfer_notification_id(&entry.id),
+                        entry.finished_unix_ms
+                    );
+                    self.remember_paths(key.clone(), entry.paths.clone());
+                    ops.push(received_quick_op(entry, key));
                 }
                 TransferKind::QuickReceive if !entry.cancelled => {
                     let was_queued = self.ever_queued.get(&entry.id);
@@ -198,7 +247,13 @@ impl Tracker {
         }
 
         if !browser_uploads.is_empty() {
-            ops.push(browser_received_op(&browser_uploads));
+            let key = browser_notification_id(&browser_uploads);
+            let paths = browser_uploads
+                .iter()
+                .flat_map(|entry| entry.paths.iter().cloned())
+                .collect();
+            self.remember_paths(key.clone(), paths);
+            ops.push(browser_received_op(&browser_uploads, key));
         }
     }
 
@@ -274,18 +329,18 @@ fn auto_accepted_op(transfer: &ActiveTransferView) -> Op {
         id: transfer_notification_id(&transfer.id),
         title,
         body,
-        reveal: false,
+        reveal: None,
     }
 }
 
-fn received_quick_op(entry: &HistoryEntryView) -> Op {
+fn received_quick_op(entry: &HistoryEntryView, key: String) -> Op {
     let sender = sanitize_name(&entry.name);
     let count = entry.files.max(1);
     Op::Info {
         id: transfer_notification_id(&entry.id),
         title: format!("Received {} from {sender}", plural_files(count)),
         body: human_size(entry.bytes),
-        reveal: true,
+        reveal: Some(key),
     }
 }
 
@@ -296,12 +351,21 @@ fn failed_quick_op(entry: &HistoryEntryView) -> Op {
         id: transfer_notification_id(&entry.id),
         title: format!("Transfer from {sender} did not finish"),
         body: format!("{} could not be received", plural_files(count)),
-        reveal: false,
+        reveal: None,
     }
 }
 
-fn browser_received_op(entries: &[&HistoryEntryView]) -> Op {
+fn browser_notification_id(entries: &[&HistoryEntryView]) -> String {
     let first = entries[0];
+    format!(
+        "received-browser:{}:{}:{}",
+        first.id,
+        first.finished_unix_ms,
+        entries.len()
+    )
+}
+
+fn browser_received_op(entries: &[&HistoryEntryView], key: String) -> Op {
     let total_bytes = entries.iter().map(|entry| entry.bytes).sum();
     let names = file_names(
         entries.iter().map(|entry| entry.name.as_str()),
@@ -313,22 +377,17 @@ fn browser_received_op(entries: &[&HistoryEntryView]) -> Op {
         format!("{names} · {}", human_size(total_bytes))
     };
     Op::Info {
-        id: format!(
-            "received-browser:{}:{}:{}",
-            first.id,
-            first.finished_unix_ms,
-            entries.len()
-        ),
+        id: browser_notification_id(entries),
         title: format!(
             "Received {} from the browser",
             plural_files(entries.len() as u64)
         ),
         body,
-        reveal: true,
+        reveal: Some(key),
     }
 }
 
-fn plural_files(count: u64) -> String {
+pub(crate) fn plural_files(count: u64) -> String {
     if count == 1 {
         "1 file".to_string()
     } else {
@@ -336,7 +395,7 @@ fn plural_files(count: u64) -> String {
     }
 }
 
-fn file_names<'a>(names: impl Iterator<Item = &'a str>, total: usize) -> String {
+pub(crate) fn file_names<'a>(names: impl Iterator<Item = &'a str>, total: usize) -> String {
     let mut shown = Vec::new();
     for name in names.take(MAX_LISTED_FILES) {
         let clean = sanitize_label(name, MAX_FILE_NAME_CHARS);
@@ -354,7 +413,7 @@ fn file_names<'a>(names: impl Iterator<Item = &'a str>, total: usize) -> String 
     summary
 }
 
-fn sanitize_name(raw: &str) -> String {
+pub(crate) fn sanitize_name(raw: &str) -> String {
     let clean = sanitize_label(raw, MAX_NAME_CHARS);
     if clean.is_empty() {
         "Unknown device".to_string()
@@ -374,7 +433,7 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
-fn sanitize_label(raw: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_label(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for c in raw.chars() {
         if is_bidi_control(c) {
@@ -400,19 +459,20 @@ fn transfer_notification_id(id: &str) -> String {
     format!("transfer:{id}")
 }
 
-/// Apply `ops` through the OS.
-pub fn apply(ops: &[Op]) {
+/// Apply `ops` through the OS. Ops `covered` by the card post silently.
+pub fn apply(ops: &[Op], covered: impl Fn(&str) -> bool) {
     if cfg!(test) || rune::is_headless() {
         return;
     }
     for op in ops {
+        let silent = op.subject().is_some_and(&covered);
         match op {
             Op::Approval {
                 request,
                 title,
                 body,
             } => {
-                let notification = rune_notify::Notification::new(
+                let mut notification = rune_notify::Notification::new(
                     approval_notification_id(request),
                     title.clone(),
                 )
@@ -421,8 +481,11 @@ pub fn apply(ops: &[Op]) {
                 .info(INFO_REQUEST, request.clone())
                 .action(ACTION_ACCEPT, "Accept")
                 .action(ACTION_DECLINE, "Decline")
-                .sound(true)
+                .sound(!silent)
                 .group(NOTIFICATION_GROUP);
+                if silent {
+                    notification = notification.urgency(rune_notify::Urgency::Low);
+                }
                 let _ = rune_notify::post(&notification);
             }
             Op::Info {
@@ -431,12 +494,22 @@ pub fn apply(ops: &[Op]) {
                 body,
                 reveal,
             } => {
-                let kind = if *reveal { KIND_RECEIVED } else { KIND_INFO };
-                let notification = rune_notify::Notification::new(id.clone(), title.clone())
+                let kind = if reveal.is_some() {
+                    KIND_RECEIVED
+                } else {
+                    KIND_INFO
+                };
+                let mut notification = rune_notify::Notification::new(id.clone(), title.clone())
                     .body(body.clone())
                     .info(INFO_KIND, kind)
-                    .sound(true)
+                    .sound(!silent)
                     .group(NOTIFICATION_GROUP);
+                if let Some(key) = reveal {
+                    notification = notification.info(INFO_REVEAL, key.clone());
+                }
+                if silent {
+                    notification = notification.urgency(rune_notify::Urgency::Low);
+                }
                 let _ = rune_notify::post(&notification);
             }
             Op::Withdraw { request } => {
@@ -462,7 +535,7 @@ pub fn parse_click(click: &rune_notify::Click) -> ClickAction {
         return ClickAction::Open;
     }
     if action.is_none() && kind == Some(KIND_RECEIVED) {
-        return ClickAction::Reveal;
+        return ClickAction::Reveal(click.get(INFO_REVEAL).unwrap_or("").to_string());
     }
     ClickAction::Open
 }
@@ -519,6 +592,7 @@ mod tests {
             ok,
             cancelled,
             finished_unix_ms: finished,
+            paths: Vec::new(),
         }
     }
 
@@ -638,7 +712,7 @@ mod tests {
         assert_eq!(id, "transfer:auto-1");
         assert_eq!(title, "Receiving 3 files from Pixel 9");
         assert_eq!(body, "3.0 KB");
-        assert!(!reveal);
+        assert!(reveal.is_none());
         assert!(tracker.diff(&[], &snap).is_empty());
     }
 
@@ -766,7 +840,7 @@ mod tests {
         assert_eq!(id, "transfer:recv-1");
         assert_eq!(title, "Received 3 files from Pixel 9");
         assert_eq!(body, "4.0 KB");
-        assert!(*reveal);
+        assert!(reveal.is_some());
         assert!(tracker.diff(&[], &snap).is_empty());
     }
 
@@ -777,7 +851,7 @@ mod tests {
         let ops = tracker.diff(&[], &stats(vec![active("recv-1", 100)], vec![]));
         let Op::Info {
             id: receiving_id,
-            reveal: false,
+            reveal: None,
             ..
         } = &ops[0]
         else {
@@ -796,7 +870,7 @@ mod tests {
         let ops = tracker.diff(&[], &stats(vec![], vec![received]));
         let Op::Info {
             id: received_id,
-            reveal: true,
+            reveal: Some(_),
             ..
         } = &ops[0]
         else {
@@ -846,7 +920,7 @@ mod tests {
         assert!(body.contains("a.jpg"));
         assert!(body.contains("b.pdf"));
         assert!(body.contains("3.5 KB"));
-        assert!(*reveal);
+        assert!(reveal.is_some());
         assert!(tracker.diff(&[], &snap).is_empty());
     }
 
@@ -878,7 +952,7 @@ mod tests {
         assert!(title.contains("did not finish"));
         assert!(title.contains("Pixel 9"));
         assert!(body.contains("2 files"));
-        assert!(!reveal);
+        assert!(reveal.is_none());
         let Op::Info { id, .. } = &ops[0] else {
             unreachable!();
         };
@@ -994,7 +1068,7 @@ mod tests {
         );
         let ops = tracker.diff(&[], &stats(vec![], vec![failed]));
         assert_eq!(ops.len(), 1);
-        assert!(matches!(ops[0], Op::Info { reveal: false, .. }));
+        assert!(matches!(ops[0], Op::Info { reveal: None, .. }));
     }
 
     #[test]
@@ -1013,7 +1087,7 @@ mod tests {
         );
         let ops = tracker.diff(&[], &stats(vec![], vec![failed]));
         assert_eq!(ops.len(), 1);
-        assert!(matches!(ops[0], Op::Info { reveal: false, .. }));
+        assert!(matches!(ops[0], Op::Info { reveal: None, .. }));
     }
 
     #[test]
@@ -1235,11 +1309,20 @@ mod tests {
     #[test]
     fn parse_click_body_reveals_only_for_received_kind() {
         assert_eq!(
+            parse_click(&click(
+                "n",
+                &[("kind", "received"), ("reveal", "key-1")],
+                None
+            )),
+            ClickAction::Reveal("key-1".to_string())
+        );
+        // A received notification without a key still asks for the folder.
+        assert_eq!(
             parse_click(&click("n", &[("kind", "received")], None)),
-            ClickAction::Reveal
+            ClickAction::Reveal(String::new())
         );
         assert_eq!(
-            parse_click(&click("n", &[("kind", "info")], None)),
+            parse_click(&click("n", &[("kind", "info"), ("reveal", "key-1")], None)),
             ClickAction::Open
         );
         assert_eq!(parse_click(&click("n", &[], None)), ClickAction::Open);
@@ -1248,6 +1331,216 @@ mod tests {
             parse_click(&click("n", &[("kind", "received")], Some("accept"))),
             ClickAction::Open
         );
+    }
+
+    #[test]
+    fn subject_maps_ops_to_card_subjects() {
+        let approval = Op::Approval {
+            request: "req-1".into(),
+            title: String::new(),
+            body: String::new(),
+        };
+        assert_eq!(approval.subject(), Some("req-1"));
+        let withdraw = Op::Withdraw {
+            request: "req-2".into(),
+        };
+        assert_eq!(withdraw.subject(), Some("req-2"));
+        let transfer = Op::Info {
+            id: "transfer:recv-1".into(),
+            title: String::new(),
+            body: String::new(),
+            reveal: None,
+        };
+        assert_eq!(transfer.subject(), Some("recv-1"));
+        let browser = Op::Info {
+            id: "received-browser:u1:10:2".into(),
+            title: String::new(),
+            body: String::new(),
+            reveal: Some("received-browser:u1:10:2".into()),
+        };
+        assert_eq!(browser.subject(), Some(crate::card::BROWSER));
+        let other = Op::Info {
+            id: "custom".into(),
+            title: String::new(),
+            body: String::new(),
+            reveal: None,
+        };
+        assert_eq!(other.subject(), None);
+    }
+
+    #[test]
+    fn received_paths_are_remembered_by_reveal_key() {
+        let mut tracker = Tracker::default();
+        assert!(tracker.diff(&[], &stats(vec![], vec![])).is_empty());
+        let mut entry = history(
+            "recv-1",
+            TransferKind::QuickReceive,
+            "Pixel 9",
+            2,
+            4096,
+            true,
+            false,
+            101,
+        );
+        entry.paths = vec!["/srv/in/a.jpg".into(), "/srv/in/b.jpg".into()];
+        let ops = tracker.diff(&[], &stats(vec![], vec![entry]));
+        let Op::Info { reveal, .. } = &ops[0] else {
+            panic!("expected info");
+        };
+        let key = reveal.as_ref().expect("received op carries a key");
+        assert_eq!(
+            tracker.paths_for(key),
+            vec![
+                PathBuf::from("/srv/in/a.jpg"),
+                PathBuf::from("/srv/in/b.jpg")
+            ]
+        );
+        assert!(tracker.paths_for("unknown").is_empty());
+        // The notification carries the key, never an absolute path.
+        assert!(!key.contains('/'));
+    }
+
+    #[test]
+    fn repeated_history_ids_get_distinct_reveal_keys() {
+        let mut tracker = Tracker::default();
+        assert!(tracker.diff(&[], &stats(vec![], vec![])).is_empty());
+        let mut first = history(
+            "same",
+            TransferKind::QuickReceive,
+            "Pixel 9",
+            1,
+            10,
+            true,
+            false,
+            800,
+        );
+        first.paths = vec!["/srv/first".into()];
+        let ops = tracker.diff(&[], &stats(vec![], vec![first.clone()]));
+        let Op::Info {
+            reveal: Some(first_key),
+            ..
+        } = &ops[0]
+        else {
+            panic!("expected keyed info");
+        };
+        let mut second = history(
+            "same",
+            TransferKind::QuickReceive,
+            "Pixel 9",
+            1,
+            20,
+            true,
+            false,
+            801,
+        );
+        second.paths = vec!["/srv/second".into()];
+        let snap = stats(vec![], vec![second.clone(), first.clone()]);
+        let ops = tracker.diff(&[], &snap);
+        let Op::Info {
+            reveal: Some(second_key),
+            ..
+        } = &ops[0]
+        else {
+            panic!("expected keyed info");
+        };
+        assert_ne!(first_key, second_key);
+        assert_eq!(
+            tracker.paths_for(first_key),
+            vec![PathBuf::from("/srv/first")]
+        );
+        assert_eq!(
+            tracker.paths_for(second_key),
+            vec![PathBuf::from("/srv/second")]
+        );
+    }
+
+    #[test]
+    fn browser_batch_remembers_all_paths_under_one_key() {
+        let mut tracker = Tracker::default();
+        assert!(tracker.diff(&[], &stats(vec![], vec![])).is_empty());
+        let mut a = history(
+            "up-1",
+            TransferKind::BrowserUpload,
+            "a.jpg",
+            1,
+            10,
+            true,
+            false,
+            201,
+        );
+        a.paths = vec!["/srv/a.jpg".into()];
+        let mut b = history(
+            "up-2",
+            TransferKind::BrowserUpload,
+            "b.pdf",
+            1,
+            20,
+            true,
+            false,
+            200,
+        );
+        b.paths = vec!["/srv/b.pdf".into()];
+        let ops = tracker.diff(&[], &stats(vec![], vec![a, b]));
+        let Op::Info {
+            id,
+            reveal: Some(key),
+            ..
+        } = &ops[0]
+        else {
+            panic!("expected keyed info");
+        };
+        assert_eq!(id, key);
+        assert_eq!(
+            tracker.paths_for(key),
+            vec![PathBuf::from("/srv/a.jpg"), PathBuf::from("/srv/b.pdf")]
+        );
+        assert_eq!(ops[0].subject(), Some(crate::card::BROWSER));
+    }
+
+    #[test]
+    fn receiving_and_failed_ops_remember_no_paths() {
+        let mut tracker = Tracker::default();
+        assert!(tracker.diff(&[], &stats(vec![], vec![])).is_empty());
+        assert!(
+            tracker
+                .diff(&[], &stats(vec![active("recv-1", 10)], vec![]))
+                .len()
+                == 1
+        );
+        assert!(tracker.saved_paths.is_empty());
+        let failed = history(
+            "recv-2",
+            TransferKind::QuickReceive,
+            "Pixel 9",
+            1,
+            0,
+            false,
+            false,
+            300,
+        );
+        let ops = tracker.diff(&[], &stats(vec![active("recv-1", 10)], vec![failed]));
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(ops[0], Op::Info { reveal: None, .. }));
+        assert!(tracker.saved_paths.is_empty());
+    }
+
+    #[test]
+    fn saved_paths_are_capped_dropping_oldest() {
+        let mut tracker = Tracker::default();
+        for i in 0..(MAX_REMEMBERED_PATHS + 1) {
+            tracker.remember_paths(format!("k-{i}"), vec![PathBuf::from(format!("/p/{i}"))]);
+        }
+        assert_eq!(tracker.saved_paths.len(), MAX_REMEMBERED_PATHS);
+        assert!(tracker.paths_for("k-0").is_empty());
+        assert_eq!(tracker.paths_for("k-1"), vec![PathBuf::from("/p/1")]);
+        assert_eq!(
+            tracker.paths_for(&format!("k-{MAX_REMEMBERED_PATHS}")),
+            vec![PathBuf::from(format!("/p/{MAX_REMEMBERED_PATHS}"))]
+        );
+        // Remembering an existing key replaces it without growing.
+        tracker.remember_paths("k-1".into(), vec![PathBuf::from("/new")]);
+        assert_eq!(tracker.saved_paths.len(), MAX_REMEMBERED_PATHS);
+        assert_eq!(tracker.paths_for("k-1"), vec![PathBuf::from("/new")]);
     }
 
     #[test]
@@ -1262,12 +1555,12 @@ mod tests {
                 id: "i".into(),
                 title: "t".into(),
                 body: "b".into(),
-                reveal: true,
+                reveal: Some("key-1".into()),
             },
             Op::Withdraw {
                 request: "req-1".into(),
             },
         ];
-        apply(&ops);
+        apply(&ops, |subject| subject == "req-1");
     }
 }

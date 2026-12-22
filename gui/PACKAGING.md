@@ -17,7 +17,7 @@ bash gui/scripts/package-macos.sh              # build release app, then create 
 bash gui/scripts/package-macos.sh --skip-build # reuse existing dist/Lanslice.app as-is
 ```
 
-`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`). `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
+`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<full-version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`; for example `dist/Lanslice-0.2.0-alpha.1-arm64.dmg`). Versions follow SemVer (`0.2.0-alpha.1`), and the DMG name takes the full version from the bundle's `LansliceVersion` key. `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
 
 The bundle script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
 into `gui/icon.icns` when the icns is missing or older than the SVG (the
@@ -53,7 +53,9 @@ dist/Lanslice.app/Contents/
 - `CFBundleExecutable`: `Lanslice` (renamed from the cargo binary so even the process name is polished)
 - `CFBundleIdentifier`: `dev.lanslice.gui`
 - `CFBundleIconFile`: `icon.icns`
-- `CFBundleShortVersionString` / `CFBundleVersion`: `gui/Cargo.toml` version
+- `CFBundleShortVersionString`: numeric `X.Y.Z` from `gui/Cargo.toml` (e.g. `0.2.0` for `0.2.0-alpha.1`)
+- `CFBundleVersion`: Apple's numeric pre-release form (`alpha.N` → `aN`, `beta.N` → `bN`, `rc.N` → `fcN`; no suffix stays plain), e.g. `0.2.0a1`, `0.2.0b3`, `1.0.0fc2`, or `1.0.0`; unsupported suffixes fail the build
+- `LansliceVersion`: full SemVer string from `gui/Cargo.toml` (e.g. `0.2.0-alpha.1`), used for the DMG filename
 - `CFBundlePackageType=APPL`, `CFBundleInfoDictionaryVersion=6.0`,
   `CFBundleDevelopmentRegion=en`
 - `LSMinimumSystemVersion=13.0`, `LSApplicationCategoryType=public.app-category.utilities`
@@ -143,7 +145,11 @@ Received Files Folder…**. The header shows self-drawn circular window controls
 (close, minimize, zoom/full screen), the logo/tabs, and the status chip,
 Settings button, and guide `?` on the right. Closing the window keeps the app
 running in the menu bar unless **Keep running when closed** is turned off; `⌘Q`
-and the menu bar **Quit Lanslice** always quit.
+and the menu bar **Quit Lanslice** always quit. While running, a top-right
+transfer card shows **Accept**/**Decline** for incoming requests, live receive
+progress, and **Show in Finder** for received files; it follows the
+Notifications setting and only an explicit Accept press accepts (with a 600 ms
+guard).
 
 ## 5. Limitations
 

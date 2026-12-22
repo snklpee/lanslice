@@ -195,6 +195,9 @@ impl QuickReceiver {
         quiet: bool,
         stats: Option<Arc<Stats>>,
     ) -> anyhow::Result<Self> {
+        // Resolve once up front so both the engine and our receive UI use the
+        // same absolute directory and saved paths are always absolute.
+        let share_dir = absolutize_path(&share_dir);
         let mut rqs = RQS::new(Visibility::Visible, None, Some(share_dir.clone()));
         rqs.set_device_name(Some(device_name));
         let (send_tx, _ble_rx) = match rqs.run().await {
@@ -1110,6 +1113,7 @@ impl ReceiveUi {
         quiet: bool,
         stats: Option<Arc<Stats>>,
     ) -> Self {
+        let out_dir = absolutize_path(&out_dir);
         let terminal_prompt = policy.interactive && !policy.auto_accept && !policy.gui_approval;
         Self {
             term: Term::stdout(),
@@ -1180,13 +1184,13 @@ impl ReceiveUi {
         }
     }
 
-    fn finish_receive_with_total(&mut self, id: &str, total: u64) {
+    fn finish_receive_with_paths(&mut self, id: &str, total: u64, paths: Vec<PathBuf>) {
         if self.started.remove(id) {
             if let Some(stats) = &self.stats {
                 if total > 0 {
                     stats.set_done(id, total);
                 }
-                stats.finish(id, true);
+                stats.finish_saved(id, paths);
             }
         }
     }
@@ -1231,7 +1235,14 @@ impl ReceiveUi {
     }
 
     fn on_state(&mut self, cm: ChannelMessage, action_tx: &broadcast::Sender<ChannelMessage>) {
-        if cm.direction != ChannelDirection::LibToFront || cm.rtype != Some(TransferType::Inbound) {
+        // When a sender vanishes the engine reports `Disconnected` without a
+        // transfer type, so match it by the id of a receive we know.
+        let lost = cm.rtype.is_none()
+            && cm.state == Some(State::Disconnected)
+            && self.last_state.contains_key(&cm.id);
+        if cm.direction != ChannelDirection::LibToFront
+            || (cm.rtype != Some(TransferType::Inbound) && !lost)
+        {
             return;
         }
         let Some(state) = cm.state.clone() else {
@@ -1296,9 +1307,38 @@ impl ReceiveUi {
                     .as_ref()
                     .map(|m| m.total_bytes.max(m.ack_bytes))
                     .unwrap_or(0);
-                self.finish_receive_with_total(&id, total);
+                let meta = cm.meta.as_ref();
+                // Save a text/URL/Wi-Fi payload exactly once, before finishing
+                // stats, so its final path can be recorded on success. A save
+                // failure still finishes the transfer ok, just without paths.
+                let saved_text = match meta.and_then(|m| m.text_payload.as_ref()) {
+                    Some(payload) => {
+                        let kind = match meta.and_then(|m| m.text_type.clone()) {
+                            Some(TextPayloadType::Url) => "link",
+                            Some(TextPayloadType::Wifi) => "wifi",
+                            _ => "text",
+                        };
+                        Some(
+                            save_text_payload(&self.out_dir, kind, payload)
+                                .map_err(|e| e.to_string()),
+                        )
+                    }
+                    None => None,
+                };
+                let paths = if let Some(result) = &saved_text {
+                    result.as_ref().ok().cloned().into_iter().collect()
+                } else if let Some(m) = meta {
+                    saved_file_paths(
+                        m.files.as_deref().unwrap_or(&[]),
+                        m.destination.as_deref(),
+                        &self.out_dir,
+                    )
+                } else {
+                    Vec::new()
+                };
+                self.finish_receive_with_paths(&id, total, paths);
                 self.last_state.insert(id.clone(), state);
-                self.print_finished(&cm);
+                self.print_finished(&cm, saved_text.as_ref());
             }
             State::Rejected => {
                 self.service.clear_incoming(&id);
@@ -1491,7 +1531,7 @@ impl ReceiveUi {
         self.maybe_prompt(action_tx);
     }
 
-    fn print_finished(&self, cm: &ChannelMessage) {
+    fn print_finished(&self, cm: &ChannelMessage, saved_text: Option<&Result<PathBuf, String>>) {
         let t = &self.term;
         let meta = cm.meta.as_ref();
         let from = source_name(cm);
@@ -1503,34 +1543,31 @@ impl ReceiveUi {
                     Some(TextPayloadType::Wifi) => "wifi",
                     _ => "text",
                 };
-                match save_text_payload(&self.out_dir, kind, payload) {
-                    Ok(path) => {
-                        if !self.quiet {
-                            println!(
-                                "  {} Received {} from {} → {}",
-                                t.green("✓"),
-                                kind,
-                                t.bold(&from),
-                                t.cyan(&path.display().to_string())
-                            );
-                            println!(
-                                "      {}",
-                                t.dim(&ellipsize(&terminal_safe(payload.trim()), 100))
-                            );
-                        }
+                match saved_text {
+                    Some(Ok(path)) if !self.quiet => {
+                        println!(
+                            "  {} Received {} from {} → {}",
+                            t.green("✓"),
+                            kind,
+                            t.bold(&from),
+                            t.cyan(&path.display().to_string())
+                        );
+                        println!(
+                            "      {}",
+                            t.dim(&ellipsize(&terminal_safe(payload.trim()), 100))
+                        );
                     }
-                    Err(e) => {
-                        if !self.quiet {
-                            println!(
-                                "  {} Received {} from {} but could not save it: {}",
-                                t.yellow("!"),
-                                kind,
-                                t.bold(&from),
-                                e
-                            );
-                            println!("      {}", ellipsize(&terminal_safe(payload.trim()), 160));
-                        }
+                    Some(Err(e)) if !self.quiet => {
+                        println!(
+                            "  {} Received {} from {} but could not save it: {}",
+                            t.yellow("!"),
+                            kind,
+                            t.bold(&from),
+                            e
+                        );
+                        println!("      {}", ellipsize(&terminal_safe(payload.trim()), 160));
                     }
+                    _ => {}
                 }
                 return;
             }
@@ -1583,6 +1620,51 @@ impl ReceiveUi {
             );
         }
     }
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::path::absolute(path).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    })
+}
+
+/// A received file name is usable only if it is a single normal path component
+/// (no separators, no `.`/`..`, no NUL).
+fn is_saved_file_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+/// Absolute on-disk paths for finished Quick Share files from the final names
+/// reported by the engine, falling back to `out_dir` when no destination is
+/// given. Unsafe names are dropped.
+fn saved_file_paths(files: &[String], destination: Option<&str>, out_dir: &Path) -> Vec<PathBuf> {
+    let dir = match destination {
+        Some(dest) if !dest.is_empty() => absolutize_path(Path::new(dest)),
+        _ => out_dir.to_path_buf(),
+    };
+    files
+        .iter()
+        .filter(|name| is_saved_file_name(name))
+        .map(|name| dir.join(name))
+        .collect()
 }
 
 fn save_text_payload(dir: &Path, kind: &str, payload: &str) -> std::io::Result<PathBuf> {
@@ -2294,6 +2376,36 @@ mod tests {
             .starts_with("quick-share-link-"));
     }
 
+    #[test]
+    fn saved_file_paths_use_destination_and_reject_unsafe_names() {
+        let td = tempfile::tempdir().unwrap();
+        let out_dir = td.path();
+        let files = vec![
+            "photo.jpg".to_string(),
+            "renamed (1).txt".to_string(),
+            "../x".to_string(),
+            "sub/file.txt".to_string(),
+            "..".to_string(),
+            ".".to_string(),
+            String::new(),
+            "a\\b".to_string(),
+        ];
+        let dest = out_dir.join("dest");
+        let paths = saved_file_paths(&files, Some(dest.to_str().unwrap()), out_dir);
+        assert_eq!(
+            paths,
+            vec![dest.join("photo.jpg"), dest.join("renamed (1).txt")]
+        );
+        assert!(paths.iter().all(|p| p.is_absolute()));
+        assert!(!paths.iter().any(|p| p.ends_with("x")));
+
+        let paths = saved_file_paths(&files, None, out_dir);
+        assert_eq!(
+            paths,
+            vec![out_dir.join("photo.jpg"), out_dir.join("renamed (1).txt")]
+        );
+    }
+
     fn outbound_msg(state: State) -> ChannelMessage {
         ChannelMessage {
             id: "192.168.1.5:4000".to_string(),
@@ -2351,6 +2463,60 @@ mod tests {
             .find(|d| d.kind == kind)
             .expect("direction present");
         (d.files, d.bytes)
+    }
+
+    #[test]
+    fn vanished_sender_ends_pending_and_running_receives() {
+        let stats = Arc::new(Stats::new());
+        let (svc, _send_rx) = test_service_with_device_and_stats(Some(stats.clone()));
+        let (action_tx, _action_rx) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        let mut ui = ReceiveUi::new(
+            dir.path().to_path_buf(),
+            svc.clone(),
+            ReceivePolicy::gui(Vec::new()),
+            true,
+            Some(stats.clone()),
+        );
+        let inbound = |id: &str, state: State| {
+            let mut cm = ChannelMessage {
+                id: id.to_string(),
+                direction: ChannelDirection::LibToFront,
+                rtype: Some(TransferType::Inbound),
+                state: Some(state),
+                meta: Some(Default::default()),
+                ..Default::default()
+            };
+            if let Some(meta) = cm.meta.as_mut() {
+                meta.files = Some(vec!["a.jpg".into()]);
+                meta.total_bytes = 10;
+            }
+            cm
+        };
+        // The engine's message for a lost connection: no type, no metadata.
+        let lost = |id: &str| ChannelMessage {
+            id: id.to_string(),
+            direction: ChannelDirection::LibToFront,
+            state: Some(State::Disconnected),
+            ..Default::default()
+        };
+
+        ui.on_state(inbound("waiting", State::WaitingForUserConsent), &action_tx);
+        ui.on_state(inbound("running", State::WaitingForUserConsent), &action_tx);
+        ui.on_state(inbound("running", State::ReceivingFiles), &action_tx);
+        assert_eq!(svc.snapshot().incoming.len(), 1);
+        assert_eq!(stats.snapshot().active.len(), 2);
+
+        ui.on_state(lost("outbound-device"), &action_tx);
+        assert_eq!(stats.snapshot().active.len(), 2);
+
+        ui.on_state(lost("waiting"), &action_tx);
+        ui.on_state(lost("running"), &action_tx);
+        assert!(svc.snapshot().incoming.is_empty());
+        let snap = stats.snapshot();
+        assert!(snap.active.is_empty());
+        assert_eq!(snap.history.len(), 2);
+        assert!(snap.history.iter().all(|h| !h.ok && !h.cancelled));
     }
 
     #[test]

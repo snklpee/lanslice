@@ -482,7 +482,17 @@ async fn api_upload(
         Err(e) => return fs_error(e),
     };
     guard.disarm();
-    stats_guard.finish(true);
+    // Record the final on-disk path (after any collision rename) as an
+    // absolute path. `parent` comes from the shared root, which is already
+    // canonical, but absolutize defensively for library callers.
+    let saved_abs = std::path::absolute(&parent)
+        .unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&parent))
+                .unwrap_or_else(|_| parent.clone())
+        })
+        .join(&saved_name);
+    stats_guard.finish_saved(vec![saved_abs]);
 
     let saved_path = if dirs.is_empty() {
         saved_name.clone()

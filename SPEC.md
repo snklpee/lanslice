@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.1","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -357,6 +357,43 @@ platforms use the same code where Rune supports it and are untested.
   unanswered for 10, counts as dead and no longer holds the restart back.
 - Approval policy is unchanged: background mode never auto-accepts anything the
   trusted-network rule would not.
+
+## Transfer card (desktop)
+
+Requested by the user on 2026-12-22. macOS hides two notification buttons behind
+"Options" and has no progress bar, so Lanslice draws its own card in the top
+right corner, below the menu bar, on the display under the pointer. It never
+takes keyboard focus. It follows the `notifications` setting.
+
+One card at a time, in this order: oldest unanswered approval, fresh result,
+running receive. A line says how many more are waiting.
+
+- **Approval:** sender, PIN, file names, count and size, with **Decline** and
+  **Accept** always visible. Only a press on Accept accepts. Accept is ignored for
+  the first 600 ms after the card appears or changes to another request, so a
+  click meant for something else cannot accept. × hides the card and leaves the
+  request waiting. Pressing the body opens the app.
+- **Receiving:** progress bar, percent, bytes done and total, speed, time left. It
+  stays until the transfer ends or × hides it. A hidden transfer does not come
+  back; its result arrives as an ordinary notification.
+- **Received:** who, what, size, with **Show in Finder**, which selects the saved
+  files. It hides after 15 s, but not while the pointer is over it.
+- Accepting a request clears results already seen, so its progress shows at once.
+- **Failed:** says so; same timeout. A declined or cancelled transfer shows nothing.
+- A sender that vanishes mid-transfer ends it at once, as failed. A request whose
+  sender leaves before an answer just disappears.
+- The first answer to a request stands, wherever it was given.
+- Browser uploads (one transfer per file) are grouped into one card.
+- Sender and file names are untrusted: control and bidi characters are removed
+  and lengths capped, as in notifications.
+
+System notifications are still posted, silently and without a banner, while the
+card shows the same thing, so Notification Center keeps a history. They return to
+normal banners when the card is hidden or unavailable. Pressing a "received" one
+also selects the files. If the files are gone, the folder opens.
+
+Saved paths live in memory only (`HistoryEntryView::paths`) and are never
+serialized or sent to a web client.
 
 ## Files and ownership
 

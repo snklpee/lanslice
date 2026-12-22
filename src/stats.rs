@@ -1,6 +1,7 @@
 //! Session transfer metrics shared by browser and Quick Share transfers.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -85,6 +86,10 @@ pub struct HistoryEntryView {
     pub cancelled: bool,
     /// Wall-clock completion time (milliseconds since the Unix epoch).
     pub finished_unix_ms: u64,
+    /// Absolute paths saved by a successful receive or browser upload, as they
+    /// ended up on disk. Local only: never serialized, so no client sees them.
+    #[serde(skip)]
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -470,15 +475,23 @@ impl Stats {
     }
 
     pub fn finish(&self, id: &str, ok: bool) {
-        self.finish_with(id, ok, false);
+        self.finish_with(id, ok, false, Vec::new());
+    }
+
+    /// Mark a transfer as successfully finished and record the absolute paths
+    /// of the files it saved. Ignored (with empty paths) when `id` is unknown;
+    /// failed and cancelled transfers never carry paths.
+    pub fn finish_saved(&self, id: &str, paths: Vec<PathBuf>) {
+        self.finish_with(id, true, false, paths);
     }
 
     /// Mark a transfer as cancelled (failed, but labelled separately from errors).
     pub fn cancel(&self, id: &str) {
-        self.finish_with(id, false, true);
+        self.finish_with(id, false, true, Vec::new());
     }
 
-    fn finish_with(&self, id: &str, ok: bool, cancelled: bool) {
+    fn finish_with(&self, id: &str, ok: bool, cancelled: bool, paths: Vec<PathBuf>) {
+        let paths = if ok { paths } else { Vec::new() };
         let now = Instant::now();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
@@ -520,6 +533,7 @@ impl Stats {
             ok,
             cancelled: cancelled && !ok,
             finished_unix_ms,
+            paths,
         });
         while inner.history.len() > HISTORY_CAP {
             inner.history.pop_back();
@@ -566,6 +580,16 @@ impl TransferGuard {
         }
         if let Some(stats) = &self.stats {
             stats.finish(&self.id, ok);
+        }
+        self.finished = true;
+    }
+
+    pub(crate) fn finish_saved(&mut self, paths: Vec<PathBuf>) {
+        if self.finished {
+            return;
+        }
+        if let Some(stats) = &self.stats {
+            stats.finish_saved(&self.id, paths);
         }
         self.finished = true;
     }
@@ -668,6 +692,63 @@ mod tests {
         let receive = &snap.directions[3];
         assert_eq!(receive.bytes, 10);
         assert_eq!(receive.files, 3);
+    }
+
+    #[test]
+    fn finish_saved_records_paths_and_failures_keep_none() {
+        let stats = Stats::new();
+        let saved = PathBuf::from("/private/lanslice-secret/photo.jpg");
+        stats.begin("s1", TransferKind::BrowserUpload, "photo.jpg", 1, Some(3));
+        stats.add_bytes("s1", 3);
+        stats.finish_saved("s1", vec![saved.clone()]);
+        let snap = stats.snapshot();
+        assert_eq!(snap.history.len(), 1);
+        assert!(snap.history[0].ok);
+        assert_eq!(snap.history[0].paths, vec![saved.clone()]);
+        assert_eq!(snap.total_files, 1);
+
+        stats.begin("f1", TransferKind::BrowserUpload, "failed.txt", 1, None);
+        stats.finish("f1", false);
+        stats.begin("c1", TransferKind::QuickReceive, "Phone", 1, None);
+        stats.cancel("c1");
+
+        let snap = stats.snapshot();
+        assert_eq!(snap.history.len(), 3);
+        assert_eq!(snap.history[0].id, "c1");
+        assert!(snap.history[0].cancelled);
+        assert!(snap.history[0].paths.is_empty());
+        assert_eq!(snap.history[1].id, "f1");
+        assert!(!snap.history[1].ok);
+        assert!(snap.history[1].paths.is_empty());
+        assert_eq!(snap.history[2].id, "s1");
+        assert_eq!(snap.history[2].paths, vec![saved.clone()]);
+
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(!json.contains("\"paths\""), "{json}");
+        assert!(!json.contains("lanslice-secret"), "{json}");
+    }
+
+    #[test]
+    fn transfer_guard_finish_saved_records_paths() {
+        let stats = Arc::new(Stats::new());
+        let mut guard = TransferGuard::begin(
+            Some(stats.clone()),
+            "g".into(),
+            TransferKind::BrowserUpload,
+            "a.txt",
+            1,
+            Some(1),
+        );
+        guard.add_bytes(1);
+        guard.finish_saved(vec![PathBuf::from("/private/share/a.txt")]);
+        guard.finish(false);
+        let snap = stats.snapshot();
+        assert_eq!(snap.history.len(), 1);
+        assert!(snap.history[0].ok);
+        assert_eq!(
+            snap.history[0].paths,
+            vec![PathBuf::from("/private/share/a.txt")]
+        );
     }
 
     #[test]

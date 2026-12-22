@@ -5,8 +5,9 @@
 # By default this builds a release bundle through bundle-macos.sh (without
 # opening it), then stages only Lanslice.app plus an /Applications symlink,
 # verifies the signature and image, and writes
-# dist/Lanslice-<version>-<arch>.dmg. --skip-build reuses an existing
-# dist/Lanslice.app as-is.
+# dist/Lanslice-<full-semver>-<arch>.dmg (for example
+# dist/Lanslice-0.2.0-alpha.1-arm64.dmg), reading LansliceVersion from
+# Info.plist. --skip-build reuses an existing dist/Lanslice.app as-is.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -41,7 +42,10 @@ if [[ ! -d "$APP" ]]; then
   exit 1
 fi
 
-VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+if ! VERSION="$(plutil -extract LansliceVersion raw "$APP/Contents/Info.plist" 2>/dev/null)" || [[ -z "$VERSION" ]]; then
+  echo "missing LansliceVersion in $APP/Contents/Info.plist (rebuild with gui/scripts/bundle-macos.sh)" >&2
+  exit 1
+fi
 ARCH="$(lipo -archs "$APP/Contents/MacOS/Lanslice")"
 [[ "$ARCH" != *" "* ]] || ARCH=universal
 DMG="dist/Lanslice-${VERSION}-${ARCH}.dmg"

@@ -4,6 +4,38 @@
 # "exec" binary. Usage: bash gui/scripts/bundle-macos.sh [--debug] [--no-open]
 set -euo pipefail
 
+# Derive the numeric macOS bundle version fields from a SemVer string.
+# Sets MACOS_SHORT_VERSION (X.Y.Z) and MACOS_BUNDLE_VERSION (X.Y.Z plus
+# Apple's pre-release form: alpha.N -> aN, beta.N -> bN, rc.N -> fcN).
+# Fails on an unsupported pre-release suffix.
+derive_macos_versions() {
+  local full="$1"
+  local re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?$'
+  if [[ ! "$full" =~ $re ]]; then
+    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.1)" >&2
+    return 1
+  fi
+  MACOS_SHORT_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+  local pre="${BASH_REMATCH[5]}"
+  MACOS_BUNDLE_VERSION="$MACOS_SHORT_VERSION"
+  if [[ -n "$pre" ]]; then
+    if [[ ! "$pre" =~ ^(alpha|beta|rc)\.([1-9][0-9]*)$ ]]; then
+      echo "unsupported pre-release suffix '$pre' in version '$full' (expected -alpha.N, -beta.N, or -rc.N)" >&2
+      return 1
+    fi
+    local kind="${BASH_REMATCH[1]}"
+    local num="${BASH_REMATCH[2]}"
+    local tag
+    case "$kind" in
+      alpha) tag=a ;;
+      beta) tag=b ;;
+      rc) tag=fc ;;
+    esac
+    MACOS_BUNDLE_VERSION="${MACOS_SHORT_VERSION}${tag}${num}"
+  fi
+}
+
+main() {
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
@@ -68,7 +100,11 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.0-alpha.1}"
+if ! derive_macos_versions "$VERSION"; then
+  echo "cannot derive macOS bundle version from '$VERSION'" >&2
+  exit 1
+fi
 APP="$REPO_ROOT/dist/Lanslice.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -98,8 +134,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>${VERSION}</string>
+  <string>${MACOS_SHORT_VERSION}</string>
   <key>CFBundleVersion</key>
+  <string>${MACOS_BUNDLE_VERSION}</string>
+  <key>LansliceVersion</key>
   <string>${VERSION}</string>
   <key>LSAppNapIsDisabled</key>
   <true/>
@@ -137,4 +175,9 @@ fi
 echo "Built $APP"
 if [[ "$OPEN_APP" == "1" ]]; then
   open "$APP"
+fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
 fi

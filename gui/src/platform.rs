@@ -1,6 +1,7 @@
 //! OS integration: launch at login, login-launch detection, App Nap, keep awake.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 
 use rune::login_item::{self, LoginItemError, LoginItemOptions, LoginItemStatus};
 
@@ -12,6 +13,8 @@ use core::ptr::NonNull;
 use objc2::msg_send;
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2::runtime::{AnyClass, AnyObject, Bool};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{
     NSActivityOptions, NSAppleEventDescriptor, NSAppleEventManager, NSNotification,
@@ -225,6 +228,103 @@ impl Drop for KeepAwake {
     }
 }
 
+const MAX_REVEAL_FILES: usize = 500;
+
+fn existing_paths(paths: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| path.is_absolute() && std::fs::symlink_metadata(path).is_ok())
+        .take(limit)
+        .cloned()
+        .collect()
+}
+
+/// Select `paths` in the file manager. Returns false when none exist so the
+/// caller can open the folder instead. Call on the main thread.
+pub fn reveal_files(paths: &[PathBuf]) -> bool {
+    let claimed: Vec<PathBuf> = existing_paths(paths, MAX_REVEAL_FILES);
+    if claimed.is_empty() {
+        return false;
+    }
+    if cfg!(test) || rune::is_headless() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        reveal_macos(&claimed)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        rune::reveal_path(&claimed[0]).is_ok()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_macos(paths: &[PathBuf]) -> bool {
+    let dirs: Vec<bool> = paths
+        .iter()
+        .map(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+        .collect();
+    // SAFETY: NSURL, NSArray and NSWorkspace are system classes used inside an
+    // autorelease pool; pointers are checked before messaging.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let Some(url_cls) = AnyClass::get(c"NSURL") else {
+            return false;
+        };
+        let Some(array_cls) = AnyClass::get(c"NSArray") else {
+            return false;
+        };
+        let Some(ws_cls) = AnyClass::get(c"NSWorkspace") else {
+            return false;
+        };
+        let mut urls: Vec<*mut AnyObject> = Vec::with_capacity(paths.len());
+        for (path, is_dir) in paths.iter().zip(dirs) {
+            let text = NSString::from_str(&path.to_string_lossy());
+            let url: *mut AnyObject = msg_send![
+                url_cls,
+                fileURLWithPath: &*text,
+                isDirectory: Bool::new(is_dir)
+            ];
+            if url.is_null() {
+                return false;
+            }
+            urls.push(url);
+        }
+        let array: *mut AnyObject =
+            msg_send![array_cls, arrayWithObjects: urls.as_ptr(), count: urls.len()];
+        if array.is_null() {
+            return false;
+        }
+        let workspace: *mut AnyObject = msg_send![ws_cls, sharedWorkspace];
+        if workspace.is_null() {
+            return false;
+        }
+        let _: () = msg_send![workspace, activateFileViewerSelectingURLs: array];
+        true
+    })
+}
+
+/// Play a short system chime once without blocking. Call on the main thread.
+pub fn chime() {
+    if cfg!(test) || rune::is_headless() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: NSSound is a system class; the autoreleased sound outlives play.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let Some(cls) = AnyClass::get(c"NSSound") else {
+                return;
+            };
+            let name = NSString::from_str("Glass");
+            let sound: *mut AnyObject = msg_send![cls, soundNamed: &*name];
+            if !sound.is_null() {
+                let _: Bool = msg_send![sound, play];
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +385,28 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
+    }
+    #[test]
+    fn existing_paths_filters_relative_and_missing_and_caps() {
+        let dir =
+            std::env::temp_dir().join(format!("lanslice-platform-reveal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        let c = dir.join("c.txt");
+        for path in [&a, &b, &c] {
+            std::fs::write(path, b"x").expect("write");
+        }
+        let missing = dir.join("missing.txt");
+        let relative = PathBuf::from("relative.txt");
+
+        assert!(existing_paths(std::slice::from_ref(&relative), 10).is_empty());
+        assert!(existing_paths(std::slice::from_ref(&missing), 10).is_empty());
+        let kept = existing_paths(&[relative, missing, a.clone(), b.clone(), c.clone()], 2);
+        assert_eq!(kept, vec![a.clone(), b.clone()]);
+        assert!(a.is_file());
+        assert!(!reveal_files(&[dir.join("gone")]));
+        assert!(reveal_files(&[a, b.clone()]));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

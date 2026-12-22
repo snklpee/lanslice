@@ -86,6 +86,17 @@ The only place for browser/QR folder sharing. The folder comes from Settings or 
 
 Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `Incoming Quick Share` orange eyebrow, title `{sender} wants to send {n} file(s)`, summary `{n} files · {size}`, up to 5 filenames (plus `and {n} more`), and destination line `Files are saved to {folder name}.`. If the request carries a PIN, show the `incoming-pin` amber block with `PIN`, large digits, and `Confirm this matches the PIN shown on {sender}'s phone.`; otherwise `Confirm with {sender} before accepting these files.` If more requests are queued, show `{n} more request(s) waiting.` Buttons: secondary `Decline` (`incoming-reject`) and primary `Accept files` (`incoming-accept`, autofocused). Actions remove the request optimistically and send Accept/Reject to the backend. `Esc` and page shortcuts do nothing while the dialog is open; there is no automatic acceptance unless the current network is in Trusted networks. Tooltips: `Decline this transfer` and `Save these files to your received-files folder`.
 
+## 3.6 Transfer card (desktop)
+
+A small non-focusable overlay card in the top-right corner, below the menu bar, on the display under the pointer. It follows the `notifications` setting. One card at a time: oldest unanswered approval, fresh result, then running receive; a line says how many more are waiting. System notifications still post silently to Notification Center while the card shows the same thing, returning to banners when the card is hidden or unavailable.
+
+- **Approval:** sender, PIN, file names, count, and size, with `Decline` and `Accept` always visible. Only a press on `Accept` accepts, and Accept is ignored for the first 600 ms after the card appears or changes to another request. `×` hides the card and leaves the request waiting; pressing the body opens the app.
+- **Receiving:** progress bar, percent, bytes done and total, speed, and time left; stays until the transfer ends or `×` hides it (a hidden transfer does not return; its result arrives as an ordinary notification).
+- **Received:** who, what, and size with `Show in Finder`, which selects the saved files. Hides after 15 s unless the pointer is over it. **Failed** uses the same timeout; declined or cancelled transfers show nothing.
+- Browser uploads (one transfer per file) are grouped into one card. Sender and file names are sanitized (control/bidi characters removed, lengths capped) as in notifications.
+
+The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.1`); the UI still shows no version chip.
+
 ## 4. Settings sheet
 
 Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Settings save automatically. Show receive and link timing only in relevant sections. The folder shortcut opens Share link directly.

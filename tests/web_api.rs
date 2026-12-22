@@ -802,6 +802,54 @@ async fn browser_transfers_are_recorded_in_stats() {
 }
 
 #[tokio::test]
+async fn upload_with_collision_records_renamed_path_in_stats() {
+    let fx = Fixture::new();
+    let stats = Arc::new(Stats::new());
+    let shared = stats.clone();
+    let app = fx.app_with(move |c| c.stats = Some(shared));
+
+    let r = put(&app, &api("upload?path=docs/report.txt"), &[], "one").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.json()["renamed"], false);
+    let r = put(&app, &api("upload?path=docs/report.txt"), &[], "two").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.json()["renamed"], true);
+    assert_eq!(r.json()["path"], "docs/report (1).txt");
+    let r = put(&app, &api("upload?path=docs/report.txt"), &[], "three").await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.json()["path"], "docs/report (2).txt");
+
+    // Downloaded files keep empty paths.
+    let r = get(&app, &api("download?path=a.txt")).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    let snap = stats.snapshot();
+    assert_eq!(snap.history.len(), 4);
+    assert_eq!(snap.history[0].kind, TransferKind::BrowserDownload);
+    assert!(snap.history[0].paths.is_empty());
+    assert_eq!(snap.history[1].kind, TransferKind::BrowserUpload);
+    assert_eq!(
+        snap.history[1].paths,
+        vec![fx.root.join("docs/report (2).txt")]
+    );
+    assert_eq!(
+        snap.history[2].paths,
+        vec![fx.root.join("docs/report (1).txt")]
+    );
+    assert_eq!(snap.history[3].paths, vec![fx.root.join("docs/report.txt")]);
+    assert!(snap
+        .history
+        .iter()
+        .filter(|e| e.kind == TransferKind::BrowserUpload)
+        .flat_map(|e| e.paths.iter())
+        .all(|p| p.is_absolute()));
+
+    let json = serde_json::to_string(&snap).unwrap();
+    assert!(!json.contains("paths"), "{json}");
+    assert!(!json.contains(&fx.root.display().to_string()), "{json}");
+}
+
+#[tokio::test]
 async fn quick_endpoints_report_unavailable_without_engine() {
     let fx = Fixture::new();
     let app = fx.app();

@@ -19,7 +19,12 @@ bash gui/scripts/bundle-macos.sh
 ```
 
 The bundle is written to `dist/Lanslice.app`; pass `--debug` for an unoptimized
-debug build or `--no-open` to only build it. For quick development runs,
+debug build or `--no-open` to only build it. Versions follow SemVer
+(`0.2.0-alpha.1` in `gui/Cargo.toml`). The bundle script derives numeric
+Info.plist values from the full version: `CFBundleShortVersionString` `0.2.0`,
+`CFBundleVersion` `0.2.0a1` (alpha.N → aN, beta.N → bN, rc.N → fcN), and
+`LansliceVersion` holds the full string. `package-macos.sh` names the DMG with
+the full version, e.g. `dist/Lanslice-0.2.0-alpha.1-arm64.dmg`. For quick development runs,
 `cargo run -p lanslice-gui` works, but a raw binary is unoptimized and macOS
 shows the generic `exec` icon/name in Cmd+Tab and the Dock. Dependency crates
 are optimized even in the dev profile so Quick Share crypto is not painfully
@@ -86,6 +91,13 @@ bar or `⌘Q` always quits; with it off, closing the window quits too.
   accepts; dismissing it does nothing. Auto-accepted, received, and failed
   transfers also notify; clicking a received notification reveals the
   received-files folder.
+- **Transfer card** — a top-right card below the menu bar on the active display
+  shows approvals with **Accept** and **Decline** always visible (explicit
+  press only, ignored for 600 ms after appearing or switching request), live
+  receive progress, and **Show in Finder** for received files. One card at a
+  time; notifications still go silently to Notification Center for history.
+  The card follows the Notifications setting and does not honour Focus or Do
+  Not Disturb.
 - **Start at login** (off by default) — uses the OS login item (macOS
   `SMAppService`) as the only source of truth and is not stored in
   `gui-settings.json`. A login launch starts without a window or Dock icon.
