@@ -1,0 +1,289 @@
+//! OS integration: launch at login, login-launch detection, App Nap, keep awake.
+
+use std::cell::Cell;
+
+use rune::login_item::{self, LoginItemError, LoginItemOptions, LoginItemStatus};
+
+#[cfg(target_os = "macos")]
+use block2::{DynBlock, RcBlock};
+#[cfg(target_os = "macos")]
+use core::ptr::NonNull;
+#[cfg(target_os = "macos")]
+use objc2::msg_send;
+#[cfg(target_os = "macos")]
+use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{
+    NSActivityOptions, NSAppleEventDescriptor, NSAppleEventManager, NSNotification,
+    NSNotificationCenter, NSProcessInfo, NSString,
+};
+#[cfg(target_os = "macos")]
+use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::sync::Once;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
+
+/// Argument that starts the app without a window.
+pub const BACKGROUND_ARG: &str = "--background";
+
+fn login_options() -> LoginItemOptions {
+    let options = LoginItemOptions::new()
+        .app_id("dev.lanslice.gui")
+        .display_name("Lanslice");
+    #[cfg(not(target_os = "macos"))]
+    let options = options.arg(BACKGROUND_ARG);
+    options
+}
+
+fn short_login_error(error: LoginItemError) -> String {
+    match error {
+        LoginItemError::Invalid(why) => format!("Invalid login item settings: {why}"),
+        LoginItemError::Unsupported(_) => {
+            "Start at login is not supported on this system".to_string()
+        }
+        LoginItemError::Denied(why) => format!("Login item was denied: {why}"),
+        LoginItemError::Failed(why) => format!("Could not update start at login: {why}"),
+    }
+}
+
+/// Current launch-at-login state. Blocks; call off the UI thread.
+pub fn login_status() -> LoginItemStatus {
+    login_item::status_with(&login_options())
+}
+
+/// Register or unregister launch at login. Blocks; call off the UI thread.
+pub fn set_login(enabled: bool) -> Result<LoginItemStatus, String> {
+    login_item::set_enabled_with(enabled, &login_options()).map_err(short_login_error)
+}
+
+fn should_start_background(
+    args: impl IntoIterator<Item = impl AsRef<str>>,
+    launched_as_login_item: bool,
+) -> bool {
+    launched_as_login_item || args.into_iter().any(|arg| arg.as_ref() == BACKGROUND_ARG)
+}
+
+thread_local! {
+    static ON_LAUNCH_CALLED: Cell<bool> = const { Cell::new(false) };
+    static ON_LAUNCH_DELIVERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn deliver_launch(f: &impl Fn(bool), background: bool) {
+    if !ON_LAUNCH_DELIVERED.with(|called| called.replace(true)) {
+        f(background);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_launch_is_login_item() -> bool {
+    const EVENT_OAPP: u32 = u32::from_be_bytes(*b"oapp");
+    const KEYWORD_PRDT: u32 = u32::from_be_bytes(*b"prdt");
+    const PROP_DATA_LOGIN: u32 = u32::from_be_bytes(*b"lgit");
+
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
+    };
+    // SAFETY: `event` is a live NSAppleEventDescriptor; the selectors return
+    // scalar FourCC values or a retained descriptor typed as such.
+    unsafe {
+        let event_id: u32 = msg_send![&*event, eventID];
+        if event_id != EVENT_OAPP {
+            return false;
+        }
+        let param: Option<Retained<NSAppleEventDescriptor>> =
+            msg_send![&*event, paramDescriptorForKeyword: KEYWORD_PRDT];
+        param.is_some_and(|param| {
+            let code: u32 = msg_send![&*param, enumCodeValue];
+            code == PROP_DATA_LOGIN
+        })
+    }
+}
+
+/// Calls `f(started_in_background)` exactly once when launch finishes. Call on
+/// the main thread before `App::run`.
+pub fn on_launch(f: impl Fn(bool) + 'static) {
+    if ON_LAUNCH_CALLED.with(|called| called.replace(true)) {
+        return;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let background = should_start_background(std::env::args(), false);
+        deliver_launch(&f, background);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
+        let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            let login_item = current_launch_is_login_item();
+            let background = should_start_background(std::env::args(), login_item);
+            deliver_launch(&f, background);
+        });
+        let block_ref: &DynBlock<dyn Fn(NonNull<NSNotification>)> = &block;
+        // SAFETY: Observing on the main thread with a nil queue; the returned
+        // observer token is leaked so the center keeps the block alive.
+        let token = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(&name),
+                None,
+                None,
+                block_ref,
+            )
+        };
+        std::mem::forget(token);
+    }
+}
+
+/// Opt out of App Nap for the life of the process.
+pub fn prevent_app_nap() {
+    #[cfg(target_os = "macos")]
+    {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let info = NSProcessInfo::processInfo();
+            let reason = NSString::from_str("Lanslice shares files on the local network");
+            let token = info.beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                &reason,
+            );
+            std::mem::forget(token);
+        });
+    }
+}
+
+/// Prevents idle system sleep on AC power while held on.
+#[derive(Debug, Default)]
+pub struct KeepAwake {
+    #[cfg(target_os = "macos")]
+    child: Option<Child>,
+    #[cfg(target_os = "macos")]
+    last_spawn: Option<Instant>,
+}
+
+impl KeepAwake {
+    /// Idempotent. A failure to start is retried on the next call.
+    pub fn set(&mut self, on: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            const RESPAWN_INTERVAL: Duration = Duration::from_secs(30);
+
+            if !on {
+                self.kill_child();
+                self.last_spawn = None;
+                return;
+            }
+            if self.child.is_some() {
+                let alive = self
+                    .child
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+                if alive {
+                    return;
+                }
+                self.kill_child();
+            }
+            if self
+                .last_spawn
+                .is_some_and(|at| at.elapsed() < RESPAWN_INTERVAL)
+            {
+                return;
+            }
+
+            let pid = std::process::id().to_string();
+            let spawned = Command::new("/usr/bin/caffeinate")
+                .args(["-s", "-w", pid.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            if let Ok(child) = spawned {
+                self.child = Some(child);
+                self.last_spawn = Some(Instant::now());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = on;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn kill_child(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.kill_child();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_decision_checks_login_event_and_args() {
+        assert!(!should_start_background(
+            ["/Applications/Lanslice.app"],
+            false
+        ));
+        assert!(should_start_background(
+            ["/Applications/Lanslice.app", BACKGROUND_ARG],
+            false
+        ));
+        assert!(should_start_background(
+            ["/Applications/Lanslice.app"],
+            true
+        ));
+        assert!(should_start_background([BACKGROUND_ARG.to_string()], false));
+    }
+
+    #[test]
+    fn login_round_trip_uses_memory_backend() {
+        std::env::set_var(login_item::MEMORY_ENV, "memory");
+        assert_eq!(set_login(false), Ok(LoginItemStatus::Disabled));
+        assert_eq!(login_status(), LoginItemStatus::Disabled);
+
+        assert_eq!(set_login(true), Ok(LoginItemStatus::Enabled));
+        assert_eq!(login_status(), LoginItemStatus::Enabled);
+
+        assert_eq!(set_login(false), Ok(LoginItemStatus::Disabled));
+        assert_eq!(login_status(), LoginItemStatus::Disabled);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keep_awake_starts_idempotently_and_stops() {
+        let mut awake = KeepAwake::default();
+        awake.set(true);
+        let pid = awake.child.as_ref().expect("caffeinate should start").id();
+        assert!(awake
+            .child
+            .as_mut()
+            .expect("child present")
+            .try_wait()
+            .expect("try_wait")
+            .is_none());
+
+        awake.set(true);
+        assert_eq!(awake.child.as_ref().expect("child present").id(), pid);
+
+        awake.set(false);
+        assert!(awake.child.is_none());
+        // SAFETY: `pid` is a positive process id and signal 0 only probes existence.
+        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        assert_eq!(result, -1, "caffeinate should be gone");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+}

@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "lanslice"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1473,11 +1473,15 @@ dependencies = [
 
 [[package]]
 name = "lanslice-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "block2",
  "lanslice",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "rune",
+ "rune-notify",
  "serde",
  "serde_json",
  "tempfile",
@@ -2500,6 +2504,23 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=631845a64340073d0e45659867c8673816e50579#631845a64340073d0e45659867c8673816e50579"
 
 [[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=631845a64340073d0e45659867c8673816e50579#631845a64340073d0e45659867c8673816e50579"
+dependencies = [
+ "block2",
+ "js-sys",
+ "objc2",
+ "rune-core",
+ "rune-dbus",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "windows",
+ "windows-core",
+ "windows-registry",
+]
+
+[[package]]
 name = "rune-paint"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=631845a64340073d0e45659867c8673816e50579#631845a64340073d0e45659867c8673816e50579"
@@ -2948,7 +2969,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
 dependencies = [
  "foldhash",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]

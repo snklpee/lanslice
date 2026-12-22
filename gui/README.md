@@ -51,9 +51,10 @@ and incoming-transfer approval open as modal overlays over a scrim.
 
 ### Always-on receiving and approval
 
-While Lanslice is open with Quick Share enabled (and Read-only off), the Mac
+While Lanslice is running with Quick Share enabled (and Read-only off), the Mac
 automatically advertises as a visible Quick Share device on the local network —
-you do not need to start a share link first. The received-files destination
+you do not need to start a share link first, and closing the window keeps it
+running. The received-files destination
 defaults to `~/Downloads/Lanslice`, is created/rechecked at startup, and can be
 changed anytime with **Choose folder…** in Settings or
 **Receiving ▸ Choose Received Files Folder…**.
@@ -68,6 +69,36 @@ networks still ask for approval. The macOS **Receiving** menu also has
 **Review Incoming Transfer…** (enabled when a request is waiting),
 **Receive via Quick Share** (checked toggle), and **Open Received Files
 Folder**.
+
+### Run in the background
+
+With **Keep running when closed** on (Settings → **Background**, default on),
+closing the window hides it from the Dock and leaves Lanslice, Quick Share
+receive, and any active share link running. Reopen from the menu bar icon
+(**Open Lanslice**), Finder, Spotlight, or `open`. **Quit Lanslice** in the menu
+bar or `⌘Q` always quits; with it off, closing the window quits too.
+
+- **Menu bar icon** — present whenever the app runs; it carries the status line
+  and the same common actions as the macOS menus.
+- **Notifications** (default on) — incoming approval requests show the sender,
+  files, size, and PIN with **Accept** and **Decline** buttons; clicking the
+  notification opens the approval dialog. Only an explicit **Accept** press
+  accepts; dismissing it does nothing. Auto-accepted, received, and failed
+  transfers also notify; clicking a received notification reveals the
+  received-files folder.
+- **Start at login** (off by default) — uses the OS login item (macOS
+  `SMAppService`) as the only source of truth and is not stored in
+  `gui-settings.json`. A login launch starts without a window or Dock icon.
+- **Keep Mac awake while plugged in** (off by default, macOS only) — prevents
+  idle sleep on AC power while receiving is on; the display may still sleep.
+
+Limits: a sleeping or lid-closed Mac is not visible to other devices; the Mac
+and phone must be on the same network; macOS asks for notification and local
+network permission; and because builds are ad-hoc signed, macOS may ask for
+those permissions again after an update.
+
+To upgrade: quit the running app from the menu bar (**Quit Lanslice**), then
+drag the new app from the DMG into **Applications**, replacing the old one.
 
 ### Send files
 
@@ -185,6 +216,11 @@ opens **Share link** directly. Tabs:
   the saved preference), device name, and **Trusted networks** (current network
   display, **Add current network**, remove entries; auto-accept applies only
   while connected to a trusted network).
+- **Background:** **Keep running when closed** (`toggle-run-in-background`,
+  closes the window while keeping Lanslice running), **Start at login**
+  (`toggle-start-at-login`, OS login item), **Notifications**
+  (`toggle-notifications`), and **Keep Mac awake while plugged in**
+  (`toggle-keep-awake`, macOS only).
 - **Advanced:** browser/QR share-link server limits: **Port** (blank = random
   free port; placeholder `Auto`) and **Upload limit per file** (blank =
   unlimited; placeholder `Unlimited`), with tooltips and the blank-field
@@ -217,8 +253,10 @@ handling.
 
 ## Settings file
 
-Preferences, including `onboarded`, `theme`, and `theme_mode`, are saved
-automatically to the platform config path and reloaded on launch:
+Preferences, including `onboarded`, `theme`, `theme_mode`,
+`run_in_background`, `notifications`, and `keep_awake`, are saved
+automatically to the platform config path and reloaded on launch. Start at
+login is not stored here; the OS login item is the only source of truth:
 
 | Platform | Path |
 | --- | --- |
@@ -328,8 +366,8 @@ size, tall `1080x1600` PNGs for `send`, `sharing`, `activity`, `settings`,
 `trusted`, and `incoming`, runs `gui/scripts/smoke.json` (switches to Quick
 Share and focuses the `device-name` field) against the `settings` scene, plus
 hover, drag-hover, menu-dispatch, header Settings, and Share link / Quick
-Share / Advanced section-tab snapshots. All scenes render and were inspected on
-macOS.
+Share / Background / Advanced section-tab snapshots. All scenes render and were
+inspected on macOS.
 
 Packaging notes for the macOS `.app` bundle live in [`PACKAGING.md`](PACKAGING.md). `gui/scripts/bundle-macos.sh`
 builds `dist/Lanslice.app` with `gui/icon.icns`; Finder/Explorer context-menu
@@ -344,4 +382,8 @@ plans are in [`../ROADMAP.md`](../ROADMAP.md).
   a real window, native file/folder dialogs, drag-and-drop from Finder, or live
   network activity.
 - `bash gui/scripts/package-macos.sh` builds a drag-to-Applications DMG.
-  The app is ad-hoc signed. Downloaded builds may be blocked by Gatekeeper.
+  The app is ad-hoc signed. Downloaded builds may be blocked by Gatekeeper, and
+  macOS may ask for notification and local network permission again after an
+  update.
+- Background mode is implemented for macOS; other platforms use the same code
+  where Rune supports it and are untested.

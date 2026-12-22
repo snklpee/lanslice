@@ -1,6 +1,8 @@
 # Rune's own bundler (`rune bundle` from `gui/`) reads this file. The checked-in
 # macOS development/release helper is `gui/scripts/bundle-macos.sh`, which does
-# not require installing the Rune CLI and produces the same app layout.
+# not require installing the Rune CLI and produces the same app layout. That
+# script also sets the boolean Info.plist key `LSAppNapIsDisabled`; Rune's
+# `[bundle.usage]` table only carries usage-description strings.
 [bundle]
 package = "lanslice-gui"
 bin = "lanslice-gui"

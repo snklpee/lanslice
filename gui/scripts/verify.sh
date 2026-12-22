@@ -57,11 +57,19 @@ file "$OUT_DIR/gui-menu-settings.png"
 run "$BIN" --snap "$OUT_DIR/gui-settings-gear.png" --scene idle \
   --script gui/scripts/gear-settings.json --at 0.6 --settle
 file "$OUT_DIR/gui-settings-gear.png"
-for section in share quick advanced; do
+for section in share quick background advanced; do
   run "$BIN" --snap "$OUT_DIR/gui-settings-$section.png" --scene settings \
     --script "gui/scripts/settings-$section.json" --at 0.6 --settle
   file "$OUT_DIR/gui-settings-$section.png"
 done
+
+# Clicking Background shows the start-at-login control.
+run "$BIN" --tree "$OUT_DIR/gui-settings-background-tree.json" --scene settings \
+  --script gui/scripts/settings-background.json --at 0.6 --settle
+grep -q '"key": "toggle-start-at-login"' "$OUT_DIR/gui-settings-background-tree.json" || {
+  echo "Background tab did not show start at login" >&2
+  exit 1
+}
 
 # Both global entry points open Appearance on a fresh launch.
 for script in menu-settings gear-settings; do

@@ -9,7 +9,7 @@ Share** sheet, so they can push files straight in without opening a browser.
 
 No cloud. No account. No app on the phone. Nothing leaves your local network.
 
-> Status: pre-release, `0.1.0`. The browser path is built and tested on macOS.
+> Status: pre-release, `0.2.0`. The browser path is built and tested on macOS.
 > The Quick Share engine is integrated and its discovery has been verified on this
 > machine; end-to-end transfer with a physical Android phone still needs a real
 > device test. See [Limitations](#limitations).
@@ -162,15 +162,15 @@ What it does:
 - **Three tabs** — **Send files** (default), **Share link**, and **Activity**,
   with a header status chip, Settings button, and guide `?` button. On macOS,
   **Settings…** (`⌘,`) is also in the app menu.
-- **Always-on Quick Share receiving** — while Lanslice is open with Quick Share
-  enabled, the Mac stays visible to Android devices on the same network. The
-  default **received-files folder** is `~/Downloads/Lanslice`, created and
-  rechecked at startup; change it anytime in Settings. Incoming transfers ask
-  for approval with the sender, files and matching PIN, unless the current
-  network is added to **Trusted networks** for auto-accept. Automatic
-  acceptance is never on by default. The macOS **Receiving** menu provides
-  Review Incoming Transfer, Receive via Quick Share, Trusted Networks,
-  Open Received Files Folder, and Choose Received Files Folder.
+- **Always-on Quick Share receiving** — while Lanslice is running (even with the
+  window closed) and Quick Share is enabled, the Mac stays visible to Android
+  devices on the same network. The default **received-files folder** is
+  `~/Downloads/Lanslice`, created and rechecked at startup; change it anytime in
+  Settings. Incoming transfers ask for approval with the sender, files and
+  matching PIN, unless the current network is added to **Trusted networks** for
+  auto-accept. Automatic acceptance is never on by default. The macOS
+  **Receiving** menu provides Review Incoming Transfer, Receive via Quick Share,
+  Trusted Networks, Open Received Files Folder, and Choose Received Files Folder.
 - **File-first Quick Share send** — drop or pick arbitrary files from anywhere
   on disk (up to 200), discover nearby Android devices or show a QR code, pick
   a device, and send. Sending uses the always-on receiver engine (a send-only
@@ -204,10 +204,13 @@ What it does:
 - **Onboarding and Settings** — a first-run four-step guide (also replayable
   from `?` or ⌘?) and a Settings sheet opened from the header Settings button on every
   platform (and `Lanslice ▸ Settings…` on macOS). Click-through tabs split it
-  into **Appearance**, **Share link**, **Quick Share**, and **Advanced** (port
+  into **Appearance**, **Share link**, **Quick Share**, **Background** (run in the
+  background, start at login, notifications, keep awake), and **Advanced** (port
   and upload limit live under Advanced). Settings save automatically; receive
   settings update when Settings closes, and share-link changes apply next
-  start. The settings JSON includes `onboarded`, `theme`, and `theme_mode` at
+  start. The settings JSON includes `onboarded`, `theme`, `theme_mode`,
+  `run_in_background`, `notifications`, and `keep_awake` (start at login is
+  owned by the OS login item) at
   `~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux, or
   `%APPDATA%\lanslice\gui-settings.json` on Windows.
@@ -215,6 +218,37 @@ What it does:
   `⌘D` find devices, `⌘↩` primary action, `⌘C` copy link, `⌘R` refresh folder
   list, and `Esc` to close dialogs or cancel reset. In read-only mode browser
   uploads and Quick Share are disabled.
+
+### Run in the background
+
+Lanslice keeps sharing while its window is closed. Closing the window hides it
+from the Dock and leaves the menu bar icon, Quick Share receive, and any active
+share link running. Quit from the menu bar icon (**Quit Lanslice**) or press
+`⌘Q` to stop everything. Turn off **Keep running when closed** in Settings →
+**Background** if you want closing the window to quit instead.
+
+- **Menu bar icon** — present whenever Lanslice is running. It shows the status
+  and offers **Open Lanslice**, **Review Incoming Transfer…**, **Receive via
+  Quick Share**, **Start at Login**, **Stop Sharing Link** while sharing,
+  **Open Received Files Folder**, **Settings…**, and **Quit Lanslice**.
+- **Notifications** — incoming approval requests show the sender, files, size,
+  and PIN with **Accept** and **Decline** buttons; clicking the notification
+  opens the approval dialog. Only pressing **Accept** accepts; dismissing the
+  notification does nothing. Auto-accepted, received, and failed transfers also
+  notify. Notifications can be turned off in Settings → **Background**.
+- **Start at login** — off by default. Toggle it in Settings → **Background**
+  or from the menu bar icon. A login launch starts in the background without a
+  window or Dock icon.
+- **Keep Mac awake while plugged in** — off by default (macOS). Prevents idle
+  sleep on AC power while receiving; the display may still sleep.
+
+Limits: a sleeping or lid-closed Mac is invisible to other devices; the Mac and
+phone must be on the same network; macOS asks for notification and local
+network permission; and because builds are ad-hoc signed, macOS may ask for
+those permissions again after an update.
+
+To upgrade: quit the running app from the menu bar icon (**Quit Lanslice**), then
+drag the new app from the DMG into **Applications**, replacing the old one.
 
 Build and open the macOS app (requires `protoc` in `PATH`; the first build
 needs network access to fetch the pinned Rune git dependency). The bundle uses

@@ -15,6 +15,8 @@ Implementation contract for the Rune GUI: screen structure, states, exact copy, 
 - **Main surface:** only the active tab plus inline notices. Never show Start/Choose-folder CTAs outside their one designated place.
 - **Overlays:** Settings sheet, Onboarding overlay, and Incoming Quick Share approval cover the header and content with the theme's ink scrim (42% light themes, 62% dark themes); focus is trapped until closed. Approval is always topmost if it arrives while Settings or onboarding is open.
 - **Native menus (macOS):** `Lanslice ▸ Settings…` (`⌘,`); top-level `Receiving` menu with `Review Incoming Transfer…` (`⇧⌘A`, enabled only when pending), checkable `Receive via Quick Share`, `Trusted Networks` submenu (`Add Current Network` when the live subnet is not yet trusted, `Manage Trusted Networks… (N)`, checked disabled entries for each trusted CIDR), separator, `Open Received Files Folder`, and `Choose Received Files Folder…`.
+- **Window close and background mode:** with **Keep running when closed** (`run_in_background`, default on), closing the window hides it and removes the Dock icon while the app keeps running — the menu bar icon stays and Quick Share receive, an active share link, and pending approvals continue. Reopening from the menu bar (`Open Lanslice`), Finder, Spotlight, or `open` shows the window and restores the Dock icon. With it off, closing the window quits. `⌘Q` and **Quit Lanslice** always quit. A login launch starts without a window or Dock icon. Approval policy is unchanged in the background, and closing the window never accepts a transfer.
+- **Menu bar (tray) icon:** present whenever the app runs, with accessibility label `Lanslice — {status}`. Menu order: disabled status line (`Receiving off (read-only)`, `Receiving off`, `1 transfer waiting` / `{n} transfers waiting`, `Visible as {device name}`, or `Starting…`), separator, `Open Lanslice`, `Review Incoming Transfer…` (`Review Incoming Transfers ({n})…` when more than one; disabled when none), separator, checkable `Receive via Quick Share` (disabled while Read-only is on), checkable `Start at Login` (disabled when unavailable), `Stop Sharing Link` (only while a link share is active), `Open Received Files Folder`, separator, `Settings…`, `Quit Lanslice`.
 
 ## 2. Send files tab
 
@@ -88,7 +90,7 @@ Topmost modal dialog (520 wide) over a 42% ink scrim, with a 22 radius card, `In
 
 Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed header/footer). Header `Settings` + close `×`. Settings save automatically. Show receive and link timing only in relevant sections. The folder shortcut opens Share link directly.
 
-**Navigation:** a click-through tab strip (`settings-tabs`, role `tablist`, label `Settings sections`) under the persistent note with role `tab` controls `Appearance` (`settings-tab-appearance`), `Share link` (`settings-tab-share`), `Quick Share` (`settings-tab-quick`), and `Advanced` (`settings-tab-advanced`). The active tab uses the accent-soft fill and accent-dark text; only the selected section body renders, making the sheet compact (no single long scroll). Selecting a tab keeps the sheet open and updates `State.settings_section`; sections reset to Appearance in snapshot scenes. A11y: tabs report selected state, are focusable, and activate on Return/click.
+**Navigation:** a click-through tab strip (`settings-tabs`, role `tablist`, label `Settings sections`) under the persistent note with role `tab` controls `Appearance` (`settings-tab-appearance`), `Share link` (`settings-tab-share`), `Quick Share` (`settings-tab-quick`), `Background` (`settings-tab-background`), and `Advanced` (`settings-tab-advanced`). The active tab uses the accent-soft fill and accent-dark text; only the selected section body renders, making the sheet compact (no single long scroll). Selecting a tab keeps the sheet open and updates `State.settings_section`; sections reset to Appearance in snapshot scenes. A11y: tabs report selected state, are focusable, and activate on Return/click.
 
 ### `Appearance` tab
 
@@ -110,6 +112,14 @@ Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed h
 - `Device name` placeholder `lanslice (your-hostname)`. Tooltip: `Name shown to nearby Android devices`.
 - **Trusted networks** block (`trusted-networks`): heading `Trusted networks`, helper `Auto-accept incoming files only while connected to a trusted network.`, secondary `Add current network` (disabled when no live subnet or it is already trusted; tooltip `Auto-accept incoming Quick Share files while connected to this network`), current network line `Current network: {cidr}` / `Current network: {cidr} (trusted)` / `No Wi-Fi/Ethernet network detected.` List rows (mono CIDR, green dot, ghost `Remove`, tooltip `Stop auto-accepting transfers on this network`); empty copy `No trusted networks. Every incoming transfer asks for approval.`
 - Closing copy: `Quick Share receive stays on while Lanslice is open. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.`
+
+### `Background` tab
+
+- Toggle `Keep running when closed` (`toggle-run-in-background`, default on) — `Closing the window leaves Lanslice in the menu bar, still receiving files.`
+- Toggle `Start at login` (`toggle-start-at-login`, off by default; the OS login item is the only source of truth) — `Open Lanslice in the menu bar at login, without a window.` When the login item requires approval, show `Allow Lanslice in System Settings → Login Items` with secondary `Open Login Items` (`open-login-settings`, tooltip `Open Login Items in System Settings`). When the app is not in Applications, show `Move Lanslice to the Applications folder to start at login.` Errors appear inline.
+- Toggle `Notifications` (`toggle-notifications`, default on) — `When someone sends you a file.` When macOS notification permission is denied, show `Notifications are turned off for Lanslice in System Settings.` with secondary `Open Notifications` (`open-notification-settings`, tooltip `Open Notifications in System Settings`). When unavailable, show `Notifications need the installed Lanslice app.`
+- Toggle `Keep Mac awake while plugged in` (`toggle-keep-awake`, default off, macOS only) — `Stops idle sleep so nearby devices can find this Mac. The display can still turn off.`
+- Footer helper (`background-footer`): `A sleeping Mac, or one with its lid closed, is not visible to other devices.`
 
 ### `Advanced` tab
 

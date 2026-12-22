@@ -61,6 +61,10 @@ their licences:
 | futures-util | MIT OR Apache-2.0 | stream adapters |
 | tracing-subscriber | MIT | `--verbose` logging |
 | rune (git, see above) | MIT | optional `lanslice-gui` desktop app |
+| rune-notify (git, part of Rune) | MIT | desktop notifications in `lanslice-gui` |
+| objc2 | MIT | macOS Objective-C bindings in `lanslice-gui` |
+| objc2-foundation | MIT | macOS Foundation bindings in `lanslice-gui` |
+| block2 | MIT | Objective-C block support for macOS platform integration |
 
 Run `cargo deny check licenses` (or `cargo about`) before a release to
 regenerate this list mechanically.

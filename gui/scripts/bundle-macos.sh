@@ -68,7 +68,7 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 APP="$REPO_ROOT/dist/Lanslice.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -101,6 +101,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
   <string>${VERSION}</string>
+  <key>LSAppNapIsDisabled</key>
+  <true/>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>

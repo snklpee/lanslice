@@ -6,15 +6,17 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::time::Duration;
 
-use lanslice::quick::{QuickReceiver, QuickSender, QuickService, SendFileSpec};
+use lanslice::quick::{QuickReceiver, QuickSender, QuickService, QuickStateView, SendFileSpec};
 use lanslice::session::{
     start_receiver_with_stats, start_share_with_stats, ReceiveSettings, ShareHandle, ShareInfo,
     ShareSettings,
 };
-use lanslice::stats::Stats;
+use lanslice::stats::{Stats, StatsSnapshot, TransferKind};
 use rune::Waker;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
 
 pub enum Command {
     Start(ShareSettings),
@@ -22,6 +24,9 @@ pub enum Command {
     /// Start, update, or stop the always-on Quick Share receiver. `None`
     /// disables it (Quick Share off or read-only).
     ConfigureReceiver(Option<ReceiveSettings>),
+    /// Restart the always-on receiver with its current settings (after wake or a
+    /// network change). Deferred while a transfer or approval is in progress.
+    RefreshReceiver,
     /// Approve/decline an inbound request queued by the GUI receiver.
     IncomingAccept(String),
     IncomingReject(String),
@@ -72,44 +77,358 @@ impl Backend {
     }
 }
 
-/// Keep the desired idle receiver in sync with `idle`. The link-share engine
-/// takes priority; callers only invoke this while no `ShareHandle` is active.
-async fn sync_idle_receiver(
-    idle: &mut Option<(QuickReceiver, ReceiveSettings)>,
-    desired: Option<ReceiveSettings>,
-    stats: &Arc<Stats>,
-    emit: &mut impl FnMut(Event),
-) {
-    if idle
-        .as_ref()
-        .is_some_and(|(_, cfg)| Some(cfg) == desired.as_ref())
-    {
-        return;
+const BUSY_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+/// After a wake or network change, a transfer with no progress for this long is
+/// a dead connection.
+const REFRESH_STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// People may take a while to answer an approval or pick a device; senders give
+/// up well before this.
+const REFRESH_WAITING_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Delay before retrying a failed idle-receiver start. `failures` is the
+/// 1-based count of consecutive failures: 5, 10, 20, 40, then 60 s (cap).
+fn retry_delay(failures: u32) -> Duration {
+    let secs = match failures {
+        0 | 1 => 5,
+        2 => 10,
+        3 => 20,
+        4 => 40,
+        _ => 60,
+    };
+    Duration::from_secs(secs)
+}
+
+fn is_terminal_transfer_state(state: &str) -> bool {
+    matches!(
+        state,
+        "finished" | "failed" | "cancelled" | "rejected" | "disconnected"
+    )
+}
+
+fn quick_state_is_busy(state: &QuickStateView) -> bool {
+    state.discovering
+        || !state.incoming.is_empty()
+        || state
+            .transfer
+            .as_ref()
+            .is_some_and(|t| !t.done && !is_terminal_transfer_state(t.state))
+}
+
+fn stats_has_quick_transfer(state: &StatsSnapshot) -> bool {
+    state.active.iter().any(|transfer| {
+        matches!(
+            transfer.kind,
+            TransferKind::QuickReceive | TransferKind::QuickSend
+        )
+    })
+}
+
+fn cancel_active_quick_transfers(stats: &Stats) {
+    for transfer in stats.snapshot().active {
+        if matches!(
+            transfer.kind,
+            TransferKind::QuickReceive | TransferKind::QuickSend
+        ) {
+            stats.cancel(&transfer.id);
+        }
     }
-    let had_idle = if let Some((old, _)) = idle.take() {
-        old.stop().await;
-        true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RefreshProgress {
+    active_quick: Vec<(String, u64)>,
+    incoming: Vec<String>,
+    outbound: Option<(String, &'static str, u64)>,
+    discovering: bool,
+}
+
+fn refresh_progress(state: &QuickStateView, stats: &StatsSnapshot) -> RefreshProgress {
+    let mut active_quick: Vec<(String, u64)> = stats
+        .active
+        .iter()
+        .filter(|transfer| {
+            matches!(
+                transfer.kind,
+                TransferKind::QuickReceive | TransferKind::QuickSend
+            )
+        })
+        .map(|transfer| (transfer.id.clone(), transfer.done_bytes))
+        .collect();
+    active_quick.sort();
+    let mut incoming: Vec<String> = state.incoming.iter().map(|req| req.id.clone()).collect();
+    incoming.sort();
+    let outbound = state
+        .transfer
+        .as_ref()
+        .map(|transfer| (transfer.id.clone(), transfer.state, transfer.sent_bytes));
+    RefreshProgress {
+        active_quick,
+        incoming,
+        outbound,
+        discovering: state.discovering,
+    }
+}
+
+fn refresh_is_stalled(
+    previous: &RefreshProgress,
+    current: &RefreshProgress,
+    unchanged_for: Duration,
+) -> bool {
+    let limit = if current.discovering || !current.incoming.is_empty() {
+        REFRESH_WAITING_TIMEOUT
     } else {
-        false
+        REFRESH_STALL_TIMEOUT
     };
-    let Some(cfg) = desired else {
-        if had_idle {
-            emit(Event::QuickStopped);
+    previous == current && unchanged_for >= limit
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshDecision {
+    Ignore,
+    Defer,
+    Now,
+}
+
+fn refresh_decision(handle_active: bool, desired_present: bool, busy: bool) -> RefreshDecision {
+    if handle_active || !desired_present {
+        RefreshDecision::Ignore
+    } else if busy {
+        RefreshDecision::Defer
+    } else {
+        RefreshDecision::Now
+    }
+}
+
+fn next_wake(retry_at: Option<Instant>, refresh_check_at: Option<Instant>) -> Option<Instant> {
+    match (retry_at, refresh_check_at) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Sleep until `at` when one is armed; otherwise never wake (no timer runs in
+/// an idle backend).
+async fn sleep_until_opt(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+struct ReceiverRuntime {
+    idle: Option<(QuickReceiver, ReceiveSettings)>,
+    desired: Option<ReceiveSettings>,
+    retry_failures: u32,
+    retry_at: Option<Instant>,
+    refresh_pending: bool,
+    refresh_check_at: Option<Instant>,
+    refresh_progress: Option<(RefreshProgress, Instant)>,
+}
+
+impl ReceiverRuntime {
+    fn new() -> Self {
+        Self {
+            idle: None,
+            desired: None,
+            retry_failures: 0,
+            retry_at: None,
+            refresh_pending: false,
+            refresh_check_at: None,
+            refresh_progress: None,
         }
-        return;
-    };
-    match start_receiver_with_stats(cfg.clone(), Some(stats.clone())).await {
-        Ok(receiver) => {
-            let quick = receiver.service();
-            *idle = Some((receiver, cfg));
-            emit(Event::QuickReady {
-                quick,
-                stats: stats.clone(),
-            });
+    }
+
+    fn clear_retry(&mut self) {
+        self.retry_failures = 0;
+        self.retry_at = None;
+    }
+
+    fn clear_refresh(&mut self) {
+        self.refresh_pending = false;
+        self.refresh_check_at = None;
+        self.refresh_progress = None;
+    }
+
+    fn engine_busy(&self, send_only: Option<&QuickSender>, stats: &Stats) -> bool {
+        let quick = self
+            .idle
+            .as_ref()
+            .map(|(q, _)| q.service())
+            .or_else(|| send_only.map(|q| q.service()));
+        quick.is_some_and(|svc| quick_state_is_busy(&svc.snapshot()))
+            || stats_has_quick_transfer(&stats.snapshot())
+    }
+
+    /// Stop a send-only engine that is doing nothing, so that it cannot keep a
+    /// wanted receiver from starting.
+    async fn release_idle_sender(
+        &self,
+        handle_active: bool,
+        send_only: &mut Option<QuickSender>,
+        stats: &Stats,
+    ) {
+        if handle_active || self.desired.is_none() || self.engine_busy(send_only.as_ref(), stats) {
+            return;
         }
-        Err(e) => emit(Event::ReceiverFailed(format!(
-            "Quick Share receive could not start: {e:#}"
-        ))),
+        if let Some(old) = send_only.take() {
+            old.stop().await;
+        }
+    }
+
+    fn current_progress(&self, send_only: Option<&QuickSender>, stats: &Stats) -> RefreshProgress {
+        let quick = self
+            .idle
+            .as_ref()
+            .map(|(q, _)| q.service())
+            .or_else(|| send_only.map(|q| q.service()));
+        let snapshot = quick
+            .map(|svc| svc.snapshot())
+            .unwrap_or_else(QuickStateView::unavailable);
+        refresh_progress(&snapshot, &stats.snapshot())
+    }
+
+    fn defer_refresh(&mut self, send_only: Option<&QuickSender>, stats: &Stats, now: Instant) {
+        let progress = self.current_progress(send_only, stats);
+        self.refresh_pending = true;
+        self.refresh_check_at = Some(now + BUSY_CHECK_INTERVAL);
+        self.refresh_progress = Some((progress, now));
+    }
+
+    /// Bring the idle receiver in line with `desired`. `force` restarts an
+    /// already-matching receiver (refresh); `send_only_running` prevents
+    /// starting the idle receiver over a send-only engine.
+    async fn sync(
+        &mut self,
+        force: bool,
+        send_only_running: bool,
+        stats: &Arc<Stats>,
+        emit: &mut impl FnMut(Event),
+    ) {
+        if !force
+            && self
+                .idle
+                .as_ref()
+                .is_some_and(|(_, cfg)| Some(cfg) == self.desired.as_ref())
+        {
+            self.clear_retry();
+            return;
+        }
+        if self.desired.is_none() {
+            let had_idle = if let Some((old, _)) = self.idle.take() {
+                old.stop().await;
+                true
+            } else {
+                false
+            };
+            self.clear_refresh();
+            self.clear_retry();
+            if had_idle {
+                cancel_active_quick_transfers(stats);
+                emit(Event::QuickStopped);
+            }
+            return;
+        }
+        if send_only_running {
+            // Wait for the send-only engine to stop; check back periodically.
+            if self.idle.is_none() && self.retry_at.is_none() {
+                self.retry_at = Some(Instant::now() + BUSY_CHECK_INTERVAL);
+            }
+            return;
+        }
+        if let Some((old, _)) = self.idle.take() {
+            old.stop().await;
+        }
+        cancel_active_quick_transfers(stats);
+        // Any real restart or disable drops a remembered refresh.
+        self.clear_refresh();
+        let Some(cfg) = self.desired.clone() else {
+            return;
+        };
+        match start_receiver_with_stats(cfg.clone(), Some(stats.clone())).await {
+            Ok(receiver) => {
+                let quick = receiver.service();
+                self.idle = Some((receiver, cfg));
+                self.clear_retry();
+                emit(Event::QuickReady {
+                    quick,
+                    stats: stats.clone(),
+                });
+            }
+            Err(e) => {
+                if self.retry_failures == 0 {
+                    emit(Event::ReceiverFailed(format!(
+                        "Quick Share receive could not start: {e:#}"
+                    )));
+                }
+                self.retry_failures = self.retry_failures.saturating_add(1);
+                self.retry_at = Some(Instant::now() + retry_delay(self.retry_failures));
+            }
+        }
+    }
+
+    async fn on_tick(
+        &mut self,
+        handle_active: bool,
+        send_only: Option<&QuickSender>,
+        stats: &Arc<Stats>,
+        emit: &mut impl FnMut(Event),
+    ) {
+        let now = Instant::now();
+
+        if self.refresh_pending && self.refresh_check_at.is_some_and(|at| at <= now) {
+            let busy = self.engine_busy(send_only, stats);
+            match refresh_decision(handle_active, self.desired.is_some(), busy) {
+                RefreshDecision::Now => {
+                    self.clear_refresh();
+                    self.sync(true, false, stats, emit).await;
+                }
+                RefreshDecision::Defer => {
+                    let progress = self.current_progress(send_only, stats);
+                    let stalled = match self.refresh_progress.as_mut() {
+                        Some((previous, since)) => {
+                            if previous != &progress {
+                                *previous = progress.clone();
+                                *since = now;
+                                false
+                            } else {
+                                refresh_is_stalled(
+                                    previous,
+                                    &progress,
+                                    now.saturating_duration_since(*since),
+                                )
+                            }
+                        }
+                        None => {
+                            self.refresh_progress = Some((progress, now));
+                            false
+                        }
+                    };
+                    // A send-only engine still blocks the refresh, even if
+                    // the tracked work looks dead.
+                    if stalled && send_only.is_none() {
+                        self.clear_refresh();
+                        cancel_active_quick_transfers(stats);
+                        self.sync(true, false, stats, emit).await;
+                    } else {
+                        self.refresh_check_at = Some(now + BUSY_CHECK_INTERVAL);
+                    }
+                }
+                RefreshDecision::Ignore => self.clear_refresh(),
+            }
+        }
+
+        if self.retry_at.is_some_and(|at| at <= now) {
+            if handle_active || self.desired.is_none() || self.idle.is_some() {
+                self.clear_retry();
+            } else if send_only.is_some() {
+                // Wait for the send-only engine to stop instead of starting
+                // the idle receiver over it.
+                self.retry_at = Some(now + BUSY_CHECK_INTERVAL);
+            } else {
+                self.retry_at = None;
+                self.sync(false, false, stats, emit).await;
+            }
+        }
     }
 }
 
@@ -142,11 +461,26 @@ pub fn spawn(waker: Waker) -> Backend {
             rt.block_on(async move {
                 let stats = Arc::new(Stats::new());
                 let mut handle: Option<ShareHandle> = None;
-                let mut idle: Option<(QuickReceiver, ReceiveSettings)> = None;
-                let mut desired_receiver: Option<ReceiveSettings> = None;
+                let mut receiver = ReceiverRuntime::new();
                 let mut send_only: Option<QuickSender> = None;
                 let mut send_only_name: Option<String> = None;
-                while let Some(cmd) = cmd_rx.recv().await {
+                loop {
+                    let wake_at = next_wake(receiver.retry_at, receiver.refresh_check_at);
+                    let cmd = tokio::select! {
+                        cmd = cmd_rx.recv() => cmd,
+                        _ = sleep_until_opt(wake_at) => {
+                            receiver
+                                .release_idle_sender(handle.is_some(), &mut send_only, &stats)
+                                .await;
+                            receiver
+                                .on_tick(handle.is_some(), send_only.as_ref(), &stats, &mut emit)
+                                .await;
+                            continue;
+                        }
+                    };
+                    let Some(cmd) = cmd else {
+                        break;
+                    };
                     match cmd {
                         Command::Start(settings) => {
                             if let Some(old) = handle.take() {
@@ -156,9 +490,12 @@ pub fn spawn(waker: Waker) -> Backend {
                                 old.stop().await;
                             }
                             send_only_name = None;
-                            if let Some((old, _)) = idle.take() {
+                            if let Some((old, _)) = receiver.idle.take() {
                                 old.stop().await;
                             }
+                            cancel_active_quick_transfers(&stats);
+                            receiver.clear_retry();
+                            receiver.clear_refresh();
                             match start_share_with_stats(settings, Some(stats.clone())).await {
                                 Ok(new_handle) => {
                                     let info = new_handle.info().clone();
@@ -174,52 +511,80 @@ pub fn spawn(waker: Waker) -> Backend {
                                     emit(Event::StartFailed(format!("{e:#}")));
                                     // Browser sharing failed; keep the always-on
                                     // Quick Share receiver available.
-                                    sync_idle_receiver(
-                                        &mut idle,
-                                        desired_receiver.clone(),
-                                        &stats,
-                                        &mut emit,
-                                    )
-                                    .await;
+                                    receiver.sync(false, false, &stats, &mut emit).await;
                                 }
                             }
                         }
                         Command::Stop => {
-                            if let Some(old) = handle.take() {
+                            let stopped_handle = if let Some(old) = handle.take() {
                                 old.stop().await;
+                                true
+                            } else {
+                                false
+                            };
+                            if stopped_handle {
+                                cancel_active_quick_transfers(&stats);
                             }
                             emit(Event::Stopped);
-                            sync_idle_receiver(
-                                &mut idle,
-                                desired_receiver.clone(),
-                                &stats,
-                                &mut emit,
-                            )
-                            .await;
+                            receiver
+                                .sync(false, send_only.is_some(), &stats, &mut emit)
+                                .await;
                         }
                         Command::ConfigureReceiver(cfg) => {
-                            desired_receiver = cfg;
+                            receiver.desired = cfg;
+                            if receiver.desired.is_none() {
+                                receiver.clear_retry();
+                                receiver.clear_refresh();
+                            }
                             if handle.is_none() {
                                 // The idle receiver replaces any transient
                                 // invisible send-only engine.
                                 if let Some(old) = send_only.take() {
                                     old.stop().await;
+                                    cancel_active_quick_transfers(&stats);
                                 }
                                 send_only_name = None;
-                                sync_idle_receiver(
-                                    &mut idle,
-                                    desired_receiver.clone(),
-                                    &stats,
-                                    &mut emit,
-                                )
-                                .await;
+                                receiver.sync(false, false, &stats, &mut emit).await;
+                            }
+                        }
+                        Command::RefreshReceiver => {
+                            if handle.is_none() {
+                                receiver
+                                    .release_idle_sender(false, &mut send_only, &stats)
+                                    .await;
+                                let busy = receiver.engine_busy(send_only.as_ref(), &stats);
+                                match refresh_decision(
+                                    handle.is_some(),
+                                    receiver.desired.is_some(),
+                                    busy,
+                                ) {
+                                    RefreshDecision::Ignore => {
+                                        receiver.clear_refresh();
+                                        if receiver.desired.is_none() {
+                                            receiver.clear_retry();
+                                        }
+                                    }
+                                    RefreshDecision::Defer => {
+                                        if !receiver.refresh_pending {
+                                            receiver.defer_refresh(
+                                                send_only.as_ref(),
+                                                &stats,
+                                                Instant::now(),
+                                            );
+                                        }
+                                    }
+                                    RefreshDecision::Now => {
+                                        receiver.clear_refresh();
+                                        receiver.sync(true, false, &stats, &mut emit).await;
+                                    }
+                                }
                             }
                         }
                         Command::IncomingAccept(id) => {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
-                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()));
+                                .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()));
                             if let Some(service) = service {
                                 let _ = service.accept_incoming(&id);
                             }
@@ -228,7 +593,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
-                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()));
+                                .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()));
                             if let Some(service) = service {
                                 let _ = service.reject_incoming(&id);
                             }
@@ -248,13 +613,14 @@ pub fn spawn(waker: Waker) -> Backend {
                                         continue;
                                     }
                                 }
-                            } else if let Some((receiver, _)) = idle.as_ref() {
+                            } else if let Some((receiver, _)) = receiver.idle.as_ref() {
                                 receiver.service()
                             } else {
                                 let reuse = send_only.is_some() && send_only_name == device_name;
                                 if !reuse {
                                     if let Some(old) = send_only.take() {
                                         old.stop().await;
+                                        cancel_active_quick_transfers(&stats);
                                     }
                                     send_only_name = None;
                                     match QuickSender::start(
@@ -293,7 +659,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
-                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
+                                .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()));
                             match service {
                                 Some(service) => {
@@ -309,7 +675,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             if let Some(service) = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
-                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
+                                .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()))
                             {
                                 let _ = service.cancel();
@@ -320,7 +686,7 @@ pub fn spawn(waker: Waker) -> Backend {
                             let service = handle
                                 .as_ref()
                                 .and_then(|h| h.quick())
-                                .or_else(|| idle.as_ref().map(|(q, _)| q.service()))
+                                .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()))
                                 .or_else(|| send_only.as_ref().map(|q| q.service()));
                             let Some(service) = service else {
                                 emit(Event::QuickResult(Err(
@@ -343,9 +709,12 @@ pub fn spawn(waker: Waker) -> Backend {
                         Command::StopSendOnly => {
                             if let Some(old) = send_only.take() {
                                 old.stop().await;
+                                cancel_active_quick_transfers(&stats);
+                                // Only then: the UI drops its engine on this
+                                // event, and the receiver may still be running.
+                                emit(Event::QuickStopped);
                             }
                             send_only_name = None;
-                            emit(Event::QuickStopped);
                         }
                         Command::ResetStats => {
                             stats.reset();
@@ -360,7 +729,7 @@ pub fn spawn(waker: Waker) -> Backend {
                 if let Some(old) = send_only.take() {
                     old.stop().await;
                 }
-                if let Some((old, _)) = idle.take() {
+                if let Some((old, _)) = receiver.idle.take() {
                     old.stop().await;
                 }
             });
@@ -419,7 +788,8 @@ fn build_specs(paths: Vec<PathBuf>) -> Result<Vec<SendFileSpec>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use lanslice::quick::{IncomingRequestView, QuickStateView, TransferView};
+    use lanslice::stats::{ActiveTransferView, StatsSnapshot, TransferKind};
 
     fn touch(dir: &std::path::Path, name: &str) -> PathBuf {
         let path = dir.join(name);
@@ -627,5 +997,320 @@ mod tests {
             Event::QuickStopped => {}
             _ => panic!("expected QuickStopped"),
         }
+    }
+
+    #[test]
+    fn retry_backoff_steps_and_caps() {
+        let secs: Vec<u64> = (1..=7).map(|n| retry_delay(n).as_secs()).collect();
+        assert_eq!(secs, vec![5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(retry_delay(0).as_secs(), 5);
+    }
+
+    fn quick_state() -> QuickStateView {
+        QuickStateView {
+            available: true,
+            discovering: false,
+            qr_url: None,
+            devices: Vec::new(),
+            transfer: None,
+            incoming: Vec::new(),
+        }
+    }
+
+    fn transfer_view(state: &'static str, done: bool) -> TransferView {
+        TransferView {
+            id: "id".into(),
+            device_name: "Phone".into(),
+            label: "Phone".into(),
+            state,
+            done,
+            ok: done,
+            pin: None,
+            files: Vec::new(),
+            total_bytes: 0,
+            sent_bytes: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn quick_state_busy_detection() {
+        let mut state = quick_state();
+        assert!(!quick_state_is_busy(&state));
+
+        state.discovering = true;
+        assert!(quick_state_is_busy(&state));
+        state.discovering = false;
+
+        state.incoming.push(IncomingRequestView {
+            id: "req".into(),
+            from: "Phone".into(),
+            files: vec!["a.txt".into()],
+            total_bytes: 5,
+            pin: Some("1234".into()),
+        });
+        assert!(quick_state_is_busy(&state));
+        state.incoming.clear();
+
+        for busy in ["connecting", "waiting", "sending", "cancelling"] {
+            state.transfer = Some(transfer_view(busy, false));
+            assert!(quick_state_is_busy(&state), "{busy} should be busy");
+        }
+        for terminal in [
+            "finished",
+            "failed",
+            "cancelled",
+            "rejected",
+            "disconnected",
+        ] {
+            state.transfer = Some(transfer_view(terminal, true));
+            assert!(
+                !quick_state_is_busy(&state),
+                "{terminal} should be terminal"
+            );
+        }
+        state.transfer = None;
+        assert!(!quick_state_is_busy(&state));
+    }
+
+    fn active_transfer(kind: TransferKind) -> ActiveTransferView {
+        ActiveTransferView {
+            id: "t".into(),
+            kind,
+            name: "x".into(),
+            files: 1,
+            done_bytes: 0,
+            total_bytes: None,
+            speed_bps: 0.0,
+            eta_secs: None,
+            percent: None,
+            elapsed_secs: 0.0,
+        }
+    }
+
+    #[test]
+    fn stats_quick_transfer_busy_detection() {
+        let mut state = StatsSnapshot::default();
+        assert!(!stats_has_quick_transfer(&state));
+        state
+            .active
+            .push(active_transfer(TransferKind::BrowserUpload));
+        state
+            .active
+            .push(active_transfer(TransferKind::BrowserDownload));
+        assert!(!stats_has_quick_transfer(&state));
+        state.active.push(active_transfer(TransferKind::QuickSend));
+        assert!(stats_has_quick_transfer(&state));
+        state.active.clear();
+        state
+            .active
+            .push(active_transfer(TransferKind::QuickReceive));
+        assert!(stats_has_quick_transfer(&state));
+    }
+
+    #[test]
+    fn refresh_progress_tracks_quick_work_and_ignores_browser() {
+        let mut quick = quick_state();
+        let mut stats = StatsSnapshot::default();
+        let base = refresh_progress(&quick, &stats);
+
+        stats
+            .active
+            .push(active_transfer(TransferKind::BrowserUpload));
+        assert_eq!(refresh_progress(&quick, &stats), base);
+
+        let mut receive = active_transfer(TransferKind::QuickReceive);
+        receive.id = "recv".into();
+        receive.done_bytes = 10;
+        stats.active.push(receive);
+        let with_receive = refresh_progress(&quick, &stats);
+        assert_ne!(with_receive, base);
+
+        stats.active.last_mut().unwrap().done_bytes = 20;
+        let progressed = refresh_progress(&quick, &stats);
+        assert_ne!(progressed, with_receive);
+
+        quick.incoming.push(IncomingRequestView {
+            id: "req".into(),
+            from: "Phone".into(),
+            files: vec!["a.txt".into()],
+            total_bytes: 5,
+            pin: None,
+        });
+        let with_approval = refresh_progress(&quick, &stats);
+        assert_ne!(with_approval, progressed);
+        quick.incoming.clear();
+
+        quick.transfer = Some(transfer_view("sending", false));
+        let sending = refresh_progress(&quick, &stats);
+        assert_ne!(sending, progressed);
+        quick.transfer = Some(TransferView {
+            sent_bytes: 5,
+            ..transfer_view("sending", false)
+        });
+        assert_ne!(refresh_progress(&quick, &stats), sending);
+    }
+
+    #[test]
+    fn refresh_stall_requires_unchanged_progress_for_timeout() {
+        let quick = quick_state();
+        let stats = StatsSnapshot::default();
+        let progress = refresh_progress(&quick, &stats);
+        let mut changed = progress.clone();
+        changed.incoming.push("req".into());
+
+        assert!(!refresh_is_stalled(
+            &progress,
+            &progress,
+            Duration::from_secs(119)
+        ));
+        assert!(refresh_is_stalled(
+            &progress,
+            &progress,
+            Duration::from_secs(120)
+        ));
+        assert!(!refresh_is_stalled(
+            &progress,
+            &changed,
+            Duration::from_secs(120)
+        ));
+        assert!(!refresh_is_stalled(
+            &progress,
+            &changed,
+            Duration::from_secs(600)
+        ));
+    }
+
+    #[test]
+    fn refresh_decision_ignores_defers_and_runs() {
+        assert_eq!(refresh_decision(true, true, false), RefreshDecision::Ignore);
+        assert_eq!(refresh_decision(true, true, true), RefreshDecision::Ignore);
+        assert_eq!(
+            refresh_decision(false, false, false),
+            RefreshDecision::Ignore
+        );
+        assert_eq!(refresh_decision(false, true, true), RefreshDecision::Defer);
+        assert_eq!(refresh_decision(false, true, false), RefreshDecision::Now);
+    }
+
+    #[test]
+    fn next_wake_picks_earliest_armed_timer() {
+        let now = Instant::now();
+        let a = now + Duration::from_secs(5);
+        let b = now + Duration::from_secs(2);
+        assert_eq!(next_wake(None, None), None);
+        assert_eq!(next_wake(Some(a), None), Some(a));
+        assert_eq!(next_wake(None, Some(b)), Some(b));
+        assert_eq!(next_wake(Some(a), Some(b)), Some(b));
+        assert_eq!(next_wake(Some(b), Some(a)), Some(b));
+    }
+
+    #[test]
+    fn failed_receiver_start_emits_once_per_streak() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        let cfg = ReceiveSettings {
+            dir: blocker,
+            device_name: Some("lanslice (Retry Test)".into()),
+            trusted_networks: Vec::new(),
+        };
+
+        backend.send(Command::ConfigureReceiver(Some(cfg.clone())));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("first failure should be reported")
+        {
+            Event::ReceiverFailed(msg) => assert!(msg.contains("could not start")),
+            _ => panic!("expected ReceiverFailed"),
+        }
+
+        // A second failed start in the same streak must not re-emit the banner.
+        backend.send(Command::ConfigureReceiver(Some(cfg)));
+        assert!(backend
+            .events
+            .recv_timeout(Duration::from_millis(250))
+            .is_err());
+        backend.send(Command::ConfigureReceiver(None));
+    }
+
+    #[test]
+    #[ignore = "opens real Quick Share sockets and mDNS; run manually"]
+    fn refresh_receiver_restarts_with_fresh_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        let cfg = ReceiveSettings {
+            dir: dir.path().join("Received"),
+            device_name: Some("lanslice (Refresh Test)".into()),
+            trusted_networks: Vec::new(),
+        };
+
+        backend.send(Command::ConfigureReceiver(Some(cfg)));
+        let first = match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("idle receiver should start")
+        {
+            Event::QuickReady { quick, .. } => quick,
+            Event::ReceiverFailed(e) => panic!("idle receiver failed: {e}"),
+            _ => panic!("expected QuickReady for idle receiver"),
+        };
+
+        backend.send(Command::RefreshReceiver);
+        let second = match backend
+            .events
+            .recv_timeout(Duration::from_secs(20))
+            .expect("refresh should restart receiver")
+        {
+            Event::QuickReady { quick, .. } => quick,
+            Event::ReceiverFailed(e) => panic!("refresh failed: {e}"),
+            _ => panic!("expected QuickReady after refresh"),
+        };
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(second.snapshot().available);
+
+        backend.send(Command::ConfigureReceiver(None));
+        match backend
+            .events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("idle receiver should stop")
+        {
+            Event::QuickStopped => {}
+            _ => panic!("expected QuickStopped"),
+        }
+    }
+
+    #[test]
+    fn pending_approvals_outlast_the_dead_transfer_limit() {
+        let mut state = quick_state();
+        state.discovering = true;
+        let waiting = refresh_progress(&state, &StatsSnapshot::default());
+        assert!(!refresh_is_stalled(
+            &waiting,
+            &waiting,
+            REFRESH_STALL_TIMEOUT
+        ));
+        assert!(refresh_is_stalled(
+            &waiting,
+            &waiting,
+            REFRESH_WAITING_TIMEOUT
+        ));
+    }
+
+    #[test]
+    fn stop_send_only_without_a_sender_keeps_the_ui_engine() {
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        backend.send(Command::StopSendOnly);
+        backend.send(Command::ResetStats);
+        let first = backend
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reset event");
+        assert!(matches!(first, Event::StatsReset));
     }
 }

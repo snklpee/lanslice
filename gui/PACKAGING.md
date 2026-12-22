@@ -57,6 +57,10 @@ dist/Lanslice.app/Contents/
 - `CFBundlePackageType=APPL`, `CFBundleInfoDictionaryVersion=6.0`,
   `CFBundleDevelopmentRegion=en`
 - `LSMinimumSystemVersion=13.0`, `LSApplicationCategoryType=public.app-category.utilities`
+- `LSAppNapIsDisabled=true`: keeps App Nap from throttling background timers,
+  notifications, and the always-on receiver while the window is closed. The
+  bundle deliberately does not set `LSUIElement`: the Dock icon is hidden and
+  restored at runtime as the window closes and reopens.
 - `NSHighResolutionCapable=true`, `NSSupportsAutomaticGraphicsSwitching=true`
 - `NSLocalNetworkUsageDescription`: required for the macOS 15+ local-network
   prompt (mDNS via `rqs_lib`/`mdns-sd`). `NSBonjourServices`
@@ -71,6 +75,18 @@ dist/Lanslice.app/Contents/
   block host visibility. Missing keys caused a TCC `SIGABRT` when BLE was
   enabled on macOS.
 - `NSHumanReadableCopyright`
+
+**Start at login.** The **Start at login** toggle (Settings → **Background** and
+the menu bar menu) registers the main app itself as a macOS login item with
+`SMAppService` (`SMAppService.mainAppService`); there is no bundled
+`LaunchAgent` or helper. The login item is the only source of truth and is not
+written to `gui-settings.json`. Because the login item follows the app's bundle
+path, run Lanslice from `/Applications` rather than a build folder or a mounted
+DMG, so login launches find the same copy and replacing the app keeps the login
+item valid. A login launch opens no window and no Dock icon; the menu bar icon
+offers **Open Lanslice**. To upgrade, quit the running app from the menu bar
+(**Quit Lanslice**) and drag the new app from the DMG into **Applications**,
+replacing the old one.
 
 The local scripts only do ad-hoc signing (`codesign --force --deep --sign -`).
 That is fine for local development on this Mac, but it is not a trusted
@@ -118,13 +134,16 @@ received-files folder is `~/Downloads/Lanslice`, created and rechecked at app
 startup. Settings is reachable from the in-window header Settings button on every
 platform and, on macOS, from the app menu (bold **Lanslice** menu) as
 **Settings…** (`⌘,`) directly under About; its click-through tabs are
-**Appearance**, **Share link**, **Quick Share**, and **Advanced** (port and
-upload limit). A **Receiving** menu offers **Review Incoming Transfer…**,
+**Appearance**, **Share link**, **Quick Share**, **Background** (run in the
+background, start at login, notifications, keep awake), and **Advanced** (port
+and upload limit). A **Receiving** menu offers **Review Incoming Transfer…**,
 checkable **Receive via Quick Share**, **Trusted Networks** (Add Current
 Network / Manage / entries), **Open Received Files Folder**, and **Choose
 Received Files Folder…**. The header shows self-drawn circular window controls
 (close, minimize, zoom/full screen), the logo/tabs, and the status chip,
-Settings button, and guide `?` on the right.
+Settings button, and guide `?` on the right. Closing the window keeps the app
+running in the menu bar unless **Keep running when closed** is turned off; `⌘Q`
+and the menu bar **Quit Lanslice** always quit.
 
 ## 5. Limitations
 
@@ -132,7 +151,8 @@ Settings button, and guide `?` on the right.
   creates a DMG, but Developer ID signing, hardened runtime, notarization, and
   stapling are not automated.
   Another Mac will treat the app as untrusted, so a notarized build is required
-  before distributing it.
+  before distributing it. Because builds are ad-hoc signed, macOS may ask for
+  notification and local network permission again after an update.
 - Finder / Explorer context-menu integration (see `../ROADMAP.md`) requires a
   real signed Finder/Share extension or Windows/Linux shell extension and is
   not part of this bundle yet.

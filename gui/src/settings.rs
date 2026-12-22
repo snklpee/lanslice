@@ -36,6 +36,13 @@ pub struct GuiSettings {
     /// system appearance).
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// Closing the window keeps the app (and Quick Share receive) running in
+    /// the menu bar instead of quitting.
+    pub run_in_background: bool,
+    /// Post system notifications for incoming and received files.
+    pub notifications: bool,
+    /// Prevent idle system sleep while receiving is on and the Mac is plugged in.
+    pub keep_awake: bool,
 }
 
 fn default_theme() -> String {
@@ -60,6 +67,9 @@ impl Default for GuiSettings {
             onboarded: false,
             theme: default_theme(),
             theme_mode: default_theme_mode(),
+            run_in_background: true,
+            notifications: true,
+            keep_awake: false,
         }
     }
 }
@@ -497,6 +507,29 @@ mod tests {
         assert_eq!(round.trusted_networks, s.trusted_networks);
         let partial: GuiSettings = serde_json::from_str(r#"{"folder":"/tmp/share"}"#).unwrap();
         assert!(partial.trusted_networks.is_empty());
+    }
+
+    #[test]
+    fn background_preferences_default_on_old_json_and_round_trip() {
+        let old: GuiSettings =
+            serde_json::from_str(r#"{"folder":"/tmp/share","quick_share":false}"#).unwrap();
+        assert!(old.run_in_background);
+        assert!(old.notifications);
+        assert!(!old.keep_awake);
+
+        let custom = GuiSettings {
+            folder: "/tmp/share".into(),
+            run_in_background: false,
+            notifications: false,
+            keep_awake: true,
+            ..Default::default()
+        };
+        let round: GuiSettings =
+            serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert!(!round.run_in_background);
+        assert!(!round.notifications);
+        assert!(round.keep_awake);
+        assert_eq!(round.folder, "/tmp/share");
     }
 
     #[test]

@@ -5,8 +5,11 @@
 //! and link, and track transfer activity.
 
 mod backend;
+mod notify;
+mod platform;
 mod settings;
 mod theme;
+mod tray;
 mod ui;
 
 use std::collections::hash_map::DefaultHasher;
@@ -27,8 +30,12 @@ use lanslice::stats::{
 };
 use rune::{AppSpec, Chord, Image, ImageCache, Key, KeyEvent, TextEdit, Tx, WakeKey, Waker};
 
+use rune::login_item::LoginItemStatus;
+
 use backend::{Backend, Command, Event};
+use notify::ClickAction;
 use settings::{display_path, GuiSettings};
+use tray::{AppTray, TrayAction, TrayModel};
 
 const WAKE_POLL: WakeKey = WakeKey::new(1);
 const LOGO_SVG: &[u8] = include_bytes!("../../web/assets/favicon.svg");
@@ -37,6 +44,9 @@ const COPY_SECS: u64 = 2;
 const RESET_CONFIRM_SECS: u64 = 4;
 const MAX_SEND_FILES: usize = 200;
 const POLL_MS: u64 = 350;
+/// Poll interval while the window is closed.
+const POLL_HIDDEN_MS: u64 = 1000;
+const NETWORK_CHECK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -50,6 +60,7 @@ pub enum SettingsSection {
     Appearance,
     ShareLink,
     QuickShare,
+    Background,
     Advanced,
 }
 
@@ -149,6 +160,16 @@ pub struct State {
     pub theme_name: String,
     /// Error from loading a custom theme file, if any.
     pub theme_error: Option<String>,
+    pub run_in_background: bool,
+    pub notifications: bool,
+    pub keep_awake: bool,
+    /// OS launch-at-login state; `None` until the first off-thread query lands.
+    pub login_item: Option<rune::login_item::LoginItemStatus>,
+    /// A login-item change is running off-thread.
+    pub login_item_busy: bool,
+    pub login_item_error: Option<String>,
+    /// OS notification permission; `None` until queried.
+    pub notify_permission: Option<rune_notify::Permission>,
     pub dirty: bool,
 
     // Live share
@@ -207,6 +228,16 @@ pub struct State {
     menu_handle: Option<rune::AppHandle<State>>,
     menu_fp: u64,
     native_scheme: Option<&'static str>,
+    default_device_name: String,
+    tray: Option<AppTray>,
+    tray_tried: bool,
+    notify_tracker: notify::Tracker,
+    notify_asked: bool,
+    keep_awake_hold: platform::KeepAwake,
+    networks: Option<Vec<String>>,
+    network_checked: Instant,
+    /// Text of the last failed-receiver banner, to clear it on recovery.
+    receiver_banner: Option<String>,
 }
 
 impl Default for State {
@@ -239,6 +270,13 @@ impl Default for State {
             palette_dark: resolved_theme.dark,
             theme_name: resolved_theme.name,
             theme_error: resolved_theme.error,
+            run_in_background: settings.run_in_background,
+            notifications: settings.notifications,
+            keep_awake: settings.keep_awake,
+            login_item: None,
+            login_item_busy: false,
+            login_item_error: None,
+            notify_permission: None,
             dirty: false,
             sharing: None,
             quick: None,
@@ -285,6 +323,15 @@ impl Default for State {
             menu_handle: None,
             menu_fp: 0,
             native_scheme: None,
+            default_device_name: lanslice::cli::resolve_device_name(&None).unwrap_or_default(),
+            tray: None,
+            tray_tried: false,
+            notify_tracker: notify::Tracker::default(),
+            notify_asked: false,
+            keep_awake_hold: platform::KeepAwake::default(),
+            networks: None,
+            network_checked: Instant::now(),
+            receiver_banner: None,
         };
         state.refresh_folder();
         state
@@ -292,6 +339,24 @@ impl Default for State {
 }
 
 impl State {
+    /// Handle to the live app; `None` in snapshots and tests.
+    fn app_handle(&self) -> Option<rune::AppHandle<State>> {
+        if rune::is_headless() {
+            return None;
+        }
+        self.menu_handle.clone()
+    }
+
+    fn window_hidden(&self) -> bool {
+        self.app_handle().is_some_and(|h| !h.is_visible())
+    }
+
+    /// The first-run guide is on screen. Closing the window on it, or starting
+    /// at login before finishing it, must not hold receiving back.
+    fn guide_showing(&self) -> bool {
+        self.onboarding.is_some() && !self.window_hidden()
+    }
+
     pub fn current_settings(&self) -> GuiSettings {
         GuiSettings {
             folder: self.folder.clone(),
@@ -305,6 +370,9 @@ impl State {
             onboarded: self.onboarded,
             theme: self.theme.clone(),
             theme_mode: self.theme_mode.clone(),
+            run_in_background: self.run_in_background,
+            notifications: self.notifications,
+            keep_awake: self.keep_awake,
         }
     }
 
@@ -629,6 +697,240 @@ pub fn stop_share(s: &mut State, _tx: &mut Tx) {
 
 pub fn open_settings(s: &mut State) {
     s.settings_open = true;
+    // Both can change in System Settings while we run.
+    refresh_login_item(s);
+    refresh_notify_permission(s);
+}
+
+/// Run blocking login-item work off the UI thread and land the result in state.
+fn login_item_task(
+    s: &mut State,
+    work: impl FnOnce() -> Result<LoginItemStatus, String> + Send + 'static,
+) {
+    let Some(handle) = s.app_handle() else { return };
+    s.login_item_busy = true;
+    let spawned = rune::task::spawn("lanslice-gui login item", move || {
+        let result = work();
+        // Re-read after a failure so the toggle shows what the OS really has.
+        let status = match &result {
+            Ok(status) => *status,
+            Err(_) => platform::login_status(),
+        };
+        handle.update(move |s: &mut State, _| {
+            s.login_item_busy = false;
+            s.login_item = Some(status);
+            s.login_item_error = result.err();
+            // Asked for from the menu bar: show why it failed.
+            if s.login_item_error.is_some() && !s.settings_open {
+                s.settings_section = SettingsSection::Background;
+                s.settings_open = true;
+                show_window(s);
+            }
+        });
+    });
+    if spawned.is_err() {
+        s.login_item_busy = false;
+    }
+}
+
+fn refresh_login_item(s: &mut State) {
+    if !s.login_item_busy {
+        login_item_task(s, || Ok(platform::login_status()));
+    }
+}
+
+/// Register or unregister launch at login.
+pub fn set_start_at_login(s: &mut State, enabled: bool) {
+    if !s.login_item_busy {
+        login_item_task(s, move || platform::set_login(enabled));
+    }
+}
+
+/// Open the OS pane that approves login items.
+pub fn open_login_settings(_s: &mut State) {
+    let _ = rune::task::spawn("lanslice-gui login settings", || {
+        let _ = rune::login_item::open_settings();
+    });
+}
+
+/// Open the OS notification settings for Lanslice.
+pub fn open_notification_settings(_s: &mut State) {
+    let _ = rune::task::spawn("lanslice-gui notification settings", || {
+        let _ = rune_notify::open_settings();
+    });
+}
+
+fn refresh_notify_permission(s: &mut State) {
+    if let Some(handle) = s.app_handle() {
+        rune_notify::permission(move |p| {
+            handle.update(move |s: &mut State, _| s.notify_permission = Some(p));
+        });
+    }
+}
+
+/// Show the window and its Dock icon.
+fn show_window(s: &mut State) {
+    if let Some(handle) = s.app_handle() {
+        handle.set_dock_icon(true);
+        handle.open();
+    }
+}
+
+/// The window closed: stay in the menu bar, or quit when background mode is off
+/// or there is no icon to get back in with.
+fn window_closed(s: &mut State, tx: &mut Tx) {
+    if rune::quitting() {
+        return;
+    }
+    if !s.run_in_background || s.tray.is_none() {
+        tx.quit();
+        return;
+    }
+    // Receive settings only apply once the sheet is closed.
+    close_settings(s);
+    // Nobody is looking at the device list; a transfer in progress carries on.
+    if s.quick_state.discovering && !s.transfer_active() {
+        quick_stop(s, tx);
+    }
+    if let Some(handle) = s.app_handle() {
+        handle.set_dock_icon(false);
+    }
+}
+
+fn reopened(s: &mut State, _visible: bool, _tx: &mut Tx) -> bool {
+    show_window(s);
+    true
+}
+
+fn power_changed(s: &mut State, event: rune::PowerEvent, _tx: &mut Tx) {
+    if matches!(event, rune::PowerEvent::DidWake { user: true }) {
+        refresh_receiver(s);
+    }
+}
+
+fn refresh_receiver(s: &State) {
+    if let Some(backend) = &s.backend {
+        backend.send(Command::RefreshReceiver);
+    }
+}
+
+fn tray_model(s: &State) -> TrayModel {
+    let receiving = s.quick_share && !s.read_only;
+    TrayModel {
+        device_name: match s.device_input.text.trim() {
+            "" => s.default_device_name.clone(),
+            name => name.to_string(),
+        },
+        receiving,
+        read_only: s.read_only,
+        visible: receiving && s.quick_state.available,
+        pending: s.quick_state.incoming.len(),
+        sharing_link: s.sharing.is_some(),
+        start_at_login: matches!(
+            s.login_item,
+            Some(LoginItemStatus::Enabled | LoginItemStatus::RequiresApproval)
+        ),
+        start_at_login_enabled: !s.login_item_busy
+            && s.login_item.is_some_and(LoginItemStatus::is_supported),
+    }
+}
+
+fn tray_action(s: &mut State, action: TrayAction, tx: &mut Tx) {
+    match action {
+        TrayAction::Open | TrayAction::ReviewIncoming => show_window(s),
+        TrayAction::ToggleReceiving => menu_toggle_receiving(s, tx),
+        TrayAction::ToggleStartAtLogin => {
+            let on = tray_model(s).start_at_login;
+            set_start_at_login(s, !on);
+        }
+        TrayAction::StopSharing => stop_share(s, tx),
+        TrayAction::OpenFolder => open_received_folder_or_window(s, tx),
+        TrayAction::Settings => {
+            open_settings_from_menu(s, tx);
+            show_window(s);
+        }
+        TrayAction::Quit => tx.quit(),
+    }
+}
+
+/// Reveal the received-files folder; show the window only to explain a failure.
+fn open_received_folder_or_window(s: &mut State, tx: &mut Tx) {
+    s.banner = None;
+    menu_open_received_folder(s, tx);
+    if s.banner.is_some() {
+        show_window(s);
+    }
+}
+
+fn notification_clicked(s: &mut State, action: ClickAction, tx: &mut Tx) {
+    match action {
+        ClickAction::Accept(id) => accept_incoming(s, &id),
+        ClickAction::Decline(id) => reject_incoming(s, &id),
+        ClickAction::Open => show_window(s),
+        ClickAction::Reveal => open_received_folder_or_window(s, tx),
+    }
+}
+
+/// Create the menu bar icon once and keep its menu current.
+fn sync_tray(s: &mut State) {
+    let model = tray_model(s);
+    if let Some(tray) = &mut s.tray {
+        tray.update(model);
+        return;
+    }
+    if s.tray_tried {
+        return;
+    }
+    s.tray_tried = true;
+    let Some(handle) = s.app_handle() else { return };
+    match AppTray::new(model, move |action| {
+        handle.update(move |s: &mut State, tx| tray_action(s, action, tx));
+    }) {
+        Ok(tray) => s.tray = Some(tray),
+        Err(e) => eprintln!("lanslice-gui: no menu bar icon: {e}"),
+    }
+}
+
+/// Notifications, tray, keep-awake and network tracking. Runs on every poll,
+/// also while the window is closed.
+fn sync_background(s: &mut State) {
+    let mut ops = s
+        .notify_tracker
+        .diff(&s.quick_state.incoming, &s.stats_snapshot);
+    if !s.notifications {
+        ops.retain(|op| matches!(op, notify::Op::Withdraw { .. }));
+    }
+    notify::apply(&ops);
+
+    // Ask before the first transfer, but not on top of the first-run guide.
+    if s.notifications && !s.notify_asked && !s.guide_showing() {
+        s.notify_asked = true;
+        if let Some(handle) = s.app_handle() {
+            rune_notify::request_permission(move |p| {
+                handle.update(move |s: &mut State, _| s.notify_permission = Some(p));
+            });
+        }
+    }
+
+    s.keep_awake_hold
+        .set(s.keep_awake && s.quick_share && !s.read_only);
+
+    if s.network_checked.elapsed() >= NETWORK_CHECK {
+        s.network_checked = Instant::now();
+        let networks = lanslice::net::current_subnet_cidrs();
+        if network_needs_refresh(s.networks.as_deref(), &networks) {
+            refresh_receiver(s);
+        }
+        s.networks = Some(networks);
+    }
+
+    sync_tray(s);
+}
+
+/// A different, usable network needs a fresh advertisement. The first reading is
+/// the network the receiver started on.
+fn network_needs_refresh(before: Option<&[String]>, now: &[String]) -> bool {
+    !now.is_empty() && before.is_some_and(|b| b != now)
 }
 
 /// Pick a built-in theme or `custom`; updates the palette immediately and persists
@@ -1575,6 +1877,7 @@ fn handle_event(s: &mut State, ev: Event) {
             s.refresh_folder();
         }
         Event::ReceiverFailed(msg) => {
+            s.receiver_banner = Some(msg.clone());
             s.banner = Some(Banner::error(msg));
             s.quick = None;
             s.quick_state = QuickStateView::unavailable();
@@ -1594,6 +1897,10 @@ fn handle_event(s: &mut State, ev: Event) {
             s.quick_qr_settled = false;
         }
         Event::QuickReady { quick, stats } => {
+            let failure = s.receiver_banner.take();
+            if failure.is_some() && s.banner.as_ref().map(|b| &b.text) == failure.as_ref() {
+                s.banner = None;
+            }
             let snapshot = quick.snapshot();
             let stats_snapshot = stats.snapshot();
             s.quick_fp = quick_fingerprint(&snapshot);
@@ -1657,6 +1964,10 @@ pub fn setup(s: &mut State, waker: Waker) {
     }
     s.menu_fp = 0;
     sync_menu(s);
+    if !rune::is_headless() {
+        refresh_login_item(s);
+        sync_tray(s);
+    }
 }
 
 fn apply_folder_scan(s: &mut State, scan: FolderScan) -> bool {
@@ -1765,7 +2076,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     // Keep the always-on Quick Share receiver in sync with settings once the
     // Settings/onboarding overlays are closed. Headless snapshots never touch
     // the network.
-    if !rune::is_headless() && s.backend.is_some() && !s.settings_open && s.onboarding.is_none() {
+    if !rune::is_headless() && s.backend.is_some() && !s.settings_open && !s.guide_showing() {
         let key = receiver_config_key(s);
         if s.receiver_key_sent != Some(key) {
             let cfg = current_receiver_settings(s);
@@ -1952,11 +2263,26 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     }
 
     sync_menu(s);
+    if !rune::is_headless() {
+        sync_background(s);
+    }
 
     let timers_pending =
         s.notice_until.is_some() || s.copy_until.is_some() || s.reset_until.is_some();
-    if s.sharing.is_some() || s.quick.is_some() || timers_pending || s.folder_scan_inflight {
-        tx.wake_after_key(WAKE_POLL, Duration::from_millis(POLL_MS));
+    // A receiver that failed to start still needs network and tray updates.
+    let receiver_wanted = !rune::is_headless() && s.quick_share && !s.read_only;
+    if s.sharing.is_some()
+        || s.quick.is_some()
+        || timers_pending
+        || s.folder_scan_inflight
+        || receiver_wanted
+    {
+        let ms = if s.window_hidden() {
+            POLL_HIDDEN_MS
+        } else {
+            POLL_MS
+        };
+        tx.wake_after_key(WAKE_POLL, Duration::from_millis(ms));
     } else {
         tx.cancel_wake(WAKE_POLL);
     }
@@ -2328,6 +2654,8 @@ fn scene_activity(s: &mut State) {
 }
 
 fn scene_settings(s: &mut State) {
+    s.login_item = Some(LoginItemStatus::Disabled);
+    s.notify_permission = Some(rune_notify::Permission::Allowed);
     scene_sharing(s);
     s.settings_open = true;
 }
@@ -2369,6 +2697,12 @@ fn scene_ocean(s: &mut State) {
 }
 
 fn main() {
+    // macOS keeps one process per bundle; elsewhere a second launch (for example
+    // after starting at login) brings the running window forward instead.
+    #[cfg(not(target_os = "macos"))]
+    if !rune::is_headless() && !rune::single_instance("dev.lanslice.gui") {
+        return;
+    }
     let mut spec = AppSpec::<State> {
         fonts: &[
             include_bytes!("../../web/assets/fonts/manrope-latin.woff2"),
@@ -2392,13 +2726,36 @@ fn main() {
         ..AppSpec::new("lanslice", (1080.0, 820.0), State::default, ui::view)
     };
     spec.min_size = Some((900.0, 640.0));
-    rune::prewarm_gpu();
     let mut app = rune::App::new(spec)
         // Draw our own circular window controls in the header so they stay
         // perfectly round and centred at the 44 pt titlebar height.
         .titlebar(rune::Titlebar::new(44.0).controls(false))
-        .on_key_capture(keys);
+        .on_key_capture(keys)
+        // Whether to show a window is only known once launch finishes: see
+        // `platform::on_launch`.
+        .windowless()
+        .release_gpu_when_closed()
+        .on_close(window_closed)
+        .on_reopen(reopened)
+        .on_power(power_changed);
     let handle = app.handle();
+    if !rune::is_headless() {
+        platform::prevent_app_nap();
+        let clicks = handle.clone();
+        rune_notify::on_click(move |click| {
+            let action = notify::parse_click(&click);
+            clicks.update(move |s: &mut State, tx| notification_clicked(s, action, tx));
+        });
+        let launch = handle.clone();
+        platform::on_launch(move |background| {
+            if background {
+                launch.set_dock_icon(false);
+            } else {
+                rune::prewarm_gpu();
+                launch.open();
+            }
+        });
+    }
     let initial_state = State::default();
     let initial_menu = menu_items_for_state(&initial_state);
     for item in initial_menu {
@@ -2926,5 +3283,34 @@ mod tests {
             assert_eq!(s.trusted_networks.len(), count);
             assert!(!s.dirty);
         }
+    }
+
+    #[test]
+    fn network_refresh_needs_a_different_usable_network() {
+        let home = vec!["192.168.1.0/24".to_string()];
+        let cafe = vec!["10.0.0.0/24".to_string()];
+        assert!(!network_needs_refresh(None, &home), "first reading");
+        assert!(!network_needs_refresh(Some(&home), &home));
+        assert!(!network_needs_refresh(Some(&home), &[]), "offline");
+        assert!(network_needs_refresh(Some(&[]), &home), "back online");
+        assert!(network_needs_refresh(Some(&home), &cafe));
+    }
+
+    #[test]
+    fn tray_model_follows_receive_state() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        s.default_device_name = "lanslice (mac)".to_string();
+        s.device_input = TextEdit::new("  ".to_string());
+        s.quick_share = true;
+        s.read_only = false;
+        s.login_item = Some(LoginItemStatus::RequiresApproval);
+        let m = tray_model(&s);
+        assert_eq!(m.device_name, "lanslice (mac)");
+        assert!(m.receiving && m.start_at_login && m.start_at_login_enabled);
+        s.read_only = true;
+        s.login_item_busy = true;
+        let m = tray_model(&s);
+        assert!(!m.receiving && !m.visible && !m.start_at_login_enabled);
     }
 }

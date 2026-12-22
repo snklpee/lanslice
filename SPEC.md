@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.1.0","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -137,8 +137,9 @@ definitions):
   `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
   `Quick Share on`, hidden when idle), Settings button (36 px high, key
   `settings-button`, all platforms), and guide `?`, with 24 px trailing
-  padding. Close closes the window, minimize minimizes it, and maximize enters
-  full screen on macOS (restoring/full-screen toggling) or toggles zoom
+  padding. Close closes the window (kept running in the background when
+  enabled; see Background mode below), minimize minimizes it, and maximize
+  enters full screen on macOS (restoring/full-screen toggling) or toggles zoom
   elsewhere. On macOS, Settings is also in the application menu as `Settings…`
   with `⌘,`; the in-window button opens the same sheet everywhere. Active tab
   owns the main surface; no permanent settings card, hero, or footer. Settings
@@ -161,10 +162,11 @@ definitions):
   list (Settings shows the current network and Add current network). The macOS
   `Receiving` menu offers Review Incoming Transfer, Receive via Quick Share,
   Trusted Networks (Add Current Network, Manage, entries), Open Received Files
-  Folder, and Choose Received Files Folder. Closing the window/app stops the
-  receiver cleanly; starting a link share replaces the idle receiver and
-  stopping it restores the idle receiver. CLI `--yes` and terminal prompts keep
-  their existing behavior.
+  Folder, and Choose Received Files Folder. Quitting stops the receiver cleanly;
+  with background mode on, closing the window leaves it running (see Background
+  mode below). Starting a link share replaces the idle receiver and stopping it
+  restores the idle receiver. CLI `--yes` and terminal prompts keep their
+  existing behavior.
 - **Send files (file-first Quick Share)**: drop or pick arbitrary local files
   from any folders (native multi-select picker, deduplicated by canonical path,
   folders rejected, max 200 files, duplicate basenames refused). Staged files
@@ -220,13 +222,15 @@ definitions):
   invalid/missing custom files fall back to Cream with a readable error. The
   starter template is mirrored in `gui/theme.example.json`.
 - **Settings sheet**: click-through tab strip (`settings-tabs`) with
-  `Appearance`, `Share link`, `Quick Share`, and `Advanced` sections rendered
-  one at a time. Auto-saving fields cover appearance/theme; received-files
-  folder (native folder dialog; default `~/Downloads/Lanslice`), include
-  hidden, and read-only under Share link; Quick Share toggle, device name, and
-  trusted networks (current subnet shown; Add current network / Remove) under
-  Quick Share; port and per-file upload limit under Advanced, with validation
-  shown on Start sharing. Persisted in
+  `Appearance`, `Share link`, `Quick Share`, `Background`, and `Advanced`
+  sections rendered one at a time. Auto-saving fields cover appearance/theme;
+  received-files folder (native folder dialog; default `~/Downloads/Lanslice`),
+  include hidden, and read-only under Share link; Quick Share toggle, device
+  name, and trusted networks (current subnet shown; Add current network /
+  Remove) under Quick Share; Keep running when closed, Start at login,
+  Notifications, and (macOS) Keep Mac awake while plugged in under Background;
+  port and per-file upload limit under Advanced, with validation shown on
+  Start sharing. Persisted in
   `gui-settings.json` at the platform config path
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
@@ -270,7 +274,8 @@ definitions):
   `rune bundle`); notes in `gui/PACKAGING.md`. Identifier `dev.lanslice.gui`,
   `gui/icon.icns` generated from the padded SVG artifact `gui/icon.svg` by
   `gui/scripts/render-svg.swift`; Info.plist includes local-network and
-  Bluetooth usage descriptions. The GUI header renders
+  Bluetooth usage descriptions and disables App Nap (`LSAppNapIsDisabled`). The
+  GUI header renders
   `web/assets/favicon.svg` directly so it matches the web mark and app icon.
 - Future OS sharing entry points (Finder/Explorer context menu with two
   actions) are specified in `ROADMAP.md`.
@@ -290,8 +295,15 @@ Crate layout:
   `QuickReceiver`, share session, stats tracker, incoming accept/reject
   commands, and send-only Quick Share fallback.
 - `gui/src/settings.rs` — persisted `GuiSettings` (including `onboarded`,
-  `theme`, and `theme_mode`, with legacy `midnight` migration), platform config
-  path, validation and conversion to `ShareSettings`.
+  `theme`, `theme_mode`, `run_in_background`, `notifications`, and `keep_awake`,
+  with legacy `midnight` migration), platform config path, validation and
+  conversion to `ShareSettings`.
+- `gui/src/notify.rs` — native notifications (approval requests with Accept/
+  Decline and PIN, auto-accepted, received, failed) and their lifecycle.
+- `gui/src/platform.rs` — macOS platform integration: login item via
+  `SMAppService`, login-launch Apple-event detection, Dock icon show/hide,
+  notification/local-network permission helpers, and AC-only keep-awake.
+- `gui/src/tray.rs` — menu bar (tray) icon, status line, and menu actions.
 - `gui/src/theme.rs` — Cream/Ocean theme families with light/dark variants
   (Cream/Midnight, Ocean/Ocean Dark), `ThemeMode`, accent/hover/scrim
   derivation, custom `theme.json` light/dark section loading/validation with
@@ -306,7 +318,45 @@ Crate layout:
   `QuickReceiver::start_with_policy`, incoming queue, send-only `QuickSender`).
   GUI modules include `gui/src/ui_incoming.rs`.
 - `gui/README.md` — standalone GUI guide; `gui/REDESIGN.md` — authoritative UX
-  and copy spec.
+  and copy spec. `docs/STATE.md` and `docs/decisions/` — current state and
+  decision records.
+
+
+## Background mode, notifications and start at login (desktop, 0.2.0)
+
+Confirmed by the user on 2026-12-22. macOS is the verified target; other
+platforms use the same code where Rune supports it and are untested.
+
+- **Close keeps running.** With `run_in_background` (default `true`) closing the
+  window leaves the process, Quick Share receive and any active share link
+  running. With it off, closing quits. ⌘Q and tray **Quit Lanslice** always quit.
+- **Menu bar icon.** Present whenever the app runs. Menu: status line, Open
+  Lanslice, Review Incoming Transfer…, Receive via Quick Share, Start at Login,
+  Stop Sharing Link (only while sharing), Open Received Files Folder, Settings…,
+  Quit Lanslice.
+- **Dock icon** is hidden while the window is closed and returns when it opens.
+  Reopening from Finder, Spotlight or `open` shows the window.
+- **Notifications** (`notifications`, default `true`):
+  - waiting for approval: sender, files, size and PIN, with **Accept** and
+    **Decline** buttons; clicking the body opens the approval dialog. Only an
+    explicit Accept press accepts. Dismissing does nothing.
+  - auto-accepted on a trusted network: says who is sending what.
+  - received (Quick Share or browser upload): who/what/size; click reveals the
+    received-files folder. Failed Quick Share receives say so.
+  - an approval notification is withdrawn once the request is resolved or gone.
+- **Start at login** is off by default and uses the OS login item
+  (`SMAppService` on macOS) as the only source of truth. It is not stored in
+  `gui-settings.json`. A login launch starts without a window or Dock icon.
+- **Keep awake while plugged in** (`keep_awake`, default `false`, macOS only):
+  prevents idle system sleep on AC power while receiving is on. The display may
+  sleep. A sleeping or lid-closed Mac is not visible to other devices.
+- **Staying visible.** App Nap is disabled. The receiver restarts after wake and
+  after a local-network change, and retries after a failed start. Restarts wait for
+  live transfers and pending approvals. After a wake or network change, a
+  transfer with no progress for 2 minutes, or an approval or search left
+  unanswered for 10, counts as dead and no longer holds the restart back.
+- Approval policy is unchanged: background mode never auto-accepts anything the
+  trusted-network rule would not.
 
 ## Files and ownership
 

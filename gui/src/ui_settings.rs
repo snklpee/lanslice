@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use super::*;
 use crate::{
     add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
-    onboarding_next, remove_trusted_network, select_settings_section, select_theme,
-    select_theme_mode, settings::display_path, theme, use_custom_theme_file, SettingsSection,
+    onboarding_next, open_login_settings, open_notification_settings, remove_trusted_network,
+    select_settings_section, select_theme, select_theme_mode, set_start_at_login,
+    settings::display_path, theme, use_custom_theme_file, SettingsSection,
 };
 
 fn scrim(t: &Palette) -> El {
@@ -320,6 +321,13 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
             "Quick Share",
             SettingsSection::QuickShare,
             s.settings_section == SettingsSection::QuickShare,
+            t,
+        ))
+        .child(settings_tab(
+            "settings-tab-background",
+            "Background",
+            SettingsSection::Background,
+            s.settings_section == SettingsSection::Background,
             t,
         ))
         .child(settings_tab(
@@ -642,16 +650,188 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
         )
         .child(trusted_section)
         .child(
-            text("Quick Share receive stays on while Lanslice is open. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.")
+            text("Quick Share receive stays on while Lanslice is running, including in the menu bar after you close the window. Incoming files are saved to the received-files folder above; untrusted senders wait for your approval.")
                 .font(sans(11.5, 500.0))
                 .color(t.muted)
                 .wrap(),
         );
 
+    use rune::login_item::LoginItemStatus;
+    use rune_notify::Permission;
+
+    let login_status = s.login_item;
+    let login_on = matches!(
+        login_status,
+        Some(LoginItemStatus::Enabled | LoginItemStatus::RequiresApproval)
+    );
+    let login_enabled = !s.login_item_busy
+        && login_status.is_some_and(|status| status != LoginItemStatus::Unsupported);
+
+    let mut background_section = col()
+        .key("background-section")
+        .w_full()
+        .gap(10.0)
+        .child(toggle_row(
+            "toggle-run-in-background",
+            "Keep running when closed",
+            "Closing the window leaves Lanslice in the menu bar, still receiving files.",
+            s.run_in_background,
+            true,
+            t,
+            |s| {
+                s.run_in_background = !s.run_in_background;
+                s.dirty = true;
+            },
+        ))
+        .child(toggle_row(
+            "toggle-start-at-login",
+            "Start at login",
+            "Open Lanslice in the menu bar at login, without a window.",
+            login_on,
+            login_enabled,
+            t,
+            move |s| set_start_at_login(s, !login_on),
+        ));
+
+    if login_status == Some(LoginItemStatus::RequiresApproval) {
+        background_section = background_section.child(
+            row()
+                .key("login-approval-note")
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .child(
+                    text("Allow Lanslice in System Settings → Login Items")
+                        .font(sans(11.5, 500.0))
+                        .color(t.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .child(with_help(
+                    button(
+                        t,
+                        "open-login-settings",
+                        "Open Login Items",
+                        Btn::Secondary,
+                        true,
+                        30.0,
+                        |s: &mut State, _tx: &mut Tx| open_login_settings(s),
+                    ),
+                    "Open Login Items in System Settings",
+                    None,
+                )),
+        );
+    }
+    // macOS also reports `NotFound` for an installed app that never registered.
+    let installed = std::env::current_exe().is_ok_and(|exe| exe.starts_with("/Applications"));
+    if login_status == Some(LoginItemStatus::NotFound) && !installed {
+        background_section = background_section.child(
+            text("Move Lanslice to the Applications folder to start at login.")
+                .key("login-not-found-hint")
+                .font(sans(11.5, 500.0))
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+    if let Some(err) = &s.login_item_error {
+        background_section = background_section.child(
+            text(err.clone())
+                .key("login-item-error")
+                .font(sans(11.5, 550.0))
+                .color(t.red)
+                .wrap(),
+        );
+    }
+
+    background_section = background_section.child(toggle_row(
+        "toggle-notifications",
+        "Notifications",
+        "When someone sends you a file.",
+        s.notifications,
+        true,
+        t,
+        |s| {
+            s.notifications = !s.notifications;
+            s.dirty = true;
+        },
+    ));
+
+    if s.notifications {
+        match s.notify_permission {
+            Some(Permission::Denied) => {
+                background_section = background_section.child(
+                    row()
+                        .key("notification-denied-note")
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("Notifications are turned off for Lanslice in System Settings.")
+                                .font(sans(11.5, 500.0))
+                                .color(t.muted)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap(),
+                        )
+                        .child(with_help(
+                            button(
+                                t,
+                                "open-notification-settings",
+                                "Open Notifications",
+                                Btn::Secondary,
+                                true,
+                                30.0,
+                                |s: &mut State, _tx: &mut Tx| open_notification_settings(s),
+                            ),
+                            "Open Notifications in System Settings",
+                            None,
+                        )),
+                );
+            }
+            Some(Permission::Unavailable) => {
+                background_section = background_section.child(
+                    text("Notifications need the installed Lanslice app.")
+                        .key("notification-unavailable-note")
+                        .font(sans(11.5, 500.0))
+                        .color(t.muted)
+                        .wrap(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if cfg!(target_os = "macos") {
+        background_section = background_section.child(toggle_row(
+            "toggle-keep-awake",
+            "Keep Mac awake while plugged in",
+            "Stops idle sleep so nearby devices can find this Mac. The display can still turn off.",
+            s.keep_awake,
+            true,
+            t,
+            |s| {
+                s.keep_awake = !s.keep_awake;
+                s.dirty = true;
+            },
+        ));
+    }
+
+    background_section = background_section.child(
+        text("A sleeping Mac, or one with its lid closed, is not visible to other devices.")
+            .key("background-footer")
+            .font(sans(11.5, 500.0))
+            .color(t.muted)
+            .wrap(),
+    );
+
     let body_content = match s.settings_section {
         SettingsSection::Appearance => appearance_section(s, t),
         SettingsSection::ShareLink => share_section,
         SettingsSection::QuickShare => quick_section,
+        SettingsSection::Background => background_section,
         SettingsSection::Advanced => advanced_section,
     };
     let timing = match s.settings_section {
@@ -716,7 +896,7 @@ const ONBOARDING_TITLES: [&str; 4] = [
 const ONBOARDING_BODIES: [&str; 4] = [
     "Drop files anywhere on the Send files tab, or choose them from Finder. Then pick a nearby Android device and send.",
     "Choose the folder for received files and shared links. Anyone on your network can scan the QR code to upload or download.",
-    "Quick Share receive stays on while Lanslice is open. Incoming transfers ask for approval unless you trust the current network.",
+    "Quick Share receive stays on while Lanslice is running. Closing the window leaves Lanslice in the menu bar. Incoming transfers ask for approval unless you trust the current network.",
     "Open Activity for live speed, ETA, and transfer history. Press ? anytime to replay this guide.",
 ];
 
