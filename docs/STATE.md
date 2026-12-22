@@ -7,8 +7,8 @@
 - Since `0.2.0-alpha.1`: desktop background mode (menu bar icon, notifications
   with Accept/Decline and PIN, start at login, AC-only keep awake, Dock icon
   hidden while closed) and the desktop transfer card (always-visible
-  Accept/Decline with 600 ms guard, live progress, Show in Finder) on branch
-  `feat/background-mode`.
+  Accept/Decline with 600 ms guard, live progress, Show in Finder). Merged to
+  `main` on 2026-12-22 after the user tested alpha.2.
 - Requirements: [SPEC.md — Background mode, notifications and start at login](../SPEC.md#background-mode-notifications-and-start-at-login-desktop-020)
   and [SPEC.md — Transfer card (desktop)](../SPEC.md#transfer-card-desktop).
 - Rationale and trade-offs: [decision 0001](decisions/0001-background-mode.md),
@@ -17,7 +17,7 @@
 
 ## Last verified
 
-2026-12-22 on macOS 27.3 (arm64), working tree of `feat/background-mode`:
+2026-12-22 on macOS 27.3 (arm64), before the merge to `main`:
 
 - Format, clippy, all CLI and GUI tests, `gui/scripts/verify.sh`, and the DMG build.
 - Live, with a separately identified debug copy and a local Quick Share test
