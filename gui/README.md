@@ -20,11 +20,11 @@ bash gui/scripts/bundle-macos.sh
 
 The bundle is written to `dist/Lanslice.app`; pass `--debug` for an unoptimized
 debug build or `--no-open` to only build it. Versions follow SemVer
-(`0.2.0-alpha.1` in `gui/Cargo.toml`). The bundle script derives numeric
+(`0.2.0-alpha.2` in `gui/Cargo.toml`). The bundle script derives numeric
 Info.plist values from the full version: `CFBundleShortVersionString` `0.2.0`,
 `CFBundleVersion` `0.2.0a1` (alpha.N → aN, beta.N → bN, rc.N → fcN), and
 `LansliceVersion` holds the full string. `package-macos.sh` names the DMG with
-the full version, e.g. `dist/Lanslice-0.2.0-alpha.1-arm64.dmg`. For quick development runs,
+the full version, e.g. `dist/Lanslice-0.2.0-alpha.2-arm64.dmg`. For quick development runs,
 `cargo run -p lanslice-gui` works, but a raw binary is unoptimized and macOS
 shows the generic `exec` icon/name in Cmd+Tab and the Dock. Dependency crates
 are optimized even in the dev profile so Quick Share crypto is not painfully
@@ -42,17 +42,25 @@ Network** and start the share again.
 ## Using it
 
 The 44 px header is the integrated titlebar: it starts at the top edge, is
-draggable across its full width, and uses self-drawn circular window controls
-(close, minimize, zoom/full screen; 14 px circles with accessible labels and
-tooltips) at the leading edge so they stay perfectly round in the band. Next
-are the compact `lanslice` logo, the three tabs — **Send files** (default),
-**Share link**, and **Activity** — and on the right the status chip and guide
-`?` button and Settings button. On macOS, **Settings…** (`⌘,`) is also in the
-app menu (**Lanslice ▸ Settings…**); the in-window button opens the same sheet on
-every platform. The status chip shows `Approve transfer` (incoming request),
-`Sharing`, `Sending`, or `Quick Share on`. It disappears when idle. There is no permanent
+draggable across its full width, and holds the window buttons (the system's own
+on macOS, self-drawn circles elsewhere). Next are the compact `lanslice` logo, the
+three tabs — **Send files** (default), **Share link**, and **Activity** — and on
+the right the status chip, the **Quick Share** switch, the Settings button and the
+guide `?` button. The switch is disabled while Read-only is on, while a link is
+shared, and during a Quick Share transfer. On macOS, **Settings…** (`⌘,`) is also
+in the app menu (**Lanslice ▸ Settings…**); the in-window button opens the same
+sheet on every platform. The status chip shows `Approve transfer` (incoming
+request), `Sharing`, or `Sending`, and is hidden otherwise. There is no permanent
 settings card or hero; the active tab owns the window, and Settings, the guide,
 and incoming-transfer approval open as modal overlays over a scrim.
+
+### Send from Finder (macOS)
+
+Press **Add Lanslice to Finder's Share menu** on the empty Send files screen, or
+turn on **Show in the Share menu** in Settings → Background. macOS keeps new Share
+menu entries off until you do. Then right-click files in Finder and choose
+**Share… ▸ Lanslice**: the window opens with the files added and starts looking for
+devices. Pick a device and press **Send**. Folders can't be sent.
 
 ### Always-on receiving and approval
 
@@ -230,7 +238,8 @@ opens **Share link** directly. Tabs:
   while connected to a trusted network).
 - **Background:** **Keep running when closed** (`toggle-run-in-background`,
   closes the window while keeping Lanslice running), **Start at login**
-  (`toggle-start-at-login`, OS login item), **Notifications**
+  (`toggle-start-at-login`, OS login item), **Show in the Share menu**
+  (`toggle-share-menu`, macOS app bundle only), **Notifications**
   (`toggle-notifications`), and **Keep Mac awake while plugged in**
   (`toggle-keep-awake`, macOS only).
 - **Advanced:** browser/QR share-link server limits: **Port** (blank = random

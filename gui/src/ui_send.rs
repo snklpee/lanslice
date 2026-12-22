@@ -3,7 +3,7 @@ use lanslice::quick::{DeviceView, TransferView};
 use super::*;
 use crate::{
     choose_files, open_settings, quick_cancel, quick_discover, quick_send, quick_stop,
-    remove_send_file, retry_send, send_more, QuickPending,
+    remove_send_file, retry_send, send_more, set_share_menu, QuickPending,
 };
 
 pub(super) fn drop_scrim(t: &Palette) -> El {
@@ -110,6 +110,17 @@ fn empty_state(s: &State, t: &Palette, avail_h: f32) -> El {
         .child(pill);
 
     wrap = wrap.child(with_help(dropzone, "Add files", Some(Key::O)));
+    if s.share_menu == crate::platform::ShareMenu::Off {
+        wrap = wrap.child(button(
+            t,
+            "add-to-share-menu",
+            "Add Lanslice to Finder's Share menu",
+            Btn::Ghost,
+            !s.share_menu_busy,
+            30.0,
+            |s, _| set_share_menu(s, true),
+        ));
+    }
     wrap
 }
 

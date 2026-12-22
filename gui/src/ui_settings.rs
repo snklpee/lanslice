@@ -4,9 +4,11 @@ use super::*;
 use crate::{
     add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
     onboarding_next, open_login_settings, open_notification_settings, remove_trusted_network,
-    select_settings_section, select_theme, select_theme_mode, set_start_at_login,
-    settings::display_path, theme, use_custom_theme_file, SettingsSection,
+    select_settings_section, select_theme, select_theme_mode, set_share_menu, set_start_at_login,
+    settings::display_path, theme, toggle_quick_share, use_custom_theme_file, SettingsSection,
 };
+
+use crate::platform::ShareMenu;
 
 fn scrim(t: &Palette) -> El {
     el().key("overlay")
@@ -636,10 +638,7 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
             s.quick_share && !s.read_only,
             !s.read_only,
             t,
-            |s| {
-                s.quick_share = !s.quick_share;
-                s.dirty = true;
-            },
+            toggle_quick_share,
         ))
         .child(
             col()
@@ -743,6 +742,19 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
                 .color(t.red)
                 .wrap(),
         );
+    }
+
+    if s.share_menu != ShareMenu::Unavailable {
+        let shown = s.share_menu == ShareMenu::On;
+        background_section = background_section.child(toggle_row(
+            "toggle-share-menu",
+            "Show in the Share menu",
+            "Right-click a file in Finder, then Share, to send it with Lanslice.",
+            shown,
+            !s.share_menu_busy,
+            t,
+            move |s| set_share_menu(s, !shown),
+        ));
     }
 
     background_section = background_section.child(toggle_row(

@@ -666,6 +666,11 @@ impl Deck {
         self.hovered = hovered;
     }
 
+    /// A Quick Share receive is running, counted from the moment it is accepted.
+    pub fn receiving_quick(&self) -> bool {
+        self.receiving.iter().any(|r| r.subject != BROWSER)
+    }
+
     /// Whether the card needs fast polling (progress or a running timeout).
     pub fn busy(&self) -> bool {
         !self.receiving.is_empty()

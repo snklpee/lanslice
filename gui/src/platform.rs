@@ -228,6 +228,82 @@ impl Drop for KeepAwake {
     }
 }
 
+/// Whether macOS shows Lanslice in the Share menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareMenu {
+    On,
+    Off,
+    /// Not macOS, or not running from a bundle that contains the extension.
+    Unavailable,
+}
+
+/// Read `pluginkit -m` output: `+` marks an extension the user switched on, `-`
+/// one switched off and a blank one left at the system default, which is off.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
+    output
+        .lines()
+        .find(|line| {
+            line.trim_start_matches(['+', '-', '!', '=', '?', ' ', '\t'])
+                .strip_prefix(id)
+                .is_some_and(|rest| rest.starts_with('('))
+        })
+        .map_or(ShareMenu::Unavailable, |line| {
+            if line.trim_start().starts_with('+') {
+                ShareMenu::On
+            } else {
+                ShareMenu::Off
+            }
+        })
+}
+
+/// The bundled Share extension's identifier, when this process has one.
+#[cfg(target_os = "macos")]
+fn share_extension_id() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let contents = exe.parent()?.parent()?;
+    if !contents.join("PlugIns/LansliceShare.appex").is_dir() {
+        return None;
+    }
+    // SAFETY: NSBundle is a system class; both results may be nil and are
+    // typed as optional.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let bundle: Option<Retained<AnyObject>> =
+            msg_send![AnyClass::get(c"NSBundle")?, mainBundle];
+        let id: Option<Retained<NSString>> = msg_send![&*bundle?, bundleIdentifier];
+        Some(format!("{}.share", id?))
+    })
+}
+
+/// Current Share menu state. Blocks; call off the UI thread.
+pub fn share_menu_status() -> ShareMenu {
+    #[cfg(target_os = "macos")]
+    if let Some(id) = share_extension_id() {
+        return Command::new("/usr/bin/pluginkit")
+            .args(["-m", "-i", &id])
+            .output()
+            .map_or(ShareMenu::Unavailable, |out| {
+                parse_share_menu(&String::from_utf8_lossy(&out.stdout), &id)
+            });
+    }
+    ShareMenu::Unavailable
+}
+
+/// Show or hide Lanslice in the Share menu, then report the state macOS has.
+/// Only call for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_share_menu(on: bool) -> ShareMenu {
+    #[cfg(target_os = "macos")]
+    if let Some(id) = share_extension_id() {
+        let choice = if on { "use" } else { "ignore" };
+        let _ = Command::new("/usr/bin/pluginkit")
+            .args(["-e", choice, "-i", &id])
+            .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = on;
+    share_menu_status()
+}
+
 const MAX_REVEAL_FILES: usize = 500;
 
 fn existing_paths(paths: &[PathBuf], limit: usize) -> Vec<PathBuf> {
@@ -344,6 +420,21 @@ mod tests {
             true
         ));
         assert!(should_start_background([BACKGROUND_ARG.to_string()], false));
+    }
+
+    #[test]
+    fn share_menu_state_follows_pluginkit_marks() {
+        let id = "dev.lanslice.gui.share";
+        let read = |out: &str| parse_share_menu(out, id);
+        assert_eq!(read("+    dev.lanslice.gui.share(0.2.0)\n"), ShareMenu::On);
+        assert_eq!(read("-    dev.lanslice.gui.share(0.2.0)\n"), ShareMenu::Off);
+        assert_eq!(read("     dev.lanslice.gui.share(0.2.0)\n"), ShareMenu::Off);
+        assert_eq!(
+            read("+    dev.lanslice.gui.share.other(1)\n     dev.lanslice.gui.share(0.2.0)\n"),
+            ShareMenu::Off
+        );
+        assert_eq!(read(""), ShareMenu::Unavailable);
+        assert_eq!(share_menu_status(), ShareMenu::Unavailable);
     }
 
     #[test]

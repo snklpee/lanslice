@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.1","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.2","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -125,18 +125,17 @@ definitions):
 
 - **Integrated titlebar, header, and tabs**: the 44 px header starts at y=0
   (no root top padding), spans the full width as a `.window_drag()` band so the
-  entire top edge moves the window, and uses `Titlebar::new(44.0).controls(false)`
-  with self-drawn circular window controls (three 14 px circles, radius 7, 9 px
-  gap; keys `window-close`, `window-minimize`, `window-maximize`; accessible
-  labels `Close window`, `Minimize window`, and `Enter full screen`/`Exit full screen` on
-  macOS or `Restore window`/`Maximize window` elsewhere; disabled when the window
-  action is unavailable). Controls stay visible in full screen so the green
-  control can exit it, and sit at the leading edge (16 px padding, 60 px row,
-  14 px gap) then the compact 24 px mark + `lanslice` wordmark. The rest of the header
+  entire top edge moves the window, and uses `Titlebar::new(44.0)`. macOS shows
+  the system's own window buttons, which turn grey when the window is not
+  focused. Other platforms use `.controls(false)` with self-drawn circular
+  controls (three 14 px circles, 9 px gap; keys `window-close`,
+  `window-minimize`, `window-maximize`; disabled when the action is
+  unavailable). Then come the compact 24 px mark + `lanslice` wordmark. The rest
+  of the header
   vertically centres the three tabs — `Send files` (default), `Share link`, and
   `Activity` — the status chip (`Approve transfer`, `Sharing`, `Sending`,
-  `Quick Share on`, hidden when idle), Settings button (36 px high, key
-  `settings-button`, all platforms), and guide `?`, with 24 px trailing
+  hidden otherwise), the Quick Share switch (key `header-quick-share`), Settings
+  button (28 px high, key `settings-button`, all platforms), and guide `?`, with 24 px trailing
   padding. Close closes the window (kept running in the background when
   enabled; see Background mode below), minimize minimizes it, and maximize
   enters full screen on macOS (restoring/full-screen toggling) or toggles zoom
@@ -357,6 +356,29 @@ platforms use the same code where Rune supports it and are untested.
   unanswered for 10, counts as dead and no longer holds the restart back.
 - Approval policy is unchanged: background mode never auto-accepts anything the
   trusted-network rule would not.
+
+## Quick Share switch and Share menu (desktop)
+
+Requested by the user on 2026-12-22.
+
+- **Header switch** turns Quick Share on and off, the same setting as Settings and
+  the menus. It is disabled, with a tooltip saying why, while Read-only is on,
+  while a link is shared (a running share keeps the setting it started with), and
+  while a Quick Share transfer or approval is in progress.
+- **Share menu (macOS).** Lanslice appears when sharing files from Finder or any
+  app that shares files. Choosing it opens the window on Send files with those
+  files added and starts looking for devices. Nothing is sent until the user picks
+  a device and presses Send.
+- Files shared during an outgoing transfer are added when it finishes. A finished
+  transfer still on screen is cleared first. Folders are refused with a message.
+  Sharing never answers or hides an approval that is waiting.
+- macOS leaves new Share menu entries off. The user turns it on with **Add
+  Lanslice to Finder's Share menu** on the empty Send files screen or **Show in
+  the Share menu** in Settings → Background. The app never turns it on by itself,
+  and macOS holds the only record of the choice.
+- The extension is sandboxed, has no network access, never reads file contents,
+  and can only pass file locations to the app that contains it. Lanslice does not
+  become a default app or appear under Open With.
 
 ## Transfer card (desktop)
 

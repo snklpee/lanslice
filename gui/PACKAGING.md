@@ -17,13 +17,15 @@ bash gui/scripts/package-macos.sh              # build release app, then create 
 bash gui/scripts/package-macos.sh --skip-build # reuse existing dist/Lanslice.app as-is
 ```
 
-`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<full-version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`; for example `dist/Lanslice-0.2.0-alpha.1-arm64.dmg`). Versions follow SemVer (`0.2.0-alpha.1`), and the DMG name takes the full version from the bundle's `LansliceVersion` key. `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
+`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<full-version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`; for example `dist/Lanslice-0.2.0-alpha.2-arm64.dmg`). Versions follow SemVer (`0.2.0-alpha.2`), and the DMG name takes the full version from the bundle's `LansliceVersion` key. `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
 
 The bundle script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
 into `gui/icon.icns` when the icns is missing or older than the SVG (the
 generated icns is checked in), writes the bundle, ad-hoc signs it with
-`codesign --force --deep --sign -`, registers it with LaunchServices, and
-opens `dist/Lanslice.app` unless `--no-open` is passed. Requires `protoc` in
+`codesign --sign -` (the Share extension first, with its own entitlements, then
+the app; never `--deep`), and unless `--no-open` is passed registers it with
+LaunchServices and opens `dist/Lanslice.app`. Requires Apple's command line tools
+(`swiftc`) for the Share extension and `protoc` in
 `PATH` (or `/opt/homebrew/bin/protoc`) for the pinned `rqs_lib` build.
 
 Why bundle: running `target/debug/lanslice-gui` or `target/release/lanslice-gui`
@@ -32,7 +34,8 @@ switcher shows the generic Unix-executable **`exec`** icon and name. Launching
 the bundle shows **Lanslice** with `icon.icns` and the proper bundle identifier
 `dev.lanslice.gui`.
 
-`gui/rune.toml` mirrors the same bundle metadata for Rune's own bundler
+`gui/rune.toml` mirrors the main bundle metadata, but not the Share extension or
+its document types, for Rune's own bundler
 (`cd gui && rune bundle` from a Rune CLI checkout); the shell script is the
 zero-extra-tool path and is the one used locally.
 
@@ -43,6 +46,7 @@ dist/Lanslice.app/Contents/
   Info.plist
   PkgInfo                 # APPL????
   MacOS/Lanslice
+  PlugIns/LansliceShare.appex   # Share menu, from gui/share-extension/
   Resources/icon.icns
   _CodeSignature/
 ```
@@ -53,9 +57,10 @@ dist/Lanslice.app/Contents/
 - `CFBundleExecutable`: `Lanslice` (renamed from the cargo binary so even the process name is polished)
 - `CFBundleIdentifier`: `dev.lanslice.gui`
 - `CFBundleIconFile`: `icon.icns`
-- `CFBundleShortVersionString`: numeric `X.Y.Z` from `gui/Cargo.toml` (e.g. `0.2.0` for `0.2.0-alpha.1`)
+- `CFBundleShortVersionString`: numeric `X.Y.Z` from `gui/Cargo.toml` (e.g. `0.2.0` for `0.2.0-alpha.2`)
 - `CFBundleVersion`: Apple's numeric pre-release form (`alpha.N` → `aN`, `beta.N` → `bN`, `rc.N` → `fcN`; no suffix stays plain), e.g. `0.2.0a1`, `0.2.0b3`, `1.0.0fc2`, or `1.0.0`; unsupported suffixes fail the build
-- `LansliceVersion`: full SemVer string from `gui/Cargo.toml` (e.g. `0.2.0-alpha.1`), used for the DMG filename
+- `CFBundleDocumentTypes`: `public.item` as Viewer with rank `None`. macOS only lets the sandboxed extension open files the app claims; the rank keeps Lanslice out of Open With and never makes it a default app
+- `LansliceVersion`: full SemVer string from `gui/Cargo.toml` (e.g. `0.2.0-alpha.2`), used for the DMG filename
 - `CFBundlePackageType=APPL`, `CFBundleInfoDictionaryVersion=6.0`,
   `CFBundleDevelopmentRegion=en`
 - `LSMinimumSystemVersion=13.0`, `LSApplicationCategoryType=public.app-category.utilities`
@@ -90,7 +95,7 @@ offers **Open Lanslice**. To upgrade, quit the running app from the menu bar
 (**Quit Lanslice**) and drag the new app from the DMG into **Applications**,
 replacing the old one.
 
-The local scripts only do ad-hoc signing (`codesign --force --deep --sign -`).
+The local scripts only do ad-hoc signing (`codesign --sign -`).
 That is fine for local development on this Mac, but it is not a trusted
 distribution signature. For distribution, sign with a `Developer ID
 Application` identity using hardened runtime and a secure timestamp, then
@@ -141,9 +146,9 @@ background, start at login, notifications, keep awake), and **Advanced** (port
 and upload limit). A **Receiving** menu offers **Review Incoming Transfer…**,
 checkable **Receive via Quick Share**, **Trusted Networks** (Add Current
 Network / Manage / entries), **Open Received Files Folder**, and **Choose
-Received Files Folder…**. The header shows self-drawn circular window controls
-(close, minimize, zoom/full screen), the logo/tabs, and the status chip,
-Settings button, and guide `?` on the right. Closing the window keeps the app
+Received Files Folder…**. The header shows the system's window buttons (grey
+when the window is not focused), the logo/tabs, and the status chip, Quick Share
+switch, Settings button, and guide `?` on the right. Closing the window keeps the app
 running in the menu bar unless **Keep running when closed** is turned off; `⌘Q`
 and the menu bar **Quit Lanslice** always quit. While running, a top-right
 transfer card shows **Accept**/**Decline** for incoming requests, live receive
@@ -159,9 +164,10 @@ guard).
   Another Mac will treat the app as untrusted, so a notarized build is required
   before distributing it. Because builds are ad-hoc signed, macOS may ask for
   notification and local network permission again after an update.
-- Finder / Explorer context-menu integration (see `../ROADMAP.md`) requires a
-  real signed Finder/Share extension or Windows/Linux shell extension and is
-  not part of this bundle yet.
+- The Share menu entry is off until the user turns it on (macOS default for new
+  extensions). Check it with `pluginkit -m -i dev.lanslice.gui.share` (`+` is on).
+  Several copies of the app compete for one entry: keep one in Applications.
+  Explorer and Linux file managers have no entry yet (see `../ROADMAP.md`).
 - Local-network permission prompts and real-phone Quick Share transfers have
   not been verified end-to-end on this machine. If the host is not visible on
   Android, allow **Lanslice** under System Settings → Privacy & Security →

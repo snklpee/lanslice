@@ -9,7 +9,7 @@ Share** sheet, so they can push files straight in without opening a browser.
 
 No cloud. No account. No app on the phone. Nothing leaves your local network.
 
-> Status: pre-release, `0.2.0-alpha.1` (SemVer: patch fixes, minor compatible
+> Status: pre-release, `0.2.0-alpha.2` (SemVer: patch fixes, minor compatible
 > features; pre-releases use `-alpha.N`, `-beta.N`, `-rc.N`).
 > The browser path is built and tested on macOS.
 > The Quick Share engine is integrated and its discovery has been verified on this
@@ -60,7 +60,7 @@ To make the DMG from this checkout with Rust, Xcode command line tools and
 `protoc` installed, run `bash gui/scripts/package-macos.sh`. Find it in `dist/`.
 The app is ad-hoc signed. Gatekeeper may block downloaded copies because
 these builds are not notarized. Prerelease DMGs include the full version in their
-name, for example `Lanslice-0.2.0-alpha.1-arm64.dmg`. See the
+name, for example `Lanslice-0.2.0-alpha.2-arm64.dmg`. See the
 [packaging guide](gui/PACKAGING.md).
 
 ### Windows and Linux
@@ -287,8 +287,8 @@ cargo run -p lanslice-gui -- --snap out.png --scene activity --at 0.6 --settle
 
 See [`gui/README.md`](gui/README.md) for details. The GUI is currently verified
 on macOS; Linux and Windows are untested. The header is a 44 px integrated
-titlebar draggable across the full top band, with self-drawn circular window
-controls (close, minimize, full screen/zoom) centered in the band; the Send
+titlebar draggable across the full top band, with the system's window buttons
+on macOS; on macOS, files can also be sent from Finder's **Share** menu; the Send
 tab's dropzone keeps a visible warm accent fill on hover.
 
 ## How it works

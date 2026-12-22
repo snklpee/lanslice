@@ -172,6 +172,9 @@ pub struct State {
     /// A login-item change is running off-thread.
     pub login_item_busy: bool,
     pub login_item_error: Option<String>,
+    /// Whether macOS lists Lanslice in the Share menu.
+    pub share_menu: platform::ShareMenu,
+    pub share_menu_busy: bool,
     /// OS notification permission; `None` until queried.
     pub notify_permission: Option<rune_notify::Permission>,
     pub dirty: bool,
@@ -207,6 +210,10 @@ pub struct State {
     pub dropping_files: bool,
     pub retry_files: Vec<PathBuf>,
     pub retry_device: Option<String>,
+    /// Files opened from Finder while a transfer is running; added once it finishes.
+    pub pending_opened: Vec<PathBuf>,
+    /// Start device discovery once files opened from Finder are staged and the backend is ready.
+    pub opened_discover: bool,
 
     // Chrome / notices
     pub busy: Busy,
@@ -285,6 +292,8 @@ impl Default for State {
             login_item: None,
             login_item_busy: false,
             login_item_error: None,
+            share_menu: platform::ShareMenu::Unavailable,
+            share_menu_busy: false,
             notify_permission: None,
             dirty: false,
             sharing: None,
@@ -311,6 +320,8 @@ impl Default for State {
             dropping_files: false,
             retry_files: Vec::new(),
             retry_device: None,
+            pending_opened: Vec::new(),
+            opened_discover: false,
             busy: Busy::Idle,
             banner: banner_warning.map(Banner::error),
             copy_status: None,
@@ -712,6 +723,7 @@ pub fn open_settings(s: &mut State) {
     s.settings_open = true;
     // Both can change in System Settings while we run.
     refresh_login_item(s);
+    refresh_share_menu(s);
     refresh_notify_permission(s);
 }
 
@@ -757,6 +769,40 @@ pub fn set_start_at_login(s: &mut State, enabled: bool) {
     if !s.login_item_busy {
         login_item_task(s, move || platform::set_login(enabled));
     }
+}
+
+fn share_menu_task(s: &mut State, work: fn() -> platform::ShareMenu) {
+    if s.share_menu_busy {
+        return;
+    }
+    let Some(handle) = s.app_handle() else { return };
+    s.share_menu_busy = true;
+    let spawned = rune::task::spawn("lanslice-gui share menu", move || {
+        let state = work();
+        handle.update(move |s: &mut State, _| {
+            s.share_menu_busy = false;
+            s.share_menu = state;
+        });
+    });
+    if spawned.is_err() {
+        s.share_menu_busy = false;
+    }
+}
+
+fn refresh_share_menu(s: &mut State) {
+    share_menu_task(s, platform::share_menu_status);
+}
+
+/// Show or hide Lanslice in the macOS Share menu.
+pub fn set_share_menu(s: &mut State, on: bool) {
+    share_menu_task(
+        s,
+        if on {
+            || platform::set_share_menu(true)
+        } else {
+            || platform::set_share_menu(false)
+        },
+    );
 }
 
 /// Open the OS pane that approves login items.
@@ -1145,12 +1191,17 @@ fn menu_review_incoming(s: &mut State, _tx: &mut Tx) {
     }
 }
 
-fn menu_toggle_receiving(s: &mut State, _tx: &mut Tx) {
+/// Flip the Quick Share receive setting and persist it. Read-only keeps it off.
+pub fn toggle_quick_share(s: &mut State) {
     if s.read_only {
         return;
     }
     s.quick_share = !s.quick_share;
     s.dirty = true;
+}
+
+fn menu_toggle_receiving(s: &mut State, _tx: &mut Tx) {
+    toggle_quick_share(s);
 }
 
 fn menu_add_current_network(s: &mut State, _tx: &mut Tx) {
@@ -1519,6 +1570,101 @@ pub fn drop_files(s: &mut State, files: &[PathBuf], _tx: &mut Tx) {
 
 pub fn drop_hover(s: &mut State, over: bool, _tx: &mut Tx) {
     s.dropping_files = over && s.tab == Tab::Send && !has_modal(s) && s.active_transfer().is_none();
+}
+
+fn send_busy(s: &State) -> bool {
+    s.transfer_active()
+        || matches!(
+            s.quick_pending,
+            Some(QuickPending::Send | QuickPending::Cancel)
+        )
+}
+
+fn stage_opened_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
+    if s.active_transfer().is_some_and(|t| t.done) {
+        send_more(s, tx);
+    }
+    add_paths(s, paths);
+}
+
+fn request_opened_discover(s: &mut State) {
+    s.opened_discover = !s.send_files.is_empty()
+        && s.quick_share_enabled()
+        && !s.quick_state.discovering
+        && !matches!(
+            s.quick_pending,
+            Some(QuickPending::Discover | QuickPending::Qr)
+        );
+}
+
+/// Consume the discovery wish once the files are staged and the backend can take it.
+fn take_opened_discover(s: &mut State, backend_ready: bool) -> bool {
+    if !s.opened_discover {
+        return false;
+    }
+    if s.send_files.is_empty() || !s.quick_share_enabled() || s.quick_state.discovering {
+        s.opened_discover = false;
+        return false;
+    }
+    if !backend_ready || send_busy(s) {
+        return false;
+    }
+    if matches!(
+        s.quick_pending,
+        Some(QuickPending::Discover | QuickPending::Qr)
+    ) {
+        s.opened_discover = false;
+        return false;
+    }
+    s.opened_discover = false;
+    true
+}
+
+fn flush_opened_discover(s: &mut State, tx: &mut Tx) -> bool {
+    let backend_ready = s.backend.is_some();
+    if !take_opened_discover(s, backend_ready) {
+        return false;
+    }
+    // `quick_discover` clears the notice; a validation error from `add_paths`
+    // must stay visible.
+    let keep_notice = s
+        .send_notice
+        .as_ref()
+        .filter(|n| n.is_error)
+        .cloned()
+        .map(|notice| (notice, s.notice_until));
+    quick_discover(s, false, tx);
+    if let Some((notice, until)) = keep_notice {
+        s.send_notice = Some(notice);
+        s.notice_until = until;
+    }
+    true
+}
+
+/// Files handed to the app from Finder's Share menu or `open -a`.
+pub fn files_opened(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
+    if paths.is_empty() {
+        return;
+    }
+    show_window(s);
+    close_settings(s);
+    if s.onboarding.is_some() {
+        dismiss_onboarding(s);
+    }
+    select_tab(s, Tab::Send);
+    if send_busy(s) || !s.pending_opened.is_empty() {
+        s.pending_opened.extend_from_slice(paths);
+        let n = s.pending_opened.len();
+        let noun = if n == 1 { "file" } else { "files" };
+        set_notice(
+            s,
+            format!("{n} {noun} will be added when this transfer finishes."),
+            false,
+        );
+        return;
+    }
+    stage_opened_files(s, paths, tx);
+    request_opened_discover(s);
 }
 
 pub fn quick_discover(s: &mut State, with_qr: bool, _tx: &mut Tx) {
@@ -2033,7 +2179,12 @@ fn handle_event(s: &mut State, ev: Event) {
                         s.send_selected = None;
                     }
                     s.quick_submitted.clear();
-                    clear_notice(s);
+                    // Starting a search must not hide why some files weren't added.
+                    let searching =
+                        matches!(pending, Some(QuickPending::Discover | QuickPending::Qr));
+                    if !(searching && s.send_notice.as_ref().is_some_and(|n| n.is_error)) {
+                        clear_notice(s);
+                    }
                     s.transfer_dismissed = false;
                 }
                 Err(e) => {
@@ -2075,6 +2226,7 @@ pub fn setup(s: &mut State, waker: Waker) {
     sync_menu(s);
     if !rune::is_headless() {
         refresh_login_item(s);
+        refresh_share_menu(s);
         sync_tray(s);
     }
 }
@@ -2147,6 +2299,14 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    // Add files handed over while a transfer was running once it finishes.
+    if !s.pending_opened.is_empty() && !send_busy(s) {
+        let paths = std::mem::take(&mut s.pending_opened);
+        stage_opened_files(s, &paths, tx);
+        request_opened_discover(s);
+        changed = true;
+    }
+
     // Apply completed off-thread folder scans.
     let scans: Vec<FolderScan> = match &s.folder_rx {
         Some(rx) => rx.try_iter().collect(),
@@ -2204,6 +2364,12 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             }
             s.receiver_key_sent = Some(key);
         }
+    }
+
+    // Files opened from Finder discover devices after the receiver config
+    // above is queued, so a cold launch doesn't race it.
+    if flush_opened_discover(s, tx) {
+        changed = true;
     }
 
     // Render the canonical SVG logo in the header so the in-app mark, web
@@ -2383,6 +2549,8 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     if s.sharing.is_some()
         || s.quick.is_some()
         || timers_pending
+        || !s.pending_opened.is_empty()
+        || s.opened_discover
         || s.folder_scan_inflight
         || receiver_wanted
     {
@@ -2697,6 +2865,8 @@ fn scene_idle(s: &mut State) {
     s.dropping_files = false;
     s.retry_files.clear();
     s.retry_device = None;
+    s.pending_opened.clear();
+    s.opened_discover = false;
     s.busy = Busy::Idle;
     s.banner = None;
     s.copy_status = None;
@@ -2767,6 +2937,7 @@ fn scene_activity(s: &mut State) {
 
 fn scene_settings(s: &mut State) {
     s.login_item = Some(LoginItemStatus::Disabled);
+    s.share_menu = platform::ShareMenu::Off;
     s.notify_permission = Some(rune_notify::Permission::Allowed);
     scene_sharing(s);
     s.settings_open = true;
@@ -2838,10 +3009,15 @@ fn main() {
         ..AppSpec::new("lanslice", (1080.0, 820.0), State::default, ui::view)
     };
     spec.min_size = Some((900.0, 640.0));
+    // macOS uses the native traffic lights centered in the 44 pt titlebar;
+    // other platforms keep Rune's custom frame and the header's own buttons.
+    #[cfg(target_os = "macos")]
+    let titlebar = rune::Titlebar::new(44.0);
+    #[cfg(not(target_os = "macos"))]
+    let titlebar = rune::Titlebar::new(44.0).controls(false);
     let mut app = rune::App::new(spec)
-        // Draw our own circular window controls in the header so they stay
-        // perfectly round and centred at the 44 pt titlebar height.
-        .titlebar(rune::Titlebar::new(44.0).controls(false))
+        .titlebar(titlebar)
+        .on_open_files(files_opened)
         .on_key_capture(keys)
         // Whether to show a window is only known once launch finishes: see
         // `platform::on_launch`.
@@ -3425,6 +3601,208 @@ mod tests {
         assert!(!network_needs_refresh(Some(&home), &[]), "offline");
         assert!(network_needs_refresh(Some(&[]), &home), "back online");
         assert!(network_needs_refresh(Some(&home), &cafe));
+    }
+
+    fn test_transfer(done: bool) -> TransferView {
+        TransferView {
+            id: "tx".into(),
+            device_name: "Pixel 9".into(),
+            label: "Pixel 9".into(),
+            state: if done { "finished" } else { "sending" },
+            done,
+            ok: done,
+            pin: None,
+            files: Vec::new(),
+            total_bytes: 10,
+            sent_bytes: if done { 10 } else { 2 },
+            error: None,
+        }
+    }
+
+    fn temp_file(dir: &std::path::Path, name: &str, body: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn files_opened_stages_files_selects_send_and_closes_overlays() {
+        let mut s = State::default();
+        scene_activity(&mut s);
+        s.settings_open = true;
+        s.onboarding = Some(1);
+        s.quick_state.incoming = vec![lanslice::quick::IncomingRequestView {
+            id: "incoming-demo".into(),
+            from: "Pixel 9".into(),
+            files: vec!["photo.jpg".into()],
+            total_bytes: 12,
+            pin: Some("4821".into()),
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let a = temp_file(dir.path(), "a.txt", b"hello");
+        let b = temp_file(dir.path(), "b.txt", b"world");
+        let mut tx = Tx::default();
+
+        // Empty deliveries are ignored.
+        files_opened(&mut s, &[], &mut tx);
+        assert_eq!(s.tab, Tab::Activity);
+        assert!(s.settings_open);
+
+        files_opened(&mut s, &[a.clone(), b.clone()], &mut tx);
+        assert_eq!(s.tab, Tab::Send);
+        assert!(!s.settings_open);
+        assert!(s.onboarding.is_none());
+        assert!(s.onboarded);
+        assert_eq!(s.send_files.len(), 2);
+        assert_eq!(s.send_files[0], std::fs::canonicalize(&a).unwrap());
+        assert_eq!(s.send_total_bytes(), 10);
+        assert!(s.send_notice.is_none());
+        // A pending approval is never answered or hidden.
+        assert_eq!(s.quick_state.incoming.len(), 1);
+        assert_eq!(s.quick_state.incoming[0].id, "incoming-demo");
+        // No backend in a headless test: the discovery wish waits for poll.
+        assert!(s.opened_discover);
+        assert_eq!(s.quick_pending, None);
+
+        // Too many files: the extra ones are reported, never dropped silently.
+        let many: Vec<PathBuf> = (0..MAX_SEND_FILES + 5)
+            .map(|i| temp_file(dir.path(), &format!("many-{i}.txt"), b"x"))
+            .collect();
+        clear_send_files(&mut s);
+        files_opened(&mut s, &many, &mut tx);
+        assert_eq!(s.send_files.len(), MAX_SEND_FILES);
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "You can send up to 200 files at once."
+        );
+    }
+
+    #[test]
+    fn files_opened_during_transfer_wait_until_the_transfer_finishes() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let dir = tempfile::tempdir().unwrap();
+        let a = temp_file(dir.path(), "a.txt", b"hello");
+        let mut tx = Tx::default();
+
+        s.quick_pending = Some(QuickPending::Send);
+        files_opened(&mut s, std::slice::from_ref(&a), &mut tx);
+        assert!(s.send_files.is_empty());
+        assert_eq!(s.pending_opened.len(), 1);
+        assert_eq!(
+            s.send_notice.as_ref().unwrap().text,
+            "1 file will be added when this transfer finishes."
+        );
+        assert!(!s.send_notice.as_ref().unwrap().is_error);
+        assert!(!s.opened_discover);
+
+        // Still busy: poll leaves them queued.
+        let _ = poll(&mut s, 0.0, &mut tx);
+        assert_eq!(s.pending_opened.len(), 1);
+        assert!(s.send_files.is_empty());
+
+        // Transfer finishes: poll adds them on the next pass.
+        s.quick_pending = None;
+        let _ = poll(&mut s, 0.0, &mut tx);
+        assert!(s.pending_opened.is_empty());
+        assert_eq!(s.send_files.len(), 1);
+        assert_eq!(s.send_total_bytes(), 5);
+        assert!(s.send_notice.is_none());
+        assert!(s.opened_discover);
+    }
+
+    #[test]
+    fn files_opened_clears_a_finished_transfer_before_staging() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let dir = tempfile::tempdir().unwrap();
+        let old = temp_file(dir.path(), "old.txt", b"old");
+        let new = temp_file(dir.path(), "new.txt", b"new!");
+        s.send_files.push(old.clone());
+        s.send_sizes.insert(old.clone(), 3);
+        s.send_selected = Some("pixel-9".into());
+        s.retry_files.push(old.clone());
+        s.quick_submitted.push(old.clone());
+        s.quick_state.transfer = Some(test_transfer(true));
+        s.quick_state.available = true;
+        let mut tx = Tx::default();
+
+        files_opened(&mut s, std::slice::from_ref(&new), &mut tx);
+        assert_eq!(s.send_files, vec![std::fs::canonicalize(&new).unwrap()]);
+        assert_eq!(s.send_total_bytes(), 4);
+        assert!(!s.send_sizes.contains_key(&old));
+        assert!(s.send_selected.is_none());
+        assert!(s.retry_files.is_empty());
+        assert!(s.quick_submitted.is_empty());
+        assert!(s.transfer_dismissed);
+        assert!(s.opened_discover);
+    }
+
+    #[test]
+    fn files_opened_folder_keeps_its_error_notice() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("folder");
+        std::fs::create_dir(&sub).unwrap();
+        let mut tx = Tx::default();
+
+        files_opened(&mut s, std::slice::from_ref(&sub), &mut tx);
+        assert!(s.send_files.is_empty());
+        let notice = s.send_notice.as_ref().unwrap();
+        assert!(notice.is_error);
+        assert_eq!(
+            notice.text,
+            "Folders can't be sent. Choose individual files."
+        );
+        assert!(!s.opened_discover);
+
+        // Mixed folder and file stages the file, keeps the error notice and
+        // still requests discovery.
+        let file = temp_file(dir.path(), "photo.jpg", b"jpeg");
+        files_opened(&mut s, &[sub, file], &mut tx);
+        assert_eq!(s.send_files.len(), 1);
+        let notice = s.send_notice.as_ref().unwrap();
+        assert!(notice.is_error);
+        assert_eq!(notice.text, "Folders can't be sent. Added 1 file instead.");
+        assert!(s.opened_discover);
+
+        // The search starting does not wipe the warning.
+        s.quick_pending = Some(QuickPending::Discover);
+        handle_event(&mut s, Event::QuickResult(Ok(())));
+        assert!(s.send_notice.as_ref().is_some_and(|n| n.is_error));
+    }
+
+    #[test]
+    fn files_opened_requests_discovery_once_when_ready() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let dir = tempfile::tempdir().unwrap();
+        let a = temp_file(dir.path(), "a.txt", b"hello");
+        let mut tx = Tx::default();
+
+        files_opened(&mut s, &[a], &mut tx);
+        assert!(s.opened_discover);
+
+        // Cold launch: backend not there yet, the wish is kept.
+        assert!(!take_opened_discover(&mut s, false));
+        assert!(s.opened_discover);
+
+        // Backend ready: consumed exactly once.
+        assert!(take_opened_discover(&mut s, true));
+        assert!(!s.opened_discover);
+        assert!(!take_opened_discover(&mut s, true));
+
+        // Not requested while discovering already, or when Quick Share is off.
+        s.opened_discover = true;
+        s.quick_state.discovering = true;
+        assert!(!take_opened_discover(&mut s, true));
+        assert!(!s.opened_discover);
+        s.quick_state.discovering = false;
+        s.quick_share = false;
+        s.opened_discover = true;
+        assert!(!take_opened_discover(&mut s, true));
+        assert!(!s.opened_discover);
     }
 
     #[test]

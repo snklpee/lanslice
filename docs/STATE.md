@@ -2,15 +2,18 @@
 
 ## Current outcome
 
-- Version `0.2.0-alpha.1`: desktop background mode (menu bar icon, notifications
+- Version `0.2.0-alpha.2` adds a macOS Share menu entry, a Quick Share switch in
+  the header, a smaller Settings button and the system's window buttons.
+- Since `0.2.0-alpha.1`: desktop background mode (menu bar icon, notifications
   with Accept/Decline and PIN, start at login, AC-only keep awake, Dock icon
   hidden while closed) and the desktop transfer card (always-visible
   Accept/Decline with 600 ms guard, live progress, Show in Finder) on branch
   `feat/background-mode`.
 - Requirements: [SPEC.md — Background mode, notifications and start at login](../SPEC.md#background-mode-notifications-and-start-at-login-desktop-020)
   and [SPEC.md — Transfer card (desktop)](../SPEC.md#transfer-card-desktop).
-- Rationale and trade-offs: [decision 0001](decisions/0001-background-mode.md)
-  and [decision 0002](decisions/0002-transfer-card.md).
+- Rationale and trade-offs: [decision 0001](decisions/0001-background-mode.md),
+  [decision 0002](decisions/0002-transfer-card.md)
+  and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
 
@@ -24,6 +27,10 @@
   transfer falling back to a normal banner, no banner while the card shows.
 - Earlier in this alpha: login-style launch, close and reopen, quit on close,
   keep awake, `SMAppService` registration with ad-hoc signing.
+- For alpha.2, live with an ad-hoc signed test copy: Share entry offered for files
+  only, cold start, running, and windowless background instances; names with
+  spaces, unknown types, folders refused; header switch; grey buttons without
+  focus. Driven through `NSSharingService`, not by clicking in Finder.
 - Independent review of each wave; findings fixed.
 
 ## Known gaps
@@ -42,6 +49,8 @@
   back off. A smaller receive window did not help. Browser test uploads, median
   of 5: 1 connection 9.8 MB/s, 2: 16, 4: 20, 8: 23.5. Quick Share uses one
   connection chosen by the sender, so only browser uploads could be split.
+- Not exercised live: full screen with the system's window buttons, and sharing
+  files during an outgoing transfer (unit test only).
 - macOS rejects notifications from a bundle in a temporary folder; test copies
   must run from an Applications folder.
 - Linux and Windows desktop builds are unverified.
@@ -50,6 +59,7 @@
 
 ## Next action
 
-- Repeat a phone transfer with the Mac on Ethernet to see whether the router to
+- Speed work is paused at the user's request. To resume: repeat a phone transfer
+  with the Mac on Ethernet to see whether the router to
   Mac Wi-Fi leg causes the loss. Then decide on parallel browser uploads.
 - Receive with the window closed, after sleep/wake and after a Wi-Fi change.

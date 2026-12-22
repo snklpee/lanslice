@@ -40,14 +40,9 @@ Quick Share in this product).
   `App::on_open_files` / `App::on_open_url`; CLI flags such as
   `--send-files` / `--share-folder` can serve scripts and other launch paths.
   Headless script events can test both routes.
-- **macOS Finder:** a real top-level **Share** submenu entry requires a Finder
-  Share extension (`com.apple.share-services` appex) embedded in
-  `Lanslice.app`, with its own sandbox/entitlements and signing. An
-  `NSServices` entry (Finder → Services) can ship earlier via `Info.plist`
-  `NSServices` + `App::on_service`; it enables the same two actions and can be
-  given a keyboard shortcut in System Settings, but it lives under Services
-  rather than Share. The Share extension should hand the selected file URLs to
-  the host app through an app group / distributed notification.
+- **macOS Finder:** the files action shipped in `0.2.0-alpha.2` as a Share
+  extension (see `docs/decisions/0003-share-menu.md`). The folder action is still
+  open: sharing a folder currently shows "Folders can't be sent".
 - **Windows 11 File Explorer:** a sparse MSIX / `IExplorerCommand` context-menu
   handler registered under `Software\Classes\*\shell` / `Directory\shell`, or
   the Share contract, invoking `lanslice-gui.exe` with the selected paths.

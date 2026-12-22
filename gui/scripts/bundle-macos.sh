@@ -12,7 +12,7 @@ derive_macos_versions() {
   local full="$1"
   local re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?$'
   if [[ ! "$full" =~ $re ]]; then
-    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.1)" >&2
+    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.2)" >&2
     return 1
   fi
   MACOS_SHORT_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
@@ -100,7 +100,7 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.2.0-alpha.1}"
+VERSION="${VERSION:-0.2.0-alpha.2}"
 if ! derive_macos_versions "$VERSION"; then
   echo "cannot derive macOS bundle version from '$VERSION'" >&2
   exit 1
@@ -121,6 +121,23 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>en</string>
   <key>CFBundleDisplayName</key>
   <string>Lanslice</string>
+  <!-- Lets the sandboxed Share extension open any file with the app. Rank None
+       keeps Lanslice out of "Open With" and never makes it a default app. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>File</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>None</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.item</string>
+      </array>
+    </dict>
+  </array>
   <key>CFBundleExecutable</key>
   <string>Lanslice</string>
   <key>CFBundleIconFile</key>
@@ -161,14 +178,31 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-if command -v plutil >/dev/null 2>&1; then
-  plutil -lint "$APP/Contents/Info.plist" >/dev/null
-fi
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP" >/dev/null
-fi
+# Share menu extension: a small sandboxed helper that opens files with the app.
+EXT_SRC="gui/share-extension"
+EXT="$APP/Contents/PlugIns/LansliceShare.appex"
+echo "Building the Share menu extension…"
+mkdir -p "$EXT/Contents/MacOS" "$EXT/Contents/Resources"
+swiftc -O -parse-as-library -application-extension \
+  -module-name LansliceShare -target "$(uname -m)-apple-macos13.0" \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -o "$EXT/Contents/MacOS/LansliceShare" "$EXT_SRC/ShareExtension.swift"
+cp "$ICON" "$EXT/Contents/Resources/icon.icns"
+sed -e "s/@BUNDLE_ID@/dev.lanslice.gui/" \
+  -e "s/@SHORT_VERSION@/${MACOS_SHORT_VERSION}/" \
+  -e "s/@BUNDLE_VERSION@/${MACOS_BUNDLE_VERSION}/" \
+  "$EXT_SRC/Info.plist.in" > "$EXT/Contents/Info.plist"
+
+plutil -lint "$APP/Contents/Info.plist" "$EXT/Contents/Info.plist" >/dev/null
+# Sign inside out: macOS only loads the extension with its own entitlements, so
+# the outer signature must not use --deep.
+codesign --force --sign - --entitlements "$EXT_SRC/entitlements.plist" "$EXT"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [[ -x "$LSREGISTER" ]]; then
+# Only register a build that is about to run: a registered copy in dist/ would
+# compete with the installed app for the Share menu.
+if [[ "$OPEN_APP" == "1" && -x "$LSREGISTER" ]]; then
   "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
 fi
 

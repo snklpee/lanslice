@@ -10,9 +10,10 @@ use rune::{
 
 use crate::theme::Palette;
 use crate::{
-    drop_files, drop_hover, open_onboarding, open_settings, select_tab, Banner, Busy, Notice,
-    State, Tab,
+    drop_files, drop_hover, open_onboarding, open_settings, select_tab, toggle_quick_share, Banner,
+    Busy, Notice, QuickPending, State, Tab,
 };
+use lanslice::stats::TransferKind;
 
 #[path = "ui_activity.rs"]
 mod activity_view;
@@ -248,12 +249,24 @@ fn input_box(input: &TextEdit, key: &str, label: &str, placeholder: &str, t: &Pa
 }
 
 fn toggle_visual(on: bool, t: &Palette) -> El {
-    let (w, h, k) = (38.0, 22.0, 16.0);
+    toggle_visual_sized(on, t, false, (38.0, 22.0, 16.0))
+}
+
+fn toggle_visual_sized(on: bool, t: &Palette, dim: bool, (w, h, k): (f32, f32, f32)) -> El {
     let inset = (h - k) / 2.0;
+    let fill = if on {
+        if dim {
+            t.accent.alpha(0.45)
+        } else {
+            t.accent
+        }
+    } else {
+        t.toggle_off()
+    };
     el().key("switch")
         .size(w, h)
         .radius(h / 2.0)
-        .fill(if on { t.accent } else { t.toggle_off() })
+        .fill(fill)
         .motion(motion::SNAPPY)
         .a11y_hidden()
         .child(
@@ -635,18 +648,150 @@ fn header_status(s: &State, t: &Palette) -> Option<El> {
         chip("Sharing", t.green_dark, t.green_soft, Some(t.green))
     } else if s.active_transfer().is_some_and(|tr| !tr.done) {
         chip("Sending", t.accent_dark, t.accent_soft, Some(t.accent))
-    } else if s.quick.is_some() || s.quick_state.available {
-        chip("Quick Share on", t.amber, t.amber_soft, Some(t.amber))
     } else {
         return None;
     };
-    Some(status)
+    Some(status.h(28.0))
+}
+
+/// A quick transfer is running: an outgoing send, a receive in progress, or
+/// a pending inbound request.
+fn quick_share_transfer_running(s: &State) -> bool {
+    s.transfer_active()
+        || matches!(
+            s.quick_pending,
+            Some(QuickPending::Send | QuickPending::Cancel)
+        )
+        || !s.quick_state.incoming.is_empty()
+        || s.deck.receiving_quick()
+        || s.stats_snapshot
+            .active
+            .iter()
+            .any(|a| matches!(a.kind, TransferKind::QuickSend | TransferKind::QuickReceive))
+}
+
+fn header_switch_disabled_reason(s: &State) -> Option<&'static str> {
+    if s.read_only {
+        Some("Off while Read-only is on")
+    } else if s.sharing.is_some() {
+        Some("Stop sharing the link to change this")
+    } else if quick_share_transfer_running(s) {
+        Some("Wait for the transfer to finish")
+    } else {
+        None
+    }
+}
+
+fn header_quick_share(s: &State, t: &Palette) -> El {
+    let on = s.quick_share_enabled();
+    let disabled_because = header_switch_disabled_reason(s);
+    let dimmed = disabled_because.is_some();
+    let label_color = if dimmed {
+        t.muted.alpha(0.55)
+    } else if on {
+        t.text
+    } else {
+        t.muted
+    };
+    let mut sw = row()
+        .key("header-quick-share")
+        .role("switch")
+        .label("Quick Share")
+        .checked(on)
+        .h(28.0)
+        .px(9.0)
+        .gap(7.0)
+        .radius(14.0)
+        .items_center()
+        .fill(if dimmed {
+            t.row_bg.alpha(0.55)
+        } else {
+            t.row_bg
+        })
+        .motion(motion::SNAPPY)
+        .child(
+            text("Quick Share")
+                .font(sans(12.0, 650.0))
+                .color(label_color),
+        )
+        .child(toggle_visual_sized(on, t, dimmed, (28.0, 16.0, 12.0)));
+    if let Some(why) = disabled_because {
+        sw = sw.disabled(true).help(why);
+    } else {
+        sw = sw
+            .hover(t.hover)
+            .press(t.press)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.text)
+            .cursor(Cursor::Pointer)
+            .help("Receive files from nearby Android devices")
+            .on_press(|s: &mut State, _tx: &mut Tx| toggle_quick_share(s));
+    }
+    sw
+}
+
+fn header_settings_button(t: &Palette) -> El {
+    with_help(
+        el().key("settings-button")
+            .role("button")
+            .label("Settings")
+            .h(28.0)
+            .px(11.0)
+            .radius(8.0)
+            .items_center()
+            .justify_center()
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .hover(t.hover)
+            .press(t.press)
+            .motion(motion::SNAPPY)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.text)
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut State, _tx: &mut Tx| open_settings(s))
+            .child(
+                text("Settings")
+                    .font(sans(12.0, 650.0))
+                    .color(t.text)
+                    .truncate(),
+            ),
+        "Settings",
+        Some(Key::Comma),
+    )
+}
+
+fn header_guide_button(t: &Palette) -> El {
+    with_help(
+        el().key("guide-button")
+            .role("button")
+            .label("Quick guide")
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .center()
+            .fill(Color::TRANSPARENT)
+            .hover(t.hover)
+            .press(t.press)
+            .motion(motion::SNAPPY)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 2.0, t.text)
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut State| open_onboarding(s))
+            .child(text("?").font(sans(15.0, 750.0)).color(t.text)),
+        "Quick guide",
+        Some(Key::Question),
+    )
 }
 
 const HEADER_HEIGHT: f32 = 44.0;
+#[cfg(not(target_os = "macos"))]
 const WINDOW_CONTROL_SIZE: f32 = 14.0;
+#[cfg(not(target_os = "macos"))]
 const WINDOW_CONTROL_GAP: f32 = 9.0;
 
+#[cfg(not(target_os = "macos"))]
 fn window_control_button<F>(key: &str, label: &str, fill: Color, enabled: bool, on_press: F) -> El
 where
     F: Fn(&mut State, &mut Tx) + 'static,
@@ -673,10 +818,10 @@ where
     b
 }
 
-/// Self-drawn circular window controls (close, minimize, zoom/full screen) so
-/// they stay perfectly round at the 44 pt header height on every platform.
+/// Self-drawn circular window controls (close, minimize, maximize) for
+/// platforms that don't use the native macOS traffic lights.
+#[cfg(not(target_os = "macos"))]
 fn window_controls(
-    full_screen: bool,
     _maximized: bool,
     can_minimize: bool,
     can_maximize: bool,
@@ -696,33 +841,16 @@ fn window_controls(
         can_minimize,
         |_, tx| tx.minimize(),
     );
-    #[cfg(target_os = "macos")]
-    let (maximize_label, maximize_action): (&str, fn(&mut Tx)) = (
-        if full_screen {
-            "Exit full screen"
-        } else {
-            "Enter full screen"
-        },
-        |tx| tx.toggle_full_screen(),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let (maximize_label, maximize_action): (&str, fn(&mut Tx)) = (
-        {
-            let _ = full_screen;
-            if _maximized {
-                "Restore window"
-            } else {
-                "Maximize window"
-            }
-        },
-        |tx| tx.toggle_maximized(),
-    );
     let maximize = window_control_button(
         "window-maximize",
-        maximize_label,
+        if _maximized {
+            "Restore window"
+        } else {
+            "Maximize window"
+        },
         Color::srgb(0x28C840),
         can_maximize,
-        move |_, tx| maximize_action(tx),
+        |_, tx| tx.toggle_maximized(),
     );
     row()
         .key("window-controls")
@@ -750,37 +878,28 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
         24.0
     };
     let height = insets.height.max(HEADER_HEIGHT);
-    let settings = with_help(
-        button(
-            t,
-            "settings-button",
-            "Settings",
-            Btn::Secondary,
-            true,
-            36.0,
-            |s, _| open_settings(s),
-        ),
-        "Settings",
-        Some(Key::Comma),
-    );
-    let guide = with_help(
-        icon_button("guide-button", "Quick guide", t, open_onboarding)
-            .child(text("?").font(sans(15.0, 750.0)).color(t.text)),
-        "Quick guide",
-        Some(Key::Question),
-    );
-    let mut actions = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .justify_end()
-        .gap(8.0);
+    let settings = header_settings_button(t);
+    let guide = header_guide_button(t);
+    // Each side holds its window inset as a spacer (padding would not share the
+    // free space equally), so the tabs stay centred in the window. The right
+    // side keeps its content width when space is tight.
+    let inset = |w: f32| el().w(w.max(0.0)).min_w(w.max(0.0)).a11y_hidden();
+    let mut actions = row().grow(1.0).items_center().justify_end().gap(8.0);
     if let Some(status) = header_status(s, t) {
         actions = actions.child(status);
     }
-    let actions = actions.child(settings).child(guide);
+    let actions = actions
+        .child(header_quick_share(s, t))
+        .child(settings)
+        .child(guide)
+        .child(inset(trailing - 8.0));
 
-    let mut left = row().grow(1.0).min_w(0.0).items_center().gap(14.0);
+    let mut left = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(14.0)
+        .child(inset(leading - 14.0));
     if let Some(controls) = controls {
         left = left.child(controls);
     }
@@ -790,8 +909,6 @@ fn header(s: &State, t: &Palette, insets: ChromeInsets, controls: Option<El>) ->
         .key("header")
         .w_full()
         .h(height)
-        .pl(leading)
-        .pr(trailing)
         .items_center()
         .gap(10.0)
         .window_drag()
@@ -810,21 +927,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let (_win_w, win_h) = cx.window_size();
-    let full_screen = cx.is_full_screen();
-    let actions = cx.window_actions();
-    let controls = if insets.leading > 0.0 || insets.trailing > 0.0 {
-        None
-    } else {
-        Some(window_controls(
-            full_screen,
-            cx.is_maximized(),
-            actions.minimize != Some(false),
-            actions.maximize != Some(false),
-            actions.close != Some(false),
-        ))
+    #[cfg(not(target_os = "macos"))]
+    let controls = {
+        let actions = cx.window_actions();
+        if insets.leading > 0.0 || insets.trailing > 0.0 {
+            None
+        } else {
+            Some(window_controls(
+                cx.is_maximized(),
+                actions.minimize != Some(false),
+                actions.maximize != Some(false),
+                actions.close != Some(false),
+            ))
+        }
     };
+    // macOS always uses its native traffic lights, also in full screen when
+    // `insets.leading` drops to 0.
+    #[cfg(target_os = "macos")]
+    let controls: Option<El> = None;
     let header_h = insets.height.max(HEADER_HEIGHT);
-    let body_h = (win_h - header_h - sa_top - sa_bottom).max(320.0);
+    let body_h = (win_h - header_h - sa_top - sa_bottom - insets.top).max(320.0);
 
     let tab_content = match &s.tab {
         Tab::Send => send_view::send_tab(s, &t, body_h),
@@ -870,6 +992,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .pt(insets.top)
         .pr(sa_right)
         .pb(sa_bottom)
         .pl(sa_left)
@@ -930,5 +1053,130 @@ mod tests {
         } else {
             assert_eq!(label, "Ctrl+,");
         }
+    }
+
+    #[test]
+    fn header_quick_share_switch_flips_setting_and_is_disabled_while_busy() {
+        let mut s = State::default();
+        crate::scene_idle(&mut s);
+        assert_eq!(header_switch_disabled_reason(&s), None);
+        assert!(s.quick_share);
+        s.dirty = false;
+        toggle_quick_share(&mut s);
+        assert!(!s.quick_share);
+        assert!(s.dirty);
+        assert!(!s.quick_share_enabled());
+        s.dirty = false;
+        toggle_quick_share(&mut s);
+        assert!(s.quick_share);
+        assert!(s.dirty);
+
+        // Read-only.
+        s.read_only = true;
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Off while Read-only is on")
+        );
+        let before = s.quick_share;
+        toggle_quick_share(&mut s);
+        assert_eq!(s.quick_share, before);
+        s.read_only = false;
+
+        // A link share keeps the setting it started with.
+        s.sharing = Some(crate::demo_share(true));
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Stop sharing the link to change this")
+        );
+        s.sharing = None;
+
+        // An outgoing send.
+        s.quick_state.transfer = Some(lanslice::quick::TransferView {
+            id: "tx".into(),
+            device_name: "Pixel 9".into(),
+            label: "Pixel 9".into(),
+            state: "sending",
+            done: false,
+            ok: false,
+            pin: None,
+            files: Vec::new(),
+            total_bytes: 0,
+            sent_bytes: 0,
+            error: None,
+        });
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+        s.quick_state.transfer = None;
+
+        // quick_pending Send/Cancel also blocks.
+        s.quick_pending = Some(QuickPending::Send);
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+        s.quick_pending = Some(QuickPending::Cancel);
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+        s.quick_pending = None;
+
+        // A Quick Share receive in progress from the stats snapshot.
+        s.stats_snapshot
+            .active
+            .push(lanslice::stats::ActiveTransferView {
+                id: "rx".into(),
+                kind: TransferKind::QuickReceive,
+                name: "Pixel 9".into(),
+                files: 1,
+                done_bytes: 10,
+                total_bytes: Some(100),
+                speed_bps: 10.0,
+                eta_secs: Some(9.0),
+                percent: Some(0.1),
+                elapsed_secs: 1.0,
+            });
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+        s.stats_snapshot.active.clear();
+
+        // A pending inbound approval.
+        s.quick_state
+            .incoming
+            .push(lanslice::quick::IncomingRequestView {
+                id: "req".into(),
+                from: "Pixel 9".into(),
+                files: vec!["a.jpg".into()],
+                total_bytes: 12,
+                pin: Some("1234".into()),
+            });
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+        s.quick_state.incoming.clear();
+        assert_eq!(header_switch_disabled_reason(&s), None);
+
+        // Just accepted: busy before the first progress snapshot arrives.
+        assert!(s.deck.answered("req", true));
+        assert_eq!(
+            header_switch_disabled_reason(&s),
+            Some("Wait for the transfer to finish")
+        );
+    }
+
+    #[test]
+    fn header_status_no_longer_shows_quick_share_on_chip() {
+        let mut s = State::default();
+        crate::scene_idle(&mut s);
+        let t = s.active_palette(false);
+        s.quick_state.available = true;
+        assert!(header_status(&s, &t).is_none());
+        s.sharing = Some(crate::demo_share(true));
+        assert!(header_status(&s, &t).is_some());
     }
 }
