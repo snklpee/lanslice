@@ -2,7 +2,8 @@
 
 ## Current outcome
 
-- Version `0.2.0-alpha.4` adds an optional Control Center tile
+- Version `0.2.0-alpha.5` draws the tile with a one-colour Quick Share mark.
+- Version `0.2.0-alpha.4` added an optional Control Center tile
   ([decision 0005](decisions/0005-control-center-tile.md)).
 - Version `0.2.0-alpha.3` made the idle desktop app event-driven: about a tenth
   of the CPU time and energy, same memory when fresh ([decision 0004](decisions/0004-event-driven-idle.md)).

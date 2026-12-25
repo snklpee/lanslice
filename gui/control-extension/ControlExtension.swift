@@ -26,10 +26,10 @@ struct ReceivingControl: ControlWidget {
             ControlWidgetToggle("Lanslice", isOn: state == .on, action: SetReceiving()) { isOn in
                 Label(
                     state == .locked ? "Read-only" : isOn ? "Receiving" : "Off",
-                    systemImage: isOn
-                        ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    image: "QuickShare")
             }
-            .tint(.orange)
+            // Control Center draws an "on" tile as this colour on white.
+            .tint(.black)
             .disabled(state == .locked)
         }
         .displayName("Lanslice")

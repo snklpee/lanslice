@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.4","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.5","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →

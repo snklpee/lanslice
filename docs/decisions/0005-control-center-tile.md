@@ -21,3 +21,7 @@ Status: accepted (2026-12-25). Product contract:
 - **Built with `swiftc` plus Xcode's `appintentsmetadataprocessor`.** Without
   that metadata the button does nothing. Without Xcode and a macOS 26 SDK the
   bundle script warns and leaves the tile out.
+- **The tile uses the Quick Share mark, one colour** (user request, 2026-12-26),
+  redrawn as a custom symbol by `make-symbol.swift` because tiles accept only
+  symbols. The mark belongs to its owner, not to this project: reconsider it
+  before publishing.

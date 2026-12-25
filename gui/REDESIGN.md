@@ -95,7 +95,7 @@ A small non-focusable overlay card in the top-right corner, below the menu bar, 
 - **Received:** who, what, and size with `Show in Finder`, which selects the saved files. Hides after 15 s unless the pointer is over it. **Failed** uses the same timeout; declined or cancelled transfers show nothing.
 - Browser uploads (one transfer per file) are grouped into one card. Sender and file names are sanitized (control/bidi characters removed, lengths capped) as in notifications.
 
-The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.4`); the UI still shows no version chip.
+The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.5`); the UI still shows no version chip.
 
 ## 4. Settings sheet
 

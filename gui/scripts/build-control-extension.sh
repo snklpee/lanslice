@@ -51,6 +51,15 @@ if [[ ! -d "$WORK/meta/Metadata.appintents" ]]; then
   exit 1
 fi
 cp -R "$WORK/meta/Metadata.appintents" "$EXT/Contents/Resources/"
+xcrun actool "$SRC/Assets.xcassets" --compile "$EXT/Contents/Resources" \
+  --platform macosx --minimum-deployment-target 26.0 \
+  --output-format human-readable-text > "$WORK/assets.log" 2>&1 \
+  || { cat "$WORK/assets.log" >&2; exit 1; }
+if [[ ! -f "$EXT/Contents/Resources/Assets.car" ]]; then
+  cat "$WORK/assets.log" >&2
+  echo "the tile's symbol was not compiled" >&2
+  exit 1
+fi
 cp "$SRC/../icon.icns" "$EXT/Contents/Resources/icon.icns"
 sed -e "s/@BUNDLE_ID@/$BUNDLE_ID/" -e "s/@SHORT_VERSION@/$SHORT_VERSION/" \
   -e "s/@BUNDLE_VERSION@/$BUNDLE_VERSION/" "$SRC/Info.plist.in" > "$EXT/Contents/Info.plist"
