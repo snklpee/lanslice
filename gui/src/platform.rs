@@ -308,6 +308,23 @@ fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
     parse_extension_state(output, id, Extension::Share)
 }
 
+/// Paths of the listed copies, from `pluginkit -m -v` output: the
+/// state mark, `id(version)`, UUID, date and path, separated by tabs.
+#[cfg(any(target_os = "macos", test))]
+fn extension_paths(output: &str, id: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter(|line| {
+            line.trim_start_matches(['+', '-', '!', '=', '?', ' ', '\t'])
+                .strip_prefix(id)
+                .is_some_and(|rest| rest.starts_with('('))
+        })
+        .filter_map(|line| line.rsplit('\t').next())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.extension().is_some_and(|e| e == "appex"))
+        .collect()
+}
+
 /// This process's main bundle identifier.
 #[cfg(target_os = "macos")]
 pub(crate) fn main_bundle_id() -> Option<String> {
@@ -437,7 +454,25 @@ pub fn sync_control_tile(on: bool) -> ShareMenu {
             mark("use");
         } else {
             mark("ignore");
-            run(&["-r".as_ref(), appex.as_os_str()]);
+            // `pluginkit` lists one copy at a time: once ours is gone, another
+            // one, such as on a mounted disk image, takes its place. Right after
+            // a change it briefly lists nothing, so look twice before believing it.
+            let mut empty = 0;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(400));
+                let listed = Command::new("/usr/bin/pluginkit")
+                    .args(["-m", "-v", "-i", &id])
+                    .output()
+                    .map(|out| extension_paths(&String::from_utf8_lossy(&out.stdout), &id))
+                    .unwrap_or_default();
+                empty = if listed.is_empty() { empty + 1 } else { 0 };
+                if empty == 2 {
+                    break;
+                }
+                for path in &listed {
+                    run(&["-r".as_ref(), path.as_os_str()]);
+                }
+            }
         }
     }
     control_tile_status()
@@ -871,6 +906,20 @@ mod tests {
         );
         assert_eq!(read(""), ShareMenu::Unavailable);
         assert_eq!(share_menu_status(), ShareMenu::Unavailable);
+    }
+
+    #[test]
+    fn extension_paths_lists_every_copy_of_the_same_extension() {
+        let out = "+    a.control(0.2.0)\tUUID-1\t2026-12-26 00:00:00 +0000\t/Volumes/My Disk/A.app/Contents/PlugIns/C.appex\n\
+                        a.control(0.2.0)\tUUID-2\t2026-12-26 00:00:00 +0000\t/Applications/A.app/Contents/PlugIns/C.appex\n\
+                        a.control.other(1)\tUUID-3\tdate\t/Applications/B.app/Contents/PlugIns/C.appex\n (2 plug-ins)\n";
+        assert_eq!(
+            extension_paths(out, "a.control"),
+            [
+                PathBuf::from("/Volumes/My Disk/A.app/Contents/PlugIns/C.appex"),
+                PathBuf::from("/Applications/A.app/Contents/PlugIns/C.appex"),
+            ]
+        );
     }
 
     #[test]

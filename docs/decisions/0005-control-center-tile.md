@@ -32,3 +32,5 @@ Status: accepted (2026-12-25). Product contract:
   -a`/`-r`). Control Center ignores the enabled mark (`-e ignore`) for tiles, as
   a user test on 2026-12-26 showed. macOS registers the app again by itself, so
   the choice is saved and applied at each start and 15 s later.
+  It unregisters until none is left: a copy on a mounted disk image otherwise
+  takes the removed one's place.
