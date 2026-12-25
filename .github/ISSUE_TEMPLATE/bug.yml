@@ -1,0 +1,27 @@
+name: Something doesn't work
+description: Report a bug or a device that can't connect
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw. Screenshots help, but hide any share link or QR code.
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Lanslice version
+      placeholder: 0.2.0-alpha.9, desktop app or command line
+    validations: { required: true }
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      placeholder: macOS 26.2, Apple silicon
+    validations: { required: true }
+  - type: input
+    id: device
+    attributes:
+      label: Phone or other device
+      placeholder: Pixel 9, Android 16

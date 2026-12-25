@@ -14,7 +14,7 @@
 - `tests/` — integration tests (`web_api.rs`, `session.rs`); most units live in `#[cfg(test)]` modules.
 - `docs/` — project state (`STATE.md`) and decision records (`decisions/`).
 - `SPEC.md` — authoritative product/API/UX contract; `README.md` user docs; `ROADMAP.md` future work; `THIRD_PARTY.md` attribution/licences.
-- `.github/workflows/` — CI (`ci.yml`) and desktop and CLI release (`release.yml`). `dist/` and `target/` are ignored build outputs.
+- `.github/workflows/` — CI (`ci.yml`) desktop and CLI release (`release.yml`) and the website (`pages.yml`, from `site/`). `scripts/` holds the version, release notes and licence tools. `dist/` and `target/` are ignored build outputs.
 
 ## Versioning
 
@@ -22,11 +22,11 @@
 - Public surface: CLI flags and output, HTTP API, settings files, and the crate API.
 - Pre-releases use `-alpha.N`, `-beta.N`, `-rc.N`. The current line is the `0.2.0` alpha, so new work bumps `alpha.N`, not the minor.
 - A published version is never rebuilt with different contents.
-- The version is held in `Cargo.toml`, `gui/Cargo.toml`, the `lanslice` and `lanslice-gui` entries in `Cargo.lock`, README's status line, the SPEC API example, and the `gui/scripts/bundle-macos.sh` fallback; release tags are `v<version>` and must match both crates.
+- The version is held in `Cargo.toml`, `gui/Cargo.toml`, the `lanslice` and `lanslice-gui` entries in `Cargo.lock`, README's status line, a `CHANGELOG.md` section, the SPEC API example, and the `gui/scripts/bundle-macos.sh` fallback; release tags are `v<version>` and must match both crates.
 
 ## Build and test
 
-Prerequisites: Rust 1.85+, `protoc` in `PATH` (or `/opt/homebrew/bin/protoc`), and network access on the first build for pinned `rqs_lib` and Rune git dependencies.
+Prerequisites: Rust 1.99+ (1.89+ for the CLI alone), `protoc` in `PATH` (or `/opt/homebrew/bin/protoc`), and network access on the first build for pinned `rqs_lib` and Rune git dependencies.
 
 ```sh
 cargo fmt --all --check
@@ -38,7 +38,7 @@ cargo clippy --locked -p lanslice-gui --all-targets -- -D warnings
 cargo test --locked -p lanslice-gui
 ```
 
-Use a manual Release workflow run for package testing. Only a pushed `v*` tag publishes a release. macOS jobs produce separate CLI archives and DMGs. Windows and Linux package both binaries together. Check each archive and its SHA-256 before distribution.
+Releases: follow [docs/RELEASING.md](docs/RELEASING.md). A pushed `v*` tag builds a draft release; publishing it is a separate step that needs the owner's approval. A manual Release run only builds. After changing dependencies run `scripts/licenses.sh`.
 
 Release CLI: `cargo build --release` → `target/release/lanslice`.
 
@@ -58,7 +58,8 @@ bash gui/scripts/package-macos.sh          # release build + dist/Lanslice-<vers
 - Quick Share incoming transfers are never auto-accepted by default: queue an approval showing sender, files, size, and PIN. Auto-accept is allowed only when the current IPv4 network matches the persisted `trusted_networks` CIDR list. Never persist `--yes` semantics as a GUI default. Notification **Accept** must require an explicit action press (never a default or dismiss) and show sender, files, size and PIN. The desktop transfer card follows the same Accept rule, plus a 600 ms guard after it appears or changes request so an earlier click cannot accept. Saved absolute paths stay in memory only and never reach web clients.
 - Do not silently add web-access token or approval bypasses, and keep `tests/web_api.rs` coverage for token gating, traversal/symlink denial, upload rename/limit/read-only, range downloads, and headers.
 - On macOS `rqs_lib` must stay without the `experimental` BLE feature (mDNS/TCP/QR only) so CoreBluetooth cannot block startup; only non-macOS enables it. Keep `NSLocalNetworkUsageDescription` in the bundle.
-- macOS packaging is ad-hoc signed only; never claim notarization/hardened-runtime distribution readiness.
+- macOS packages are ad-hoc signed unless `LANSLICE_SIGN_IDENTITY` is set; never claim notarization until a release was notarized.
+- Keep the Quick Share trademark notice wherever the logo or name is presented as a feature (README, THIRD_PARTY.md, website).
 
 ## GUI smoke checks
 

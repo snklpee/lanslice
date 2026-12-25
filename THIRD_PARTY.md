@@ -12,9 +12,10 @@ components. All are compatible with that licence.
 - Used for: UKEY2 handshake, Quick Share protobuf messages, mDNS
   advertisement/discovery, QR discovery handshake, BLE (Linux/Windows),
   transfer transport.
-- Upstream lineage: derived from
-  [Martichou/rquickshare](https://github.com/Martichou/rquickshare), which is
-  itself derived from Google's published Nearby/Quick Share protocol work.
+- Upstream lineage: a fork of
+  [Martichou/rquickshare](https://github.com/Martichou/rquickshare) by Martin André,
+  which credits the protocol research in
+  [NearDrop](https://github.com/grishka/NearDrop) by grishka.
 - Because this dependency is GPL-3.0, `lanslice` is distributed under
   GPL-3.0-only. The full licence text is in [`LICENSE`](LICENSE).
 
@@ -39,32 +40,22 @@ Bundled as WOFF2 in `web/assets/fonts/` and embedded into the binary.
 
 Both are served locally; the page makes no external font requests.
 
-## Rust crates
+## Quick Share name and logo
 
-A complete, version-pinned list is in `Cargo.lock`. The direct dependencies and
-their licences:
+Quick Share, its logo and Android are trademarks of Google LLC. Google keeps all
+rights to them; the GPL licence of this project does not cover them.
 
-| Crate | Licence | Purpose |
-| --- | --- | --- |
-| axum | MIT | HTTP server |
-| tokio / tokio-util | MIT | async runtime, streaming |
-| clap | MIT OR Apache-2.0 | CLI parsing |
-| qrcode | MIT OR Apache-2.0 | terminal QR rendering |
-| serde / serde_json | MIT OR Apache-2.0 | JSON API |
-| anyhow | MIT OR Apache-2.0 | error context |
-| base64 | MIT OR Apache-2.0 | token encoding |
-| getrandom | MIT OR Apache-2.0 | token entropy |
-| hostname | MIT | default device name |
-| if-addrs | MIT | LAN address discovery |
-| mime_guess | MIT | static asset content types |
-| percent-encoding | MIT OR Apache-2.0 | `Content-Disposition` encoding |
-| futures-util | MIT OR Apache-2.0 | stream adapters |
-| tracing-subscriber | MIT | `--verbose` logging |
-| rune (git, see above) | MIT | optional `lanslice-gui` desktop app |
-| rune-notify (git, part of Rune) | MIT | desktop notifications in `lanslice-gui` |
-| objc2 | MIT | macOS Objective-C bindings in `lanslice-gui` |
-| objc2-foundation | MIT | macOS Foundation bindings in `lanslice-gui` |
-| block2 | MIT | Objective-C block support for macOS platform integration |
+The macOS Control Center tile shows a one-colour redrawing of the Quick Share logo
+(`gui/control-extension/Assets.xcassets/QuickShare.symbolset`), only to tell people
+which feature the tile switches. Lanslice is not made, sponsored or endorsed by
+Google. If Google asks for the logo to be removed, it will be: please
+[open an issue](https://github.com/snklpee/lanslice/issues).
 
-Run `cargo deny check licenses` (or `cargo about`) before a release to
-regenerate this list mechanically.
+If you distribute a modified version, decide for yourself whether you may use it.
+
+## Everything else
+
+[`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt) lists every Rust crate in the
+binaries with its licence text, plus the fonts and the notices Rune ships. It is
+included in every download. `scripts/licenses.sh` generates it, and CI rejects
+dependencies whose licence cannot be combined with GPL-3.0 (`deny.toml`).

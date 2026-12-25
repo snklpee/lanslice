@@ -12,7 +12,7 @@ derive_macos_versions() {
   local full="$1"
   local re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?$'
   if [[ ! "$full" =~ $re ]]; then
-    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.8)" >&2
+    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.9)" >&2
     return 1
   fi
   MACOS_SHORT_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
@@ -29,10 +29,21 @@ derive_macos_versions() {
     case "$kind" in
       alpha) tag=a ;;
       beta) tag=b ;;
-      rc) tag=fc ;;
+      rc) tag="fc" ;;
     esac
     MACOS_BUNDLE_VERSION="${MACOS_SHORT_VERSION}${tag}${num}"
   fi
+}
+
+# Ad-hoc by default. With LANSLICE_SIGN_IDENTITY set to a "Developer ID
+# Application" identity, sign the way notarization requires.
+sign() {
+  local identity="${LANSLICE_SIGN_IDENTITY:--}"
+  local flags=(--force --sign "$identity")
+  if [[ "$identity" != "-" ]]; then
+    flags+=(--options runtime --timestamp)
+  fi
+  codesign "${flags[@]}" "$@"
 }
 
 main() {
@@ -100,7 +111,7 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.2.0-alpha.8}"
+VERSION="${VERSION:-0.2.0-alpha.9}"
 if ! derive_macos_versions "$VERSION"; then
   echo "cannot derive macOS bundle version from '$VERSION'" >&2
   exit 1
@@ -110,6 +121,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 755 "$BIN" "$APP/Contents/MacOS/Lanslice"
 cp "$ICON" "$APP/Contents/Resources/icon.icns"
+cp LICENSE THIRD_PARTY.md THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -200,20 +212,21 @@ plutil -lint "$APP/Contents/Info.plist" "$EXT/Contents/Info.plist" >/dev/null
 CONTROL_STATUS=0
 bash gui/scripts/build-control-extension.sh "$APP" dev.lanslice.gui \
   "$MACOS_SHORT_VERSION" "$MACOS_BUNDLE_VERSION" || CONTROL_STATUS=$?
-if [[ "$CONTROL_STATUS" == "3" ]]; then
+if [[ "$CONTROL_STATUS" == "3" && -n "${LANSLICE_REQUIRE_TILE:-}" ]]; then
+  exit 3
+elif [[ "$CONTROL_STATUS" == "3" ]]; then
   echo "WARNING: built without the Control Center tile (see above)." >&2
 elif [[ "$CONTROL_STATUS" != "0" ]]; then
   exit "$CONTROL_STATUS"
 else
-  codesign --force --sign - "$APP/Contents/MacOS/lanslice-tile-reload"
-  codesign --force --sign - \
-    --entitlements gui/control-extension/entitlements.plist \
+  sign "$APP/Contents/MacOS/lanslice-tile-reload"
+  sign --entitlements gui/control-extension/entitlements.plist \
     "$APP/Contents/PlugIns/LansliceControl.appex"
 fi
 # Sign inside out: macOS only loads the extension with its own entitlements, so
 # the outer signature must not use --deep.
-codesign --force --sign - --entitlements "$EXT_SRC/entitlements.plist" "$EXT"
-codesign --force --sign - "$APP"
+sign --entitlements "$EXT_SRC/entitlements.plist" "$EXT"
+sign "$APP"
 codesign --verify --deep --strict "$APP"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 # Only register a build that is about to run: a registered copy in dist/ would

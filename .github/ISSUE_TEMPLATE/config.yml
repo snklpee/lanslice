@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Docs and common problems
+    url: https://snklpee.github.io/lanslice/docs.html#problems
+    about: The phone can't find the computer? Start here.
+  - name: Report a vulnerability
+    url: https://github.com/snklpee/lanslice/security/advisories/new
+    about: Please report security problems privately.

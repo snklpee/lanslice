@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lanslice docs</title>
+<meta name="description" content="Install Lanslice, send and receive files with Quick Share, share a folder by QR code, and fix common problems.">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="./"><img src="favicon.svg" width="34" height="34" alt="Lanslice"><span>lanslice</span></a>
+    <nav aria-label="Main">
+      <a href="docs.html" aria-current="page">Docs</a>
+      <a href="https://github.com/snklpee/lanslice/releases">Releases</a>
+      <a href="https://github.com/snklpee/lanslice">GitHub</a>
+    </nav>
+  </header>
+  <div class="docs">
+    <aside><nav aria-label="On this page"><ul>
+      <li><a href="#install">Install and update</a></li>
+      <li><a href="#receive">Receive from Android</a></li>
+      <li><a href="#send">Send to Android</a></li>
+      <li><a href="#link">Share a link</a></li>
+      <li><a href="#background">In the background</a></li>
+      <li><a href="#settings">Settings and themes</a></li>
+      <li><a href="#command-line">Command line</a></li>
+      <li><a href="#security">Security</a></li>
+      <li><a href="#problems">Fix problems</a></li>
+      <li><a href="#build">Build it yourself</a></li>
+    </ul></nav></aside>
+    <main><article>
+      <h1>Using Lanslice</h1>
+      <p>Your computer and the other device need to be on the same Wi-Fi or wired network.</p>
+
+      <h2 id="install">Install and update</h2>
+      <h3>Mac</h3>
+      <ol>
+        <li>Download the disk image for <a href="@ARM@">Apple silicon</a> or <a href="@INTEL@">Intel</a>. You need macOS 13 or later.</li>
+        <li>Open it and double-click <strong>Lanslice</strong>. The app isn’t notarized by Apple yet, so macOS blocks it the first time.</li>
+        <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down to the message about Lanslice and choose <strong>Open Anyway</strong>.</li>
+        <li>Lanslice offers to put itself in Applications. Allow <strong>Local Network</strong> access when macOS asks, or no device can find it.</li>
+      </ol>
+      <p>To update, open the newer disk image and double-click Lanslice again. It replaces the installed copy and keeps your settings. macOS may ask for its permissions again, because it treats each build as a new app until Lanslice is notarized.</p>
+      <h3>Windows and Linux</h3>
+      <p>Download the archive from the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>, unpack it, and run <code>lanslice-gui</code> for the app or <code>lanslice</code> for the command line. Nobody has tested the desktop app on these systems yet, so reports are very welcome.</p>
+      <h3>Check a download</h3>
+      <p>Every file is built by GitHub from the public source. With the GitHub command line tool you can confirm that:</p>
+      <pre><code>gh attestation verify Lanslice-*.dmg --repo snklpee/lanslice</code></pre>
+
+      <h2 id="receive">Receive from Android</h2>
+      <ol>
+        <li>On the phone, select files and choose <strong>Share → Quick Share</strong>.</li>
+        <li>Pick your computer from the list.</li>
+        <li>On the computer, compare the PIN and press <strong>Accept</strong>.</li>
+      </ol>
+      <p>Files go to <code>Downloads/Lanslice</code> unless you choose another folder in Settings. Existing files are never replaced: a second <code>photo.jpg</code> becomes <code>photo (1).jpg</code>.</p>
+      <p>To skip approval at home, add your network under <strong>Settings → Quick Share → Trusted networks</strong>. After that, anyone on that network can send you files without asking.</p>
+
+      <h2 id="send">Send to Android</h2>
+      <ol>
+        <li>Drop files on the <strong>Send files</strong> tab, or press <strong>Add files</strong>.</li>
+        <li>Press <strong>Find nearby devices</strong> and pick the phone.</li>
+        <li>Press <strong>Send</strong>, then accept on the phone.</li>
+      </ol>
+      <p>If the phone doesn’t show up, press <strong>Show QR code</strong> and scan it with the phone. That works even when the phone is hidden from other devices.</p>
+      <h3>From Finder</h3>
+      <p>Turn on <strong>Settings → Background → Show in the Share menu</strong>. Then right-click files in Finder, choose <strong>Share</strong> and pick Lanslice. Folders can’t be sent this way.</p>
+
+      <h2 id="link">Share a link</h2>
+      <p>For iPhones, other computers and anything else with a browser. On the <strong>Share link</strong> tab press <strong>Start sharing</strong>, then scan the QR code or copy the address. People can browse the folder, download, and upload into it.</p>
+      <p>The link stops working when you press <strong>Stop sharing</strong> or quit. To allow downloads only, turn on read-only in Settings.</p>
+
+      <h2 id="background">In the background</h2>
+      <p>Closing the window leaves Lanslice in the menu bar, still receiving. Quit from the menu bar icon or with <kbd>⌘Q</kbd>. These options are under <strong>Settings → Background</strong>:</p>
+      <ul>
+        <li><strong>Start at login</strong> opens Lanslice in the menu bar, without a window. Off by default.</li>
+        <li><strong>Notifications</strong> show who is sending what. A card in the top right corner has the Accept and Decline buttons and the progress.</li>
+        <li><strong>Offer a Control Center tile</strong> (macOS 26 or later) makes the tile available. Add it yourself: open Control Center, choose <strong>Edit Controls</strong> and search for Lanslice.</li>
+        <li><strong>Keep Mac awake while plugged in</strong> stops idle sleep, so devices can still find the Mac. Off by default.</li>
+      </ul>
+      <p>A Mac that is asleep or has its lid closed can’t be found by other devices.</p>
+
+      <h2 id="settings">Settings and themes</h2>
+      <p>Choose light, dark or automatic, and the Cream or Ocean theme. For your own colours, choose <strong>Custom</strong> and edit the <code>theme.json</code> it creates.</p>
+      <p>Settings are saved outside the app, so they survive updates:</p>
+      <ul>
+        <li>Mac: <code>~/Library/Application Support/lanslice/</code></li>
+        <li>Linux: <code>~/.config/lanslice/</code></li>
+        <li>Windows: <code>%APPDATA%\lanslice\</code></li>
+      </ul>
+
+      <h2 id="command-line">Command line</h2>
+      <p>The <code>lanslice</code> program is a separate download on the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>.</p>
+<pre><code>lanslice                        <span class="c"># share the current folder</span>
+lanslice ~/Photos               <span class="c"># share another folder</span>
+lanslice --read-only ~/Public   <span class="c"># downloads only</span>
+lanslice send a.pdf b.jpg       <span class="c"># send to an Android device</span>
+lanslice send --to pixel a.pdf  <span class="c"># pick the device by name</span></code></pre>
+      <div class="scroll"><table>
+        <thead><tr><th>Sharing option</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>--name NAME</code></td><td>Name shown on nearby phones</td></tr>
+          <tr><td><code>--read-only</code></td><td>Refuse uploads and Quick Share files</td></tr>
+          <tr><td><code>--yes</code></td><td>Accept Quick Share files without asking</td></tr>
+          <tr><td><code>--max-upload SIZE</code></td><td>Limit each browser upload, such as <code>500MB</code></td></tr>
+          <tr><td><code>--port PORT</code></td><td>Use a fixed port instead of a random one</td></tr>
+          <tr><td><code>--host IP</code></td><td>Address to put in the QR code</td></tr>
+          <tr><td><code>--include-hidden</code></td><td>Show files whose names start with a dot</td></tr>
+          <tr><td><code>--no-quick-share</code></td><td>Browser link only</td></tr>
+          <tr><td><code>--no-qr</code></td><td>Don’t draw the QR code</td></tr>
+          <tr><td><code>--url-only</code></td><td>Print only the address, for scripts</td></tr>
+        </tbody>
+      </table></div>
+      <p>When sending, <code>--wait SECONDS</code> sets how long to look for devices. The default is 45, and 0 waits until you stop it.</p>
+
+      <h2 id="security">Security</h2>
+      <ul>
+        <li>A shared link contains a random 22-character code. Treat the link and QR code like a password: anyone who has it can open the folder while you’re sharing.</li>
+        <li>Browser traffic is plain HTTP. Don’t share private files on a network you don’t trust. Quick Share transfers are encrypted.</li>
+        <li>Only the chosen folder is served. Symlinks, hidden files and paths outside it are refused.</li>
+        <li>Lanslice makes no internet requests and collects nothing.</li>
+      </ul>
+      <p>Found a vulnerability? <a href="https://github.com/snklpee/lanslice/security/advisories/new">Report it privately</a>.</p>
+
+      <h2 id="problems">Fix problems</h2>
+      <h3>The phone can’t find the computer</h3>
+      <ul>
+        <li>Check that both are on the same network. Guest networks and some offices block devices from seeing each other.</li>
+        <li>On a Mac, check that Lanslice is allowed under <strong>System Settings → Privacy &amp; Security → Local Network</strong>, then reopen it.</li>
+        <li>Check that Quick Share is switched on at the top of the window, and that read-only is off.</li>
+        <li>Turn off a VPN on either device and try again.</li>
+      </ul>
+      <h3>The computer can’t find the phone</h3>
+      <p>Set Quick Share on the phone to <strong>Everyone</strong>. On many phones that lasts ten minutes. Or use <strong>Show QR code</strong>, which doesn’t need it.</p>
+      <h3>Transfers from the phone are slow</h3>
+      <p>Android sends over a single connection, so one weak Wi-Fi leg slows everything. Moving closer to the router, using 5 GHz, or wiring the computer helps most.</p>
+      <h3>The Control Center tile is missing</h3>
+      <p>It needs macOS 26 or later and the app in Applications. Check that the option is on under Settings → Background, then look in <strong>Edit Controls</strong> again.</p>
+
+      <h2 id="build">Build it yourself</h2>
+      <p>You need Rust 1.99 or later (1.89 for the command line alone) and <code>protoc</code>. On Linux, also install <code>pkg-config</code> and <code>libdbus-1-dev</code>.</p>
+<pre><code>git clone https://github.com/snklpee/lanslice
+cd lanslice
+cargo build --release                  <span class="c"># command line</span>
+bash gui/scripts/package-macos.sh      <span class="c"># Mac disk image, in dist/</span></code></pre>
+      <p>The Control Center tile also needs Xcode 26. See the <a href="https://github.com/snklpee/lanslice/blob/main/CONTRIBUTING.md">contributing guide</a> to work on the code.</p>
+    </article></main>
+  </div>
+</div>
+<footer><div class="wrap">
+  <p>Quick Share, its logo and Android belong to Google LLC, which keeps all rights to them. Lanslice is not made or endorsed by Google. <a href="https://github.com/snklpee/lanslice/blob/main/THIRD_PARTY.md">Credits and licences</a>.</p>
+</div></footer>
+</body>
+</html>

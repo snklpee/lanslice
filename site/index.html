@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lanslice: Quick Share between Android and Mac</title>
+<meta name="description" content="Send files between an Android phone and a Mac with Quick Share, or share a folder with any device by QR code. Local network only, no account, open source.">
+<meta property="og:title" content="Lanslice">
+<meta property="og:description" content="Quick Share between Android and Mac, over your own network.">
+<meta property="og:image" content="https://snklpee.github.io/lanslice/img/link.png">
+<meta property="og:url" content="https://snklpee.github.io/lanslice/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="./"><img src="favicon.svg" width="34" height="34" alt="Lanslice"><span>lanslice</span></a>
+    <nav aria-label="Main">
+      <a href="docs.html">Docs</a>
+      <a href="https://github.com/snklpee/lanslice/releases">Releases</a>
+      <a href="https://github.com/snklpee/lanslice">GitHub</a>
+    </nav>
+  </header>
+  <main>
+  <div class="hero">
+    <div>
+      <h1>Your Mac, in your phone’s Quick Share list.</h1>
+      <p class="lead">Lanslice sends and receives files with Android’s built-in Quick Share. For everything else there’s a QR code that opens in any browser. Nothing to install on the phone, and files stay on your network.</p>
+      <div class="actions">
+        <a class="button primary" href="@ARM@">Download for Apple silicon</a>
+        <a class="button" href="@INTEL@">Intel Mac</a>
+      </div>
+      <p class="fine">Version @LABEL@. macOS 13 or later. Free and open source.<br><a href="docs.html#install">macOS will ask you to approve the first launch</a>, because the app isn’t notarized yet.</p>
+    </div>
+    <figure><img src="img/incoming.png" width="1030" height="741" alt="Approval dialog: Pixel 9 wants to send 3 files, with file names, a PIN to compare, and Decline and Accept buttons"></figure>
+  </div>
+  </main>
+</div>
+
+<section class="ways">
+  <div class="wrap two">
+    <div>
+      <h2>Android: use Quick Share</h2>
+      <p>Pick your Mac from the phone’s share sheet, or drop files on Lanslice and pick the phone. Both screens show the same PIN, so you know who you’re connected to.</p>
+      <figure class="shot"><img src="img/send.png" loading="lazy" width="2160" height="780" alt="Send files tab with two files added and a Pixel 9 selected under Nearby devices"></figure>
+    </div>
+    <div>
+      <h2>Anything else: scan the code</h2>
+      <p>iPhone, iPad, Windows, a TV with a browser. Scanning opens one folder where people can browse, download and upload, until you stop sharing.</p>
+      <figure class="shot"><img src="img/link.png" loading="lazy" width="1800" height="1367" alt="Share link tab with a QR code, a local web address and the folder's contents"></figure>
+    </div>
+  </div>
+</section>
+
+<section class="background">
+  <div class="wrap two">
+    <figure><img src="img/background.png" loading="lazy" width="1190" height="1149" alt="Background settings: keep running when closed, start at login, Share menu, Control Center tile, notifications and keep awake"></figure>
+    <div>
+      <h2>Close the window. It keeps receiving.</h2>
+      <ul class="facts">
+        <li><strong>Accept from a card in the corner</strong><span>See the sender, files and PIN, then live progress, then Show in Finder.</span></li>
+        <li><strong>Send from Finder’s Share menu</strong><span>Right-click a file, choose Share, then Lanslice.</span></li>
+        <li><strong>Switch it from Control Center</strong><span>A tile turns receiving on and off, on macOS 26 or later.</span></li>
+        <li><strong>Light when idle</strong><span>It wakes for events instead of polling: about 0.02 seconds of processor time per minute with the window closed, measured on an Apple silicon Mac.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="dark">
+  <div class="wrap">
+    <h2>What it does with your files, and what it doesn’t</h2>
+    <p class="intro">Lanslice is for networks you trust. These are the rules it follows, and the limits you should know.</p>
+    <dl class="limits">
+      <div><dt>You approve every sender</dt><dd>Incoming Quick Share files wait for your click. You can choose to skip that on networks you mark as trusted.</dd></div>
+      <div><dt>One folder, never the rest</dt><dd>A link exposes the folder you chose. Hidden files, symlinks and paths outside it are refused.</dd></div>
+      <div><dt>No cloud, no account, no tracking</dt><dd>The app makes no requests to the internet. It works without an internet connection.</dd></div>
+      <div><dt>Browser links aren’t encrypted</dt><dd>They use plain HTTP on your local network, and anyone with the link can open the folder. Quick Share transfers are encrypted.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="cli">
+  <div class="wrap two">
+    <div>
+      <h2>Or skip the window entirely</h2>
+      <p>The same engine is a single command-line program for macOS, Linux and Windows. It prints a QR code in the terminal and stops sharing when you quit it.</p>
+      <p><a href="docs.html#command-line">Command-line guide</a></p>
+    </div>
+<pre><code><span class="c"># share a folder with a QR code and Quick Share</span>
+lanslice ~/Photos
+
+<span class="c"># send a file to a phone</span>
+lanslice send report.pdf
+
+<span class="c"># let people download, but not upload</span>
+lanslice --read-only ~/Public</code></pre>
+  </div>
+</section>
+
+<section class="ways">
+  <div class="wrap">
+    <h2>Where it works today</h2>
+    <p class="intro">This is an early release by one person. The Mac app is the one I use and test. The rest needs testers.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Computer</th><th>Desktop app</th><th>Command line</th></tr></thead>
+      <tbody>
+        <tr><td>Mac, Apple silicon</td><td>Works, tested with Android phones</td><td>Works</td></tr>
+        <tr><td>Mac, Intel</td><td>Built, untested</td><td>Built, untested</td></tr>
+        <tr><td>Windows, Linux</td><td>Experimental, untested</td><td>Automated tests only</td></tr>
+      </tbody>
+    </table></div>
+    <p class="intro">Something off? <a href="https://github.com/snklpee/lanslice/issues">Open an issue</a>. Pull requests are welcome too.</p>
+  </div>
+</section>
+
+<footer><div class="wrap">
+  <p>Lanslice is licensed <a href="https://github.com/snklpee/lanslice/blob/main/LICENSE">GPL-3.0</a>. Quick Share support comes from <a href="https://github.com/asulwer/rquickshare">rqs_lib</a>, started by <a href="https://github.com/Martichou/rquickshare">Martin André</a> and building on <a href="https://github.com/grishka/NearDrop">NearDrop</a>. The interface uses <a href="https://github.com/anomalyco/rune">Rune</a>, with the Manrope and JetBrains Mono typefaces. <a href="https://github.com/snklpee/lanslice/blob/main/THIRD_PARTY.md">All credits</a>.</p>
+  <p>Quick Share, its logo and Android belong to Google LLC, which keeps all rights to them. Lanslice uses the logo only to show what it works with, is not made or endorsed by Google, and will remove it if Google asks.</p>
+</div></footer>
+</body>
+</html>

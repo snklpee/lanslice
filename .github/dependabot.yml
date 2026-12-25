@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      cargo: { patterns: ["*"], update-types: [minor, patch] }
+    ignore:
+      # Pinned to reviewed commits; updated by hand.
+      - dependency-name: rqs_lib
+      - dependency-name: rune*
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

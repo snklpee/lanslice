@@ -7,7 +7,7 @@ interface; this crate drives the same share session and Quick Share engine.
 
 ## Build and run
 
-Requires Rust 1.85+, `protoc` in `PATH` (for the Quick Share protobuf
+Requires Rust 1.99+, `protoc` in `PATH` (for the Quick Share protobuf
 definitions), and network access on the first build to fetch the pinned Rune git
 dependency.
 
@@ -20,11 +20,11 @@ bash gui/scripts/bundle-macos.sh
 
 The bundle is written to `dist/Lanslice.app`; pass `--debug` for an unoptimized
 debug build or `--no-open` to only build it. Versions follow SemVer
-(`0.2.0-alpha.8` in `gui/Cargo.toml`). The bundle script derives numeric
+(`0.2.0-alpha.9` in `gui/Cargo.toml`). The bundle script derives numeric
 Info.plist values from the full version: `CFBundleShortVersionString` `0.2.0`,
 `CFBundleVersion` `0.2.0a1` (alpha.N → aN, beta.N → bN, rc.N → fcN), and
 `LansliceVersion` holds the full string. `package-macos.sh` names the DMG with
-the full version, e.g. `dist/Lanslice-0.2.0-alpha.8-arm64.dmg`. For quick development runs,
+the full version, e.g. `dist/Lanslice-0.2.0-alpha.9-arm64.dmg`. For quick development runs,
 `cargo run -p lanslice-gui` works, but a raw binary is unoptimized and macOS
 shows the generic `exec` icon/name in Cmd+Tab and the Dock. Dependency crates
 are optimized even in the dev profile so Quick Share crypto is not painfully

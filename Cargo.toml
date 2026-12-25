@@ -1,11 +1,12 @@
 [package]
 name = "lanslice"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Share a folder with every nearby screen: QR/browser transfers for any device plus native Android Quick Share."
 license = "GPL-3.0-only"
-repository = "https://github.com/lanslice/lanslice"
+repository = "https://github.com/snklpee/lanslice"
+homepage = "https://snklpee.github.io/lanslice/"
 readme = "README.md"
 keywords = ["quickshare", "file-sharing", "lan", "qr-code", "airdrop"]
 categories = ["command-line-utilities", "network-programming"]

@@ -638,16 +638,20 @@ mod tests {
             let template = render_icon(size, true);
             assert_eq!(template.len(), (size * size * 4) as usize);
             assert!(
-                template.chunks_exact(4).any(|p| p[3] > 200),
+                template.as_chunks::<4>().0.iter().any(|p| p[3] > 200),
                 "template not opaque enough"
             );
             assert!(template
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0));
             let colored = render_icon(size, false);
             assert_eq!(colored.len(), (size * size * 4) as usize);
             assert!(colored
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0] > 150 && p[1] < 140 && p[3] > 200));
 
             let (min_x, max_x, min_y, max_y) = template_opaque_bounds(size);

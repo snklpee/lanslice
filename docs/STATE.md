@@ -2,6 +2,8 @@
 
 ## Current outcome
 
+- Version `0.2.0-alpha.9` is the first public release: repository, CI, website and
+  draft-then-publish releases ([decision 0008](decisions/0008-public-repository.md)).
 - Version `0.2.0-alpha.8` hardens saved settings across updates
   ([decision 0007](decisions/0007-settings-across-versions.md)).
 - Version `0.2.0-alpha.7` updates itself when opened from its DMG
@@ -70,8 +72,6 @@ timing, trusted auto-accept, identical file).
 - For alpha.3, not exercised: a phone finding the Mac after it was idle for
   minutes (announcements are now 30 s apart), and a real Wi-Fi change reaching
   the new network watcher.
-- The release workflow has not been checked for an Xcode with a macOS 26 SDK;
-  without one its DMG has no Control Center tile (the script only warns).
 - Receiving from and sending to a physical Android phone works; not exercised: a
   real logout/login or reboot, real
   sleep/wake and Wi-Fi changes, and upgrade over an earlier installed build.
@@ -92,11 +92,11 @@ timing, trusted auto-accept, identical file).
   must run from an Applications folder.
 - Linux and Windows desktop builds are unverified.
 - Ad-hoc signed, not notarized; Gatekeeper may block downloaded copies.
-- No git remote, so releases are local DMGs only.
 
 ## Next action
 
-- User installs alpha.4, adds the tile and tests it against the real app.
+- Notarization: waits for the owner to join the Apple Developer Program
+  ([RELEASING.md](RELEASING.md#notarization)).
 - Speed work is paused at the user's request. To resume: repeat a phone transfer
   with the Mac on Ethernet to see whether the router to
   Mac Wi-Fi leg causes the loss. Then decide on parallel browser uploads.
