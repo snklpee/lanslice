@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.3","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.4","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -379,6 +379,18 @@ Requested by the user on 2026-12-22.
 - The extension is sandboxed, has no network access, never reads file contents,
   and can only pass file locations to the app that contains it. Lanslice does not
   become a default app or appear under Open With.
+
+## Control Center tile (desktop)
+
+macOS 26 and later can offer a Control Center tile for Quick Share receiving.
+**Offer a Control Center tile** in Settings → Background (macOS 26+ app bundle
+only, on by default) only enables the extension; the user adds the tile in
+Control Center (**Edit Controls**, search for Lanslice). The tile shows `on`,
+`off` or `locked` (Read-only on) and sends `on`/`off` requests. A request uses
+the same setting and conditions as the header Quick Share switch and never
+accepts transfers or changes trusted networks. A request while the app is not
+running starts it in the background without a window or Dock icon. Quitting
+writes `off`.
 
 ## Transfer card (desktop)
 

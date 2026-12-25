@@ -112,24 +112,33 @@ fn current_launch_is_login_item() -> bool {
 }
 
 /// Calls `f(started_in_background)` exactly once when launch finishes. Call on
-/// the main thread before `App::run`.
-pub fn on_launch(f: impl Fn(bool) + 'static) {
+/// the main thread before `App::run`. `background_hint` runs at launch finish
+/// and adds another reason to start without a window.
+pub fn on_launch(f: impl Fn(bool) + 'static, background_hint: impl FnOnce() -> bool + 'static) {
     if ON_LAUNCH_CALLED.with(|called| called.replace(true)) {
         return;
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let background = should_start_background(std::env::args(), false);
+        let hint = background_hint();
+        let background = should_start_background(std::env::args(), false) || hint;
         deliver_launch(&f, background);
     }
 
     #[cfg(target_os = "macos")]
     {
+        let hint =
+            std::sync::Mutex::new(Some(Box::new(background_hint) as Box<dyn FnOnce() -> bool>));
         let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
         let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
             let login_item = current_launch_is_login_item();
-            let background = should_start_background(std::env::args(), login_item);
+            let extra = hint
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .is_some_and(|f| f());
+            let background = should_start_background(std::env::args(), login_item) || extra;
             deliver_launch(&f, background);
         });
         let block_ref: &DynBlock<dyn Fn(NonNull<NSNotification>)> = &block;
@@ -236,19 +245,46 @@ impl Drop for KeepAwake {
     }
 }
 
-/// Whether macOS shows Lanslice in the Share menu.
+/// Whether macOS shows Lanslice in the Share menu or offers its tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareMenu {
     On,
     Off,
-    /// Not macOS, or not running from a bundle that contains the extension.
+    /// Not macOS, an unsupported macOS version, or not running from a bundle
+    /// that contains the extension.
     Unavailable,
 }
 
+/// The two app extensions the GUI toggles through `pluginkit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extension {
+    /// `LansliceShare.appex`, shown in the Share menu.
+    Share,
+    /// `LansliceControl.appex`, the Control Center tile (macOS 26+).
+    Control,
+}
+
+impl Extension {
+    fn appex(self) -> &'static str {
+        match self {
+            Self::Share => "LansliceShare.appex",
+            Self::Control => "LansliceControl.appex",
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Share => "share",
+            Self::Control => "control",
+        }
+    }
+}
+
 /// Read `pluginkit -m` output: `+` marks an extension the user switched on, `-`
-/// one switched off and a blank one left at the system default, which is off.
+/// one switched off and a blank one left at the system default. Share defaults
+/// off; the Control Center tile defaults on, so only `-` means off for it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
+fn parse_extension_state(output: &str, id: &str, extension: Extension) -> ShareMenu {
     output
         .lines()
         .find(|line| {
@@ -257,51 +293,78 @@ fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
                 .is_some_and(|rest| rest.starts_with('('))
         })
         .map_or(ShareMenu::Unavailable, |line| {
-            if line.trim_start().starts_with('+') {
-                ShareMenu::On
-            } else {
-                ShareMenu::Off
+            let mark = line.trim_start().chars().next().unwrap_or(' ');
+            match extension {
+                Extension::Share if mark == '+' => ShareMenu::On,
+                Extension::Share => ShareMenu::Off,
+                Extension::Control if mark == '-' => ShareMenu::Off,
+                Extension::Control => ShareMenu::On,
             }
         })
 }
 
-/// The bundled Share extension's identifier, when this process has one.
+#[cfg(test)]
+fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
+    parse_extension_state(output, id, Extension::Share)
+}
+
+/// This process's main bundle identifier.
 #[cfg(target_os = "macos")]
-fn share_extension_id() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let contents = exe.parent()?.parent()?;
-    if !contents.join("PlugIns/LansliceShare.appex").is_dir() {
-        return None;
-    }
+pub(crate) fn main_bundle_id() -> Option<String> {
     // SAFETY: NSBundle is a system class; both results may be nil and are
     // typed as optional.
     objc2::rc::autoreleasepool(|_| unsafe {
         let bundle: Option<Retained<AnyObject>> =
             msg_send![AnyClass::get(c"NSBundle")?, mainBundle];
         let id: Option<Retained<NSString>> = msg_send![&*bundle?, bundleIdentifier];
-        Some(format!("{}.share", id?))
+        id.map(|id| id.to_string())
     })
 }
 
-/// Current Share menu state. Blocks; call off the UI thread.
-pub fn share_menu_status() -> ShareMenu {
+/// The Control Center tile requires macOS 26 or later.
+#[cfg(target_os = "macos")]
+fn control_tile_supported() -> bool {
+    NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        >= 26
+}
+
+/// The bundled extension's identifier, when this process has one.
+#[cfg(target_os = "macos")]
+fn extension_id(extension: Extension) -> Option<String> {
+    if extension == Extension::Control && !control_tile_supported() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let contents = exe.parent()?.parent()?;
+    if !contents.join("PlugIns").join(extension.appex()).is_dir() {
+        return None;
+    }
+    let id = main_bundle_id()?;
+    Some(format!("{id}.{}", extension.suffix()))
+}
+
+/// Current state of an extension. Blocks; call off the UI thread.
+pub fn extension_status(extension: Extension) -> ShareMenu {
     #[cfg(target_os = "macos")]
-    if let Some(id) = share_extension_id() {
+    if let Some(id) = extension_id(extension) {
         return Command::new("/usr/bin/pluginkit")
             .args(["-m", "-i", &id])
             .output()
             .map_or(ShareMenu::Unavailable, |out| {
-                parse_share_menu(&String::from_utf8_lossy(&out.stdout), &id)
+                parse_extension_state(&String::from_utf8_lossy(&out.stdout), &id, extension)
             });
     }
+    let _ = extension;
     ShareMenu::Unavailable
 }
 
-/// Show or hide Lanslice in the Share menu, then report the state macOS has.
-/// Only call for an explicit user choice. Blocks; call off the UI thread.
-pub fn set_share_menu(on: bool) -> ShareMenu {
+/// Enable or disable an extension, then report the state macOS has. Only call
+/// for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_extension(extension: Extension, on: bool) -> ShareMenu {
     #[cfg(target_os = "macos")]
-    if let Some(id) = share_extension_id() {
+    if let Some(id) = extension_id(extension) {
         let choice = if on { "use" } else { "ignore" };
         let _ = Command::new("/usr/bin/pluginkit")
             .args(["-e", choice, "-i", &id])
@@ -309,7 +372,29 @@ pub fn set_share_menu(on: bool) -> ShareMenu {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = on;
-    share_menu_status()
+    extension_status(extension)
+}
+
+/// Current Share menu state. Blocks; call off the UI thread.
+pub fn share_menu_status() -> ShareMenu {
+    extension_status(Extension::Share)
+}
+
+/// Show or hide Lanslice in the Share menu, then report the state macOS has.
+/// Only call for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_share_menu(on: bool) -> ShareMenu {
+    set_extension(Extension::Share, on)
+}
+
+/// Current Control Center tile state. Blocks; call off the UI thread.
+pub fn control_tile_status() -> ShareMenu {
+    extension_status(Extension::Control)
+}
+
+/// Enable or disable the Control Center tile, then report the state macOS has.
+/// Only call for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_control_tile(on: bool) -> ShareMenu {
+    set_extension(Extension::Control, on)
 }
 
 const MAX_REVEAL_FILES: usize = 500;
@@ -740,6 +825,40 @@ mod tests {
         );
         assert_eq!(read(""), ShareMenu::Unavailable);
         assert_eq!(share_menu_status(), ShareMenu::Unavailable);
+    }
+
+    #[test]
+    fn control_tile_state_follows_pluginkit_marks_with_blank_on() {
+        let id = "dev.lanslice.gui.control";
+        let read = |out: &str| parse_extension_state(out, id, Extension::Control);
+        assert_eq!(
+            read("+    dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(
+            read("-    dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::Off
+        );
+        assert_eq!(
+            read("     dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(read("dev.lanslice.gui.control(0.2.0)\n"), ShareMenu::On);
+        assert_eq!(
+            read("+    dev.lanslice.gui.control.other(1)\n     dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(read(""), ShareMenu::Unavailable);
+        assert_eq!(control_tile_status(), ShareMenu::Unavailable);
+        // Share keeps its blank = Off rule.
+        assert_eq!(
+            parse_extension_state(
+                "     dev.lanslice.gui.share(0.2.0)\n",
+                "dev.lanslice.gui.share",
+                Extension::Share
+            ),
+            ShareMenu::Off
+        );
     }
 
     #[test]

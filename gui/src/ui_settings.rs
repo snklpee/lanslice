@@ -4,8 +4,9 @@ use super::*;
 use crate::{
     add_current_network, choose_folder, close_settings, dismiss_onboarding, onboarding_back,
     onboarding_next, open_login_settings, open_notification_settings, remove_trusted_network,
-    select_settings_section, select_theme, select_theme_mode, set_share_menu, set_start_at_login,
-    settings::display_path, theme, toggle_quick_share, use_custom_theme_file, SettingsSection,
+    select_settings_section, select_theme, select_theme_mode, set_control_tile, set_share_menu,
+    set_start_at_login, settings::display_path, theme, toggle_quick_share, use_custom_theme_file,
+    SettingsSection,
 };
 
 use crate::platform::ShareMenu;
@@ -754,6 +755,19 @@ pub(super) fn settings_overlay(s: &State, t: &Palette, win_h: f32) -> El {
             !s.share_menu_busy,
             t,
             move |s| set_share_menu(s, !shown),
+        ));
+    }
+
+    if s.control_tile != ShareMenu::Unavailable {
+        let shown = s.control_tile == ShareMenu::On;
+        background_section = background_section.child(toggle_row(
+            "toggle-control-tile",
+            "Offer a Control Center tile",
+            "Add it yourself in Control Center: Edit Controls, then search for Lanslice.",
+            shown,
+            !s.control_tile_busy,
+            t,
+            move |s| set_control_tile(s, !shown),
         ));
     }
 

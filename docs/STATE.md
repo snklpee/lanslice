@@ -2,7 +2,9 @@
 
 ## Current outcome
 
-- Version `0.2.0-alpha.3` makes the idle desktop app event-driven: about a tenth
+- Version `0.2.0-alpha.4` adds an optional Control Center tile
+  ([decision 0005](decisions/0005-control-center-tile.md)).
+- Version `0.2.0-alpha.3` made the idle desktop app event-driven: about a tenth
   of the CPU time and energy, same memory when fresh ([decision 0004](decisions/0004-event-driven-idle.md)).
 - Version `0.2.0-alpha.2` added a macOS Share menu entry, a Quick Share switch in
   the header, a smaller Settings button and the system's window buttons.
@@ -18,6 +20,11 @@
   and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
+
+2026-12-25, alpha.4: all checks; ad-hoc tile added and pressed by the user with
+a stand-in app; the release build under a test ID answered simulated tile
+requests (off, on, cold start without a window, Read-only refusal, quit).
+Not yet seen together: the real tile driving the installed app.
 
 2026-12-25 on macOS 27.3 (arm64), branch `feat/idle-and-control-center`:
 format, clippy, all tests, `verify.sh`, independent review with fixes, the
@@ -45,11 +52,8 @@ timing, trusted auto-accept, identical file).
 - For alpha.3, not exercised: a phone finding the Mac after it was idle for
   minutes (announcements are now 30 s apart), and a real Wi-Fi change reaching
   the new network watcher.
-- **Control Center tile (requested, not shipped).** An ad-hoc signed WidgetKit
-  control builds and registers, but `chronod` purges it because it has no Apple
-  team. The prototype is in the untracked `gui/control-extension/`. It needs an Apple
-  Development certificate; a free one is expected, not confirmed, to be enough.
-
+- The release workflow has not been checked for an Xcode with a macOS 26 SDK;
+  without one its DMG has no Control Center tile (the script only warns).
 - Receiving from and sending to a physical Android phone works; not exercised: a
   real logout/login or reboot, real
   sleep/wake and Wi-Fi changes, and upgrade over an earlier installed build.
@@ -74,9 +78,7 @@ timing, trusted auto-accept, identical file).
 
 ## Next action
 
-- Control Center tile, once a certificate exists: app side, a Settings switch
-  that is on by default, bundling, live test. The user adds the tile themselves.
-
+- User installs alpha.4, adds the tile and tests it against the real app.
 - Speed work is paused at the user's request. To resume: repeat a phone transfer
   with the Mac on Ethernet to see whether the router to
   Mac Wi-Fi leg causes the loss. Then decide on parallel browser uploads.

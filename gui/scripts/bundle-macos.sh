@@ -12,7 +12,7 @@ derive_macos_versions() {
   local full="$1"
   local re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?$'
   if [[ ! "$full" =~ $re ]]; then
-    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.3)" >&2
+    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.4)" >&2
     return 1
   fi
   MACOS_SHORT_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
@@ -100,7 +100,7 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.2.0-alpha.3}"
+VERSION="${VERSION:-0.2.0-alpha.4}"
 if ! derive_macos_versions "$VERSION"; then
   echo "cannot derive macOS bundle version from '$VERSION'" >&2
   exit 1
@@ -194,6 +194,22 @@ sed -e "s/@BUNDLE_ID@/dev.lanslice.gui/" \
   "$EXT_SRC/Info.plist.in" > "$EXT/Contents/Info.plist"
 
 plutil -lint "$APP/Contents/Info.plist" "$EXT/Contents/Info.plist" >/dev/null
+
+# The Control Center tile needs Xcode, not just the command line tools. The app
+# works without it, so a missing or older Xcode only leaves the tile out.
+CONTROL_STATUS=0
+bash gui/scripts/build-control-extension.sh "$APP" dev.lanslice.gui \
+  "$MACOS_SHORT_VERSION" "$MACOS_BUNDLE_VERSION" || CONTROL_STATUS=$?
+if [[ "$CONTROL_STATUS" == "3" ]]; then
+  echo "WARNING: built without the Control Center tile (see above)." >&2
+elif [[ "$CONTROL_STATUS" != "0" ]]; then
+  exit "$CONTROL_STATUS"
+else
+  codesign --force --sign - "$APP/Contents/MacOS/lanslice-tile-reload"
+  codesign --force --sign - \
+    --entitlements gui/control-extension/entitlements.plist \
+    "$APP/Contents/PlugIns/LansliceControl.appex"
+fi
 # Sign inside out: macOS only loads the extension with its own entitlements, so
 # the outer signature must not use --deep.
 codesign --force --sign - --entitlements "$EXT_SRC/entitlements.plist" "$EXT"

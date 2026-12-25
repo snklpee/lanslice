@@ -1,0 +1,23 @@
+# 0005 — Control Center tile (macOS 26+)
+
+Status: accepted (2026-12-25). Product contract:
+[SPEC.md — Control Center tile](../../SPEC.md#control-center-tile-desktop).
+
+## Decisions
+
+- **WidgetKit `ControlWidget`** in a sandboxed extension; nothing else can add a
+  tile. macOS offers it by default and only the user can place it.
+- **Ad-hoc signing is enough.** `chronod` logs "Requested to add extension, but
+  purging instead because we shouldn't cache it" for every new third-party
+  extension. That is not a refusal: it asks the extension for its tiles when the
+  user opens **Edit Controls**. Tested with an ad-hoc and a certificate-signed
+  copy; both could be added and pressed. Do not sign with a personal
+  certificate: it puts the holder's email in the app.
+- **Files plus an empty notification, not an app group,** which needs a team ID.
+  The sandbox exception covers only the `control` folder. A request can only ask
+  for on or off, expires after 15 s, and goes through the header switch's rules.
+- **A separate reload helper** keeps WidgetKit out of the app's memory. It must
+  be in `Contents/MacOS` to count as part of the app.
+- **Built with `swiftc` plus Xcode's `appintentsmetadataprocessor`.** Without
+  that metadata the button does nothing. Without Xcode and a macOS 26 SDK the
+  bundle script warns and leaves the tile out.

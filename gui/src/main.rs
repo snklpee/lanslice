@@ -6,6 +6,7 @@
 
 mod backend;
 mod card;
+mod control_tile;
 mod notify;
 mod platform;
 mod settings;
@@ -185,6 +186,9 @@ pub struct State {
     /// Whether macOS lists Lanslice in the Share menu.
     pub share_menu: platform::ShareMenu,
     pub share_menu_busy: bool,
+    /// Whether macOS offers Lanslice as a Control Center tile.
+    pub control_tile: platform::ShareMenu,
+    pub control_tile_busy: bool,
     /// OS notification permission; `None` until queried.
     pub notify_permission: Option<rune_notify::Permission>,
     pub dirty: bool,
@@ -324,6 +328,8 @@ impl Default for State {
             login_item_error: None,
             share_menu: platform::ShareMenu::Unavailable,
             share_menu_busy: false,
+            control_tile: platform::ShareMenu::Unavailable,
+            control_tile_busy: false,
             notify_permission: None,
             dirty: false,
             sharing: None,
@@ -763,9 +769,10 @@ pub fn stop_share(s: &mut State, _tx: &mut Tx) {
 
 pub fn open_settings(s: &mut State) {
     s.settings_open = true;
-    // Both can change in System Settings while we run.
+    // These can change in System Settings while we run.
     refresh_login_item(s);
     refresh_share_menu(s);
+    refresh_control_tile(s);
     refresh_notify_permission(s);
 }
 
@@ -813,38 +820,65 @@ pub fn set_start_at_login(s: &mut State, enabled: bool) {
     }
 }
 
-fn share_menu_task(s: &mut State, work: fn() -> platform::ShareMenu) {
-    if s.share_menu_busy {
+fn extension_busy(s: &mut State, extension: platform::Extension) -> &mut bool {
+    match extension {
+        platform::Extension::Share => &mut s.share_menu_busy,
+        platform::Extension::Control => &mut s.control_tile_busy,
+    }
+}
+
+fn extension_slot(s: &mut State, extension: platform::Extension) -> &mut platform::ShareMenu {
+    match extension {
+        platform::Extension::Share => &mut s.share_menu,
+        platform::Extension::Control => &mut s.control_tile,
+    }
+}
+
+fn extension_task<F>(s: &mut State, extension: platform::Extension, work: F)
+where
+    F: FnOnce(platform::Extension) -> platform::ShareMenu + Send + 'static,
+{
+    if *extension_busy(s, extension) {
         return;
     }
     let Some(handle) = s.app_handle() else { return };
-    s.share_menu_busy = true;
-    let spawned = rune::task::spawn("lanslice-gui share menu", move || {
-        let state = work();
+    *extension_busy(s, extension) = true;
+    let spawned = rune::task::spawn("lanslice-gui extension", move || {
+        let state = work(extension);
         handle.update(move |s: &mut State, _| {
-            s.share_menu_busy = false;
-            s.share_menu = state;
+            *extension_busy(s, extension) = false;
+            *extension_slot(s, extension) = state;
         });
     });
     if spawned.is_err() {
-        s.share_menu_busy = false;
+        *extension_busy(s, extension) = false;
     }
 }
 
 fn refresh_share_menu(s: &mut State) {
-    share_menu_task(s, platform::share_menu_status);
+    extension_task(s, platform::Extension::Share, |_| {
+        platform::share_menu_status()
+    });
 }
 
 /// Show or hide Lanslice in the macOS Share menu.
 pub fn set_share_menu(s: &mut State, on: bool) {
-    share_menu_task(
-        s,
-        if on {
-            || platform::set_share_menu(true)
-        } else {
-            || platform::set_share_menu(false)
-        },
-    );
+    extension_task(s, platform::Extension::Share, move |_| {
+        platform::set_share_menu(on)
+    });
+}
+
+fn refresh_control_tile(s: &mut State) {
+    extension_task(s, platform::Extension::Control, |_| {
+        platform::control_tile_status()
+    });
+}
+
+/// Enable or disable the macOS Control Center tile.
+pub fn set_control_tile(s: &mut State, on: bool) {
+    extension_task(s, platform::Extension::Control, move |_| {
+        platform::set_control_tile(on)
+    });
 }
 
 /// Open the OS pane that approves login items.
@@ -1437,6 +1471,51 @@ pub fn toggle_quick_share(s: &mut State) {
 
 fn menu_toggle_receiving(s: &mut State, _tx: &mut Tx) {
     toggle_quick_share(s);
+}
+
+fn control_tile_state_for(read_only: bool, quick_share: bool) -> control_tile::TileState {
+    if read_only {
+        control_tile::TileState::Locked
+    } else if quick_share {
+        control_tile::TileState::On
+    } else {
+        control_tile::TileState::Off
+    }
+}
+
+fn control_tile_state(s: &State) -> control_tile::TileState {
+    control_tile_state_for(s.read_only, s.quick_share)
+}
+
+fn sync_control_tile(s: &State) {
+    control_tile::publish(control_tile_state(s));
+}
+
+/// Apply a tile request to Quick Share under the same conditions as the header
+/// switch. Returns whether the setting changed.
+fn apply_tile_choice(s: &mut State, wanted: bool) -> bool {
+    if ui::header_switch_disabled_reason(s).is_some() || s.quick_share == wanted {
+        return false;
+    }
+    toggle_quick_share(s);
+    true
+}
+
+/// Apply an optional tile request and always republish the real state so the
+/// tile corrects itself after a refused or stale request.
+fn handle_tile_request(s: &mut State, tx: &mut Tx, request: Option<bool>) {
+    let from_request = request.is_some();
+    if let Some(wanted) = request {
+        apply_tile_choice(s, wanted);
+    }
+    if from_request {
+        control_tile::publish_from_request(control_tile_state(s));
+    } else {
+        sync_control_tile(s);
+    }
+    s.sync_dirty = true;
+    schedule_wake(s, tx, Instant::now());
+    tx.wake_after_key(WAKE_POLL, Duration::ZERO);
 }
 
 fn menu_add_current_network(s: &mut State, _tx: &mut Tx) {
@@ -2478,7 +2557,9 @@ pub fn setup(s: &mut State, waker: Waker) {
         };
         refresh_login_item(s);
         refresh_share_menu(s);
+        refresh_control_tile(s);
     }
+    sync_control_tile(s);
     s.menu_fp = 0;
     sync_menu(s);
     if !rune::is_headless() {
@@ -2893,6 +2974,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     if !rune::is_headless() {
         ask_notify_permission(s);
     }
+    sync_control_tile(s);
     sync_menu(s);
     if !rune::is_headless() {
         sync_tray(s);
@@ -3284,6 +3366,8 @@ fn scene_activity(s: &mut State) {
 fn scene_settings(s: &mut State) {
     s.login_item = Some(LoginItemStatus::Disabled);
     s.share_menu = platform::ShareMenu::Off;
+    s.control_tile = platform::ShareMenu::On;
+    s.control_tile_busy = false;
     s.notify_permission = Some(rune_notify::Permission::Allowed);
     scene_sharing(s);
     s.settings_open = true;
@@ -3373,7 +3457,8 @@ fn main() {
         .on_close(window_closed)
         .on_reopen(reopened)
         .on_power(power_changed)
-        .on_visibility(window_visibility);
+        .on_visibility(window_visibility)
+        .on_quit(|_s, _tx| control_tile::clear());
     let handle = app.handle();
     let initial_state = State::default();
     let actions = handle.clone();
@@ -3404,14 +3489,43 @@ fn main() {
             clicks.update(move |s: &mut State, tx| notification_clicked(s, action, tx));
         });
         let launch = handle.clone();
-        platform::on_launch(move |background| {
-            if background {
-                launch.set_dock_icon(false);
-            } else {
-                rune::prewarm_gpu();
-                launch.open();
-            }
-        });
+        let launch_request: Arc<std::sync::Mutex<Option<bool>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let launch_hint = launch_request.clone();
+        let launch_apply = launch_request.clone();
+        platform::on_launch(
+            move |background| {
+                if background {
+                    launch.set_dock_icon(false);
+                } else {
+                    rune::prewarm_gpu();
+                    launch.open();
+                }
+                let request = launch_apply.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(wanted) = request {
+                    let update = launch.clone();
+                    update.update(move |s: &mut State, tx: &mut Tx| {
+                        handle_tile_request(s, tx, Some(wanted));
+                    });
+                }
+                let observe = launch.clone();
+                control_tile::observe(move || {
+                    let request = control_tile::take_request();
+                    let update = observe.clone();
+                    update.update(move |s: &mut State, tx: &mut Tx| {
+                        handle_tile_request(s, tx, request);
+                    });
+                });
+            },
+            move || {
+                let request = control_tile::take_request();
+                let found = request.is_some();
+                if let Ok(mut slot) = launch_hint.lock() {
+                    *slot = request;
+                }
+                found
+            },
+        );
     }
     let initial_menu = menu_items_for_state(&initial_state);
     for item in initial_menu {
@@ -4391,5 +4505,79 @@ mod tests {
         s.login_item_busy = true;
         let m = tray_model(&s);
         assert!(!m.receiving && !m.visible && !m.start_at_login_enabled);
+    }
+
+    #[test]
+    fn control_tile_state_maps_read_only_and_quick_share() {
+        use control_tile::TileState;
+        assert_eq!(control_tile_state_for(false, true), TileState::On);
+        assert_eq!(control_tile_state_for(false, false), TileState::Off);
+        assert_eq!(control_tile_state_for(true, true), TileState::Locked);
+        assert_eq!(control_tile_state_for(true, false), TileState::Locked);
+        assert_eq!(TileState::On.as_str(), "on");
+        assert_eq!(TileState::Off.as_str(), "off");
+        assert_eq!(TileState::Locked.as_str(), "locked");
+    }
+
+    #[test]
+    fn control_tile_request_uses_header_switch_conditions() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        s.dirty = false;
+        s.quick_share = true;
+
+        // Turns receiving off and on like the header switch, saving settings.
+        assert!(apply_tile_choice(&mut s, false));
+        assert!(!s.quick_share);
+        assert!(s.dirty);
+        s.dirty = false;
+        assert!(apply_tile_choice(&mut s, true));
+        assert!(s.quick_share);
+        assert!(s.dirty);
+
+        // Already in the wanted state: change nothing.
+        s.dirty = false;
+        assert!(!apply_tile_choice(&mut s, true));
+        assert!(s.quick_share);
+        assert!(!s.dirty);
+
+        // Locked (Read-only) refuses both directions.
+        s.read_only = true;
+        s.dirty = false;
+        assert!(!apply_tile_choice(&mut s, false));
+        assert!(s.quick_share);
+        assert!(!s.dirty);
+        s.quick_share = false;
+        assert!(!apply_tile_choice(&mut s, true));
+        assert!(!s.quick_share);
+        assert!(!s.dirty);
+        s.read_only = false;
+
+        // Busy conditions disable the header switch too.
+        s.sharing = Some(demo_share(true));
+        assert!(!apply_tile_choice(&mut s, true));
+        assert!(!s.quick_share);
+        s.sharing = None;
+
+        s.quick_pending = Some(QuickPending::Send);
+        assert!(!apply_tile_choice(&mut s, true));
+        assert!(!s.quick_share);
+        s.quick_pending = None;
+
+        s.quick_state.incoming.push(IncomingRequestView {
+            id: "req".into(),
+            from: "Pixel 9".into(),
+            files: vec!["a.txt".into()],
+            total_bytes: 1,
+            pin: None,
+        });
+        assert!(!apply_tile_choice(&mut s, true));
+        assert!(!s.quick_share);
+        s.quick_state.incoming.clear();
+
+        // Requests never touch trusted networks.
+        s.trusted_networks = vec!["192.168.0.0/24".into()];
+        assert!(apply_tile_choice(&mut s, true));
+        assert_eq!(s.trusted_networks, vec!["192.168.0.0/24"]);
     }
 }
