@@ -18,7 +18,7 @@ One command shares a folder with every nearby screen:
 
 ## Platform targets
 
-- **Immediate:** macOS (Apple Silicon first), native desktop app in a drag-to-Applications DMG plus a separate CLI archive.
+- **Immediate:** macOS (Apple Silicon first), native desktop app in a DMG that installs or updates itself plus a separate CLI archive.
 - **Architecture:** cross-platform Rust (`web` server is OS-independent; Quick Share engine is
   `asulwer/rquickshare`'s `rqs_lib`, which has Windows/Linux/macOS support). CI builds for
   macOS, Linux and Windows; Windows/Linux are best-effort until tested.
@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.6","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.7","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -384,7 +384,8 @@ Requested by the user on 2026-12-22.
 
 macOS 26 and later can offer a Control Center tile for Quick Share receiving.
 **Offer a Control Center tile** in Settings → Background (macOS 26+ app bundle
-only, on by default) only enables the extension; the user adds the tile in
+only, on by default, saved) lists the tile; off removes it from Control Center.
+The choice is applied again at each start. The user adds the tile in
 Control Center (**Edit Controls**, search for Lanslice). The tile shows `on`,
 `off` or `locked` (Read-only on) and sends `on`/`off` requests. A request uses
 the same setting and conditions as the header Quick Share switch and never
@@ -428,6 +429,40 @@ also selects the files. If the files are gone, the folder opens.
 
 Saved paths live in memory only (`HistoryEntryView::paths`) and are never
 serialized or sent to a web client.
+
+## Installing and updating (macOS)
+
+The DMG contains only **Lanslice.app**. Open the DMG and double-click
+**Lanslice**; it offers to install or update the copy in Applications, then
+quits itself and opens the installed app. Nothing uses the network. Other
+platforms and copies not on a disk image start normally.
+
+- **When it acts:** the running bundle is under `/Volumes/` on a read-only
+  filesystem (checked with `statfs`), or its path contains `/AppTranslocation/`.
+- **Target:** the bundle with the same name in `/Applications` if present, else
+  in `$HOME/Applications` if present, else `/Applications`. An existing target
+  must be a real directory (not a symlink) with the same
+  `CFBundleIdentifier`.
+- **Versions:** `LansliceVersion` from both Info.plists compared as SemVer
+  including pre-releases (`0.2.0-alpha.10` > `0.2.0-alpha.9`, `0.2.0` >
+  `0.2.0-rc.1`). Dialogs: none installed — Install/Cancel; older installed —
+  Update/Cancel; same version — Open/Reinstall/Cancel (Open default); newer
+  installed — Open Installed/Replace Anyway/Cancel (Open Installed default).
+  Cancel or Esc exits without starting this copy.
+- **Install:** `/usr/bin/ditto` copies to a unique hidden 0700 staging folder
+  beside the target; `codesign --verify --deep --strict` and matching bundle
+  id/version must pass. Running copies at the target (never this process) are
+  asked to quit with `terminate()` and given up to 15 s; no force-kill. The old
+  app moves to a backup in staging, the new one into place; a failed second
+  rename restores the old app. Staging and backup are deleted only after
+  success. Any failure removes staging, leaves the installed app intact, and
+  reopens it if it was quit. The target is opened with `/usr/bin/open` (with
+  `--env HOME=...` when `HOME` differs from the passwd home). A volume under
+  `/Volumes/` is ejected after exit by a detached `/bin/sh` helper with a fixed
+  script.
+- **Errors:** an `NSAlert` titled "Lanslice could not be updated" with one plain
+  sentence; a non-writable Applications folder says to drag Lanslice there
+  instead. No shell strings are built from paths.
 
 ## Files and ownership
 

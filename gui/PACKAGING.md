@@ -10,14 +10,14 @@ bash gui/scripts/bundle-macos.sh --no-open  # build only
 bash gui/scripts/bundle-macos.sh --debug    # unoptimized debug build
 ```
 
-To package a drag-to-Applications DMG (release build, does not open the app):
+To package a DMG (release build, does not open the app):
 
 ```sh
 bash gui/scripts/package-macos.sh              # build release app, then create dist/Lanslice-<version>-<arch>.dmg
 bash gui/scripts/package-macos.sh --skip-build # reuse existing dist/Lanslice.app as-is
 ```
 
-`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app` plus an `/Applications` symlink, and writes the compressed image to `dist/Lanslice-<full-version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`; for example `dist/Lanslice-0.2.0-alpha.6-arm64.dmg`). Versions follow SemVer (`0.2.0-alpha.6`), and the DMG name takes the full version from the bundle's `LansliceVersion` key. `hdiutil verify` checks the image. Open the DMG in Finder and drag **Lanslice** into **Applications**. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
+`package-macos.sh` builds `dist/Lanslice.app` through `bundle-macos.sh --no-open` unless `--skip-build` is passed, verifies its ad-hoc signature, stages only `Lanslice.app`, and writes the compressed image to `dist/Lanslice-<full-version>-<arch>.dmg` (arch from the bundled executable, e.g. `arm64`; for example `dist/Lanslice-0.2.0-alpha.7-arm64.dmg`). Versions follow SemVer (`0.2.0-alpha.7`), and the DMG name takes the full version from the bundle's `LansliceVersion` key. `hdiutil verify` checks the image. Open the DMG in Finder and double-click **Lanslice**: it offers to install itself in Applications, or update an older copy there, then opens the installed app. The app is ad-hoc signed and the DMG is unsigned. Gatekeeper may block downloaded copies (see Limitations).
 
 The bundle script builds `lanslice-gui` (release by default), renders `gui/icon.svg`
 into `gui/icon.icns` when the icns is missing or older than the SVG (the
@@ -59,10 +59,10 @@ dist/Lanslice.app/Contents/
 - `CFBundleExecutable`: `Lanslice` (renamed from the cargo binary so even the process name is polished)
 - `CFBundleIdentifier`: `dev.lanslice.gui`
 - `CFBundleIconFile`: `icon.icns`
-- `CFBundleShortVersionString`: numeric `X.Y.Z` from `gui/Cargo.toml` (e.g. `0.2.0` for `0.2.0-alpha.6`)
+- `CFBundleShortVersionString`: numeric `X.Y.Z` from `gui/Cargo.toml` (e.g. `0.2.0` for `0.2.0-alpha.7`)
 - `CFBundleVersion`: Apple's numeric pre-release form (`alpha.N` → `aN`, `beta.N` → `bN`, `rc.N` → `fcN`; no suffix stays plain), e.g. `0.2.0a1`, `0.2.0b3`, `1.0.0fc2`, or `1.0.0`; unsupported suffixes fail the build
 - `CFBundleDocumentTypes`: `public.item` as Viewer with rank `None`. macOS only lets the sandboxed extension open files the app claims; the rank keeps Lanslice out of Open With and never makes it a default app
-- `LansliceVersion`: full SemVer string from `gui/Cargo.toml` (e.g. `0.2.0-alpha.6`), used for the DMG filename
+- `LansliceVersion`: full SemVer string from `gui/Cargo.toml` (e.g. `0.2.0-alpha.7`), used for the DMG filename
 - `CFBundlePackageType=APPL`, `CFBundleInfoDictionaryVersion=6.0`,
   `CFBundleDevelopmentRegion=en`
 - `LSMinimumSystemVersion=13.0`, `LSApplicationCategoryType=public.app-category.utilities`
@@ -93,9 +93,9 @@ written to `gui-settings.json`. Because the login item follows the app's bundle
 path, run Lanslice from `/Applications` rather than a build folder or a mounted
 DMG, so login launches find the same copy and replacing the app keeps the login
 item valid. A login launch opens no window and no Dock icon; the menu bar icon
-offers **Open Lanslice**. To upgrade, quit the running app from the menu bar
-(**Quit Lanslice**) and drag the new app from the DMG into **Applications**,
-replacing the old one.
+offers **Open Lanslice**. To upgrade, open the new DMG and double-click
+**Lanslice**; confirm, and the app quits the running copy, replaces the one in
+Applications and opens the new one.
 
 The local scripts only do ad-hoc signing (`codesign --sign -`).
 That is fine for local development on this Mac, but it is not a trusted

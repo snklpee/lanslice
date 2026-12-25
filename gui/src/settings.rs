@@ -43,6 +43,8 @@ pub struct GuiSettings {
     pub notifications: bool,
     /// Prevent idle system sleep while receiving is on and the Mac is plugged in.
     pub keep_awake: bool,
+    /// List the tile in Control Center (macOS 26+).
+    pub offer_control_tile: bool,
 }
 
 fn default_theme() -> String {
@@ -70,6 +72,7 @@ impl Default for GuiSettings {
             run_in_background: true,
             notifications: true,
             keep_awake: false,
+            offer_control_tile: true,
         }
     }
 }
@@ -516,12 +519,14 @@ mod tests {
         assert!(old.run_in_background);
         assert!(old.notifications);
         assert!(!old.keep_awake);
+        assert!(old.offer_control_tile);
 
         let custom = GuiSettings {
             folder: "/tmp/share".into(),
             run_in_background: false,
             notifications: false,
             keep_awake: true,
+            offer_control_tile: false,
             ..Default::default()
         };
         let round: GuiSettings =
@@ -529,6 +534,7 @@ mod tests {
         assert!(!round.run_in_background);
         assert!(!round.notifications);
         assert!(round.keep_awake);
+        assert!(!round.offer_control_tile);
         assert_eq!(round.folder, "/tmp/share");
     }
 

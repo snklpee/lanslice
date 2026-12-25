@@ -13,6 +13,7 @@ mod settings;
 mod theme;
 mod tray;
 mod ui;
+mod updater;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -57,6 +58,8 @@ const SAFETY_TICK: Duration = Duration::from_secs(60);
 /// Folder listing refresh interval while a link share is visible.
 const FOLDER_REFRESH: Duration = Duration::from_millis(800);
 /// Keep refreshing decaying values/snapshots this long after a transfer ends.
+/// How long macOS may take to register the app after it starts.
+const TILE_RECHECK: Duration = Duration::from_secs(15);
 /// The speed chart has one bar per second.
 const CHART_REFRESH: Duration = Duration::from_secs(1);
 const SETTLE_DURATION: Duration = Duration::from_secs(5);
@@ -178,6 +181,8 @@ pub struct State {
     pub run_in_background: bool,
     pub notifications: bool,
     pub keep_awake: bool,
+    /// Saved choice; `control_tile` is what macOS has.
+    pub offer_control_tile: bool,
     /// OS launch-at-login state; `None` until the first off-thread query lands.
     pub login_item: Option<rune::login_item::LoginItemStatus>,
     /// A login-item change is running off-thread.
@@ -323,6 +328,7 @@ impl Default for State {
             run_in_background: settings.run_in_background,
             notifications: settings.notifications,
             keep_awake: settings.keep_awake,
+            offer_control_tile: settings.offer_control_tile,
             login_item: None,
             login_item_busy: false,
             login_item_error: None,
@@ -445,6 +451,7 @@ impl State {
             run_in_background: self.run_in_background,
             notifications: self.notifications,
             keep_awake: self.keep_awake,
+            offer_control_tile: self.offer_control_tile,
         }
     }
 
@@ -868,16 +875,34 @@ pub fn set_share_menu(s: &mut State, on: bool) {
     });
 }
 
+/// Make macOS match the saved choice, and read back what it has.
 fn refresh_control_tile(s: &mut State) {
-    extension_task(s, platform::Extension::Control, |_| {
-        platform::control_tile_status()
+    let on = s.offer_control_tile;
+    extension_task(s, platform::Extension::Control, move |_| {
+        platform::sync_control_tile(on)
     });
 }
 
-/// Enable or disable the macOS Control Center tile.
+/// List or unlist the macOS Control Center tile.
 pub fn set_control_tile(s: &mut State, on: bool) {
-    extension_task(s, platform::Extension::Control, move |_| {
-        platform::set_control_tile(on)
+    if s.control_tile_busy {
+        return;
+    }
+    s.offer_control_tile = on;
+    s.dirty = true;
+    refresh_control_tile(s);
+}
+
+/// macOS registers a new or updated app a few seconds after it starts, which
+/// lists the tile again. Check once more when that has settled.
+fn recheck_control_tile_later(s: &State) {
+    if s.offer_control_tile {
+        return;
+    }
+    let Some(handle) = s.app_handle() else { return };
+    let _ = rune::task::spawn("lanslice-gui tile check", move || {
+        std::thread::sleep(TILE_RECHECK);
+        handle.update(|s: &mut State, _| refresh_control_tile(s));
     });
 }
 
@@ -2558,6 +2583,7 @@ pub fn setup(s: &mut State, waker: Waker) {
         refresh_login_item(s);
         refresh_share_menu(s);
         refresh_control_tile(s);
+        recheck_control_tile_later(s);
     }
     sync_control_tile(s);
     s.menu_fp = 0;
@@ -3410,6 +3436,11 @@ fn scene_ocean(s: &mut State) {
 }
 
 fn main() {
+    // When launched from a mounted DMG, offer to install or update in
+    // Applications before anything else (including settings) is touched.
+    if !cfg!(test) && !rune::is_headless() && updater::run() == updater::Outcome::Exit {
+        return;
+    }
     // macOS keeps one process per bundle; elsewhere a second launch (for example
     // after starting at login) brings the running window forward instead.
     #[cfg(not(target_os = "macos"))]

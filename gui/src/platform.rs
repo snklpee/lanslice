@@ -330,17 +330,25 @@ fn control_tile_supported() -> bool {
         >= 26
 }
 
+/// The bundled extension, when this process has one.
+#[cfg(target_os = "macos")]
+fn extension_path(extension: Extension) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe
+        .parent()?
+        .parent()?
+        .join("PlugIns")
+        .join(extension.appex());
+    path.is_dir().then_some(path)
+}
+
 /// The bundled extension's identifier, when this process has one.
 #[cfg(target_os = "macos")]
 fn extension_id(extension: Extension) -> Option<String> {
     if extension == Extension::Control && !control_tile_supported() {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    let contents = exe.parent()?.parent()?;
-    if !contents.join("PlugIns").join(extension.appex()).is_dir() {
-        return None;
-    }
+    extension_path(extension)?;
     let id = main_bundle_id()?;
     Some(format!("{id}.{}", extension.suffix()))
 }
@@ -386,15 +394,53 @@ pub fn set_share_menu(on: bool) -> ShareMenu {
     set_extension(Extension::Share, on)
 }
 
-/// Current Control Center tile state. Blocks; call off the UI thread.
+/// Current Control Center tile state. A bundled tile that macOS does not list is
+/// off. Blocks; call off the UI thread.
 pub fn control_tile_status() -> ShareMenu {
-    extension_status(Extension::Control)
+    #[cfg(target_os = "macos")]
+    if extension_id(Extension::Control).is_some() {
+        return match extension_status(Extension::Control) {
+            ShareMenu::On => ShareMenu::On,
+            _ => ShareMenu::Off,
+        };
+    }
+    ShareMenu::Unavailable
 }
 
-/// Enable or disable the Control Center tile, then report the state macOS has.
-/// Only call for an explicit user choice. Blocks; call off the UI thread.
-pub fn set_control_tile(on: bool) -> ShareMenu {
-    set_extension(Extension::Control, on)
+/// List or unlist the Control Center tile, then report the state macOS has.
+/// Control Center ignores the enabled mark for tiles, so switching off removes
+/// the registration. macOS can register the app again by itself (after an update
+/// or restart); the mark is set too, and callers repeat this for a saved choice.
+/// Blocks; call off the UI thread.
+pub fn sync_control_tile(on: bool) -> ShareMenu {
+    let status = control_tile_status();
+    let wanted = if on { ShareMenu::On } else { ShareMenu::Off };
+    if status == ShareMenu::Unavailable || status == wanted && on {
+        return status;
+    }
+    #[cfg(target_os = "macos")]
+    if let (Some(id), Some(appex)) = (
+        extension_id(Extension::Control),
+        extension_path(Extension::Control),
+    ) {
+        let run = |args: &[&std::ffi::OsStr]| {
+            let _ = Command::new("/usr/bin/pluginkit")
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        let mark =
+            |choice: &str| run(&["-e".as_ref(), choice.as_ref(), "-i".as_ref(), id.as_ref()]);
+        if on {
+            run(&["-a".as_ref(), appex.as_os_str()]);
+            mark("use");
+        } else {
+            mark("ignore");
+            run(&["-r".as_ref(), appex.as_os_str()]);
+        }
+    }
+    control_tile_status()
 }
 
 const MAX_REVEAL_FILES: usize = 500;

@@ -9,7 +9,7 @@ Share** sheet, so they can push files straight in without opening a browser.
 
 No cloud. No account. No app on the phone. Nothing leaves your local network.
 
-> Status: pre-release, `0.2.0-alpha.6` (SemVer: patch fixes, minor compatible
+> Status: pre-release, `0.2.0-alpha.7` (SemVer: patch fixes, minor compatible
 > features; pre-releases use `-alpha.N`, `-beta.N`, `-rc.N`).
 > The browser path is built and tested on macOS.
 > The Quick Share engine is integrated and its discovery has been verified on this
@@ -52,15 +52,17 @@ the gap `lanslice` fills.
 
 ### macOS 13 or later
 
-Open the Lanslice DMG for your Mac (`arm64` for Apple silicon or `x86_64` for Intel).
-Drag **Lanslice** onto **Applications**, eject the disk image, then launch
-**Lanslice** from Applications. Allow Local Network access for nearby devices.
+Open the Lanslice DMG for your Mac (`arm64` for Apple silicon or `x86_64` for Intel)
+and double-click **Lanslice** inside it. It offers to install itself in
+Applications (or update the older copy there), then opens the installed app.
+Allow Local Network access for nearby devices. If Applications is not writable,
+drag **Lanslice** there instead and eject the disk image.
 
 To make the DMG from this checkout with Rust, Xcode command line tools and
 `protoc` installed, run `bash gui/scripts/package-macos.sh`. Find it in `dist/`.
 The app is ad-hoc signed. Gatekeeper may block downloaded copies because
 these builds are not notarized. Prerelease DMGs include the full version in their
-name, for example `Lanslice-0.2.0-alpha.6-arm64.dmg`. See the
+name, for example `Lanslice-0.2.0-alpha.7-arm64.dmg`. See the
 [packaging guide](gui/PACKAGING.md).
 
 ### Windows and Linux
@@ -258,8 +260,8 @@ phone must be on the same network; macOS asks for notification and local
 network permission; and because builds are ad-hoc signed, macOS may ask for
 those permissions again after an update.
 
-To upgrade: quit the running app from the menu bar icon (**Quit Lanslice**), then
-drag the new app from the DMG into **Applications**, replacing the old one.
+To upgrade: open the new DMG and double-click **Lanslice**. Confirm the update;
+the running copy quits and the new one opens. No network is used.
 
 Build and open the macOS app (requires `protoc` in `PATH`; the first build
 needs network access to fetch the pinned Rune git dependency). The bundle uses

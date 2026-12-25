@@ -28,3 +28,7 @@ Status: accepted (2026-12-25). Product contract:
 - **On a non-Retina display tile icons sit about 1 px low.** Apple's own tiles
   do too (0.7-1.4 px in a user screenshot; ours was 1.4). The symbol size of 88
   removes our share of the rounding; the rest is Control Center's.
+- **The Settings switch registers and unregisters the extension** (`pluginkit
+  -a`/`-r`). Control Center ignores the enabled mark (`-e ignore`) for tiles, as
+  a user test on 2026-12-26 showed. macOS registers the app again by itself, so
+  the choice is saved and applied at each start and 15 s later.

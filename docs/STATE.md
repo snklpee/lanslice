@@ -2,7 +2,10 @@
 
 ## Current outcome
 
-- Version `0.2.0-alpha.6` sizes the tile symbol so it stays centred.
+- Version `0.2.0-alpha.7` updates itself when opened from its DMG
+  ([decision 0006](decisions/0006-update-from-dmg.md)) and makes the Settings
+  switch really hide the Control Center tile.
+- Version `0.2.0-alpha.6` sized the tile symbol so it stays centred.
 - Version `0.2.0-alpha.5` drew the tile with a one-colour Quick Share mark.
 - Version `0.2.0-alpha.4` added an optional Control Center tile
   ([decision 0005](decisions/0005-control-center-tile.md)).
@@ -22,6 +25,12 @@
   and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
+
+2026-12-26, alpha.7: all checks; live update from a DMG with a test app under its
+own ID (old copy closed, swapped, reopened, DMG ejected; unwritable folder left
+the old version in place); saved tile choice lists and unlists the extension.
+Not verified: pressing Cancel in the update prompt (simulated input does not
+reach it), and whether macOS asks for App Management in the real /Applications.
 
 2026-12-25, alpha.4: all checks; ad-hoc tile added and pressed by the user with
 a stand-in app; the release build under a test ID answered simulated tile
