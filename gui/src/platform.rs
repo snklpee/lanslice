@@ -1,7 +1,15 @@
 //! OS integration: launch at login, login-launch detection, App Nap, keep awake.
 
 use std::cell::Cell;
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_void, CString};
+#[cfg(target_os = "macos")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::ptr;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rune::login_item::{self, LoginItemError, LoginItemOptions, LoginItemStatus};
 
@@ -104,24 +112,33 @@ fn current_launch_is_login_item() -> bool {
 }
 
 /// Calls `f(started_in_background)` exactly once when launch finishes. Call on
-/// the main thread before `App::run`.
-pub fn on_launch(f: impl Fn(bool) + 'static) {
+/// the main thread before `App::run`. `background_hint` runs at launch finish
+/// and adds another reason to start without a window.
+pub fn on_launch(f: impl Fn(bool) + 'static, background_hint: impl FnOnce() -> bool + 'static) {
     if ON_LAUNCH_CALLED.with(|called| called.replace(true)) {
         return;
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let background = should_start_background(std::env::args(), false);
+        let hint = background_hint();
+        let background = should_start_background(std::env::args(), false) || hint;
         deliver_launch(&f, background);
     }
 
     #[cfg(target_os = "macos")]
     {
+        let hint =
+            std::sync::Mutex::new(Some(Box::new(background_hint) as Box<dyn FnOnce() -> bool>));
         let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
         let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
             let login_item = current_launch_is_login_item();
-            let background = should_start_background(std::env::args(), login_item);
+            let extra = hint
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .is_some_and(|f| f());
+            let background = should_start_background(std::env::args(), login_item) || extra;
             deliver_launch(&f, background);
         });
         let block_ref: &DynBlock<dyn Fn(NonNull<NSNotification>)> = &block;
@@ -228,19 +245,46 @@ impl Drop for KeepAwake {
     }
 }
 
-/// Whether macOS shows Lanslice in the Share menu.
+/// Whether macOS shows Lanslice in the Share menu or offers its tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareMenu {
     On,
     Off,
-    /// Not macOS, or not running from a bundle that contains the extension.
+    /// Not macOS, an unsupported macOS version, or not running from a bundle
+    /// that contains the extension.
     Unavailable,
 }
 
+/// The two app extensions the GUI toggles through `pluginkit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extension {
+    /// `LansliceShare.appex`, shown in the Share menu.
+    Share,
+    /// `LansliceControl.appex`, the Control Center tile (macOS 26+).
+    Control,
+}
+
+impl Extension {
+    fn appex(self) -> &'static str {
+        match self {
+            Self::Share => "LansliceShare.appex",
+            Self::Control => "LansliceControl.appex",
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Share => "share",
+            Self::Control => "control",
+        }
+    }
+}
+
 /// Read `pluginkit -m` output: `+` marks an extension the user switched on, `-`
-/// one switched off and a blank one left at the system default, which is off.
+/// one switched off and a blank one left at the system default. Share defaults
+/// off; the Control Center tile defaults on, so only `-` means off for it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
+fn parse_extension_state(output: &str, id: &str, extension: Extension) -> ShareMenu {
     output
         .lines()
         .find(|line| {
@@ -249,51 +293,103 @@ fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
                 .is_some_and(|rest| rest.starts_with('('))
         })
         .map_or(ShareMenu::Unavailable, |line| {
-            if line.trim_start().starts_with('+') {
-                ShareMenu::On
-            } else {
-                ShareMenu::Off
+            let mark = line.trim_start().chars().next().unwrap_or(' ');
+            match extension {
+                Extension::Share if mark == '+' => ShareMenu::On,
+                Extension::Share => ShareMenu::Off,
+                Extension::Control if mark == '-' => ShareMenu::Off,
+                Extension::Control => ShareMenu::On,
             }
         })
 }
 
-/// The bundled Share extension's identifier, when this process has one.
+#[cfg(test)]
+fn parse_share_menu(output: &str, id: &str) -> ShareMenu {
+    parse_extension_state(output, id, Extension::Share)
+}
+
+/// Paths of the listed copies, from `pluginkit -m -v` output: the
+/// state mark, `id(version)`, UUID, date and path, separated by tabs.
+#[cfg(any(target_os = "macos", test))]
+fn extension_paths(output: &str, id: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter(|line| {
+            line.trim_start_matches(['+', '-', '!', '=', '?', ' ', '\t'])
+                .strip_prefix(id)
+                .is_some_and(|rest| rest.starts_with('('))
+        })
+        .filter_map(|line| line.rsplit('\t').next())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.extension().is_some_and(|e| e == "appex"))
+        .collect()
+}
+
+/// This process's main bundle identifier.
 #[cfg(target_os = "macos")]
-fn share_extension_id() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let contents = exe.parent()?.parent()?;
-    if !contents.join("PlugIns/LansliceShare.appex").is_dir() {
-        return None;
-    }
+pub(crate) fn main_bundle_id() -> Option<String> {
     // SAFETY: NSBundle is a system class; both results may be nil and are
     // typed as optional.
     objc2::rc::autoreleasepool(|_| unsafe {
         let bundle: Option<Retained<AnyObject>> =
             msg_send![AnyClass::get(c"NSBundle")?, mainBundle];
         let id: Option<Retained<NSString>> = msg_send![&*bundle?, bundleIdentifier];
-        Some(format!("{}.share", id?))
+        id.map(|id| id.to_string())
     })
 }
 
-/// Current Share menu state. Blocks; call off the UI thread.
-pub fn share_menu_status() -> ShareMenu {
+/// The Control Center tile requires macOS 26 or later.
+#[cfg(target_os = "macos")]
+fn control_tile_supported() -> bool {
+    NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        >= 26
+}
+
+/// The bundled extension, when this process has one.
+#[cfg(target_os = "macos")]
+fn extension_path(extension: Extension) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe
+        .parent()?
+        .parent()?
+        .join("PlugIns")
+        .join(extension.appex());
+    path.is_dir().then_some(path)
+}
+
+/// The bundled extension's identifier, when this process has one.
+#[cfg(target_os = "macos")]
+fn extension_id(extension: Extension) -> Option<String> {
+    if extension == Extension::Control && !control_tile_supported() {
+        return None;
+    }
+    extension_path(extension)?;
+    let id = main_bundle_id()?;
+    Some(format!("{id}.{}", extension.suffix()))
+}
+
+/// Current state of an extension. Blocks; call off the UI thread.
+pub fn extension_status(extension: Extension) -> ShareMenu {
     #[cfg(target_os = "macos")]
-    if let Some(id) = share_extension_id() {
+    if let Some(id) = extension_id(extension) {
         return Command::new("/usr/bin/pluginkit")
             .args(["-m", "-i", &id])
             .output()
             .map_or(ShareMenu::Unavailable, |out| {
-                parse_share_menu(&String::from_utf8_lossy(&out.stdout), &id)
+                parse_extension_state(&String::from_utf8_lossy(&out.stdout), &id, extension)
             });
     }
+    let _ = extension;
     ShareMenu::Unavailable
 }
 
-/// Show or hide Lanslice in the Share menu, then report the state macOS has.
-/// Only call for an explicit user choice. Blocks; call off the UI thread.
-pub fn set_share_menu(on: bool) -> ShareMenu {
+/// Enable or disable an extension, then report the state macOS has. Only call
+/// for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_extension(extension: Extension, on: bool) -> ShareMenu {
     #[cfg(target_os = "macos")]
-    if let Some(id) = share_extension_id() {
+    if let Some(id) = extension_id(extension) {
         let choice = if on { "use" } else { "ignore" };
         let _ = Command::new("/usr/bin/pluginkit")
             .args(["-e", choice, "-i", &id])
@@ -301,7 +397,85 @@ pub fn set_share_menu(on: bool) -> ShareMenu {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = on;
-    share_menu_status()
+    extension_status(extension)
+}
+
+/// Current Share menu state. Blocks; call off the UI thread.
+pub fn share_menu_status() -> ShareMenu {
+    extension_status(Extension::Share)
+}
+
+/// Show or hide Lanslice in the Share menu, then report the state macOS has.
+/// Only call for an explicit user choice. Blocks; call off the UI thread.
+pub fn set_share_menu(on: bool) -> ShareMenu {
+    set_extension(Extension::Share, on)
+}
+
+/// Current Control Center tile state. A bundled tile that macOS does not list is
+/// off. Blocks; call off the UI thread.
+pub fn control_tile_status() -> ShareMenu {
+    #[cfg(target_os = "macos")]
+    if extension_id(Extension::Control).is_some() {
+        return match extension_status(Extension::Control) {
+            ShareMenu::On => ShareMenu::On,
+            _ => ShareMenu::Off,
+        };
+    }
+    ShareMenu::Unavailable
+}
+
+/// List or unlist the Control Center tile, then report the state macOS has.
+/// Control Center ignores the enabled mark for tiles, so switching off removes
+/// the registration. macOS can register the app again by itself (after an update
+/// or restart); the mark is set too, and callers repeat this for a saved choice.
+/// Blocks; call off the UI thread.
+pub fn sync_control_tile(on: bool) -> ShareMenu {
+    let status = control_tile_status();
+    let wanted = if on { ShareMenu::On } else { ShareMenu::Off };
+    if status == ShareMenu::Unavailable || status == wanted && on {
+        return status;
+    }
+    #[cfg(target_os = "macos")]
+    if let (Some(id), Some(appex)) = (
+        extension_id(Extension::Control),
+        extension_path(Extension::Control),
+    ) {
+        let run = |args: &[&std::ffi::OsStr]| {
+            let _ = Command::new("/usr/bin/pluginkit")
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        let mark =
+            |choice: &str| run(&["-e".as_ref(), choice.as_ref(), "-i".as_ref(), id.as_ref()]);
+        if on {
+            run(&["-a".as_ref(), appex.as_os_str()]);
+            mark("use");
+        } else {
+            mark("ignore");
+            // `pluginkit` lists one copy at a time: once ours is gone, another
+            // one, such as on a mounted disk image, takes its place. Right after
+            // a change it briefly lists nothing, so look twice before believing it.
+            let mut empty = 0;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(400));
+                let listed = Command::new("/usr/bin/pluginkit")
+                    .args(["-m", "-v", "-i", &id])
+                    .output()
+                    .map(|out| extension_paths(&String::from_utf8_lossy(&out.stdout), &id))
+                    .unwrap_or_default();
+                empty = if listed.is_empty() { empty + 1 } else { 0 };
+                if empty == 2 {
+                    break;
+                }
+                for path in &listed {
+                    run(&["-r".as_ref(), path.as_os_str()]);
+                }
+            }
+        }
+    }
+    control_tile_status()
 }
 
 const MAX_REVEAL_FILES: usize = 500;
@@ -401,6 +575,303 @@ pub fn chime() {
     }
 }
 
+/// Trailing-edge debounce check: a scheduled delivery fires only if no newer
+/// network change arrived while it was waiting.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_deliver(scheduled_generation: u64, current_generation: u64) -> bool {
+    scheduled_generation == current_generation
+}
+
+/// Call `changed` after network IPv4 configuration changes settle. The closure
+/// may run on a background serial queue. Returns false on failure or on a
+/// second call, so the caller keeps its slow fallback check.
+pub fn watch_network(changed: impl Fn() + Send + Sync + 'static) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        mac_network::start(Box::new(changed))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = changed;
+        false
+    }
+}
+
+/// Ask the allocator to return free memory to the OS. Can take milliseconds;
+/// call off the UI thread.
+pub fn relieve_memory() {
+    #[cfg(target_os = "macos")]
+    mac_network::relieve_memory();
+}
+
+#[cfg(target_os = "macos")]
+mod mac_network {
+    use super::*;
+
+    type CFTypeRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFArrayRef = *const c_void;
+    type CFIndex = isize;
+    type SCDynamicStoreRef = *mut c_void;
+    type DispatchQueue = *mut c_void;
+    type DispatchFunction = extern "C" fn(*mut c_void);
+
+    const DEBOUNCE_NANOS: i64 = 300_000_000;
+    const UTF8_ENCODING: u32 = 0x0800_0100;
+
+    #[repr(C)]
+    struct CFArrayCallBacks {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct SCDynamicStoreContext {
+        version: CFIndex,
+        info: *mut c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
+        copy_description: Option<extern "C" fn(*const c_void) -> *const c_void>,
+    }
+
+    type SCDynamicStoreCallBack =
+        extern "C" fn(store: SCDynamicStoreRef, changed_keys: CFArrayRef, info: *mut c_void);
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFArrayCreate(
+            alloc: *const c_void,
+            values: *const CFTypeRef,
+            num_values: CFIndex,
+            callbacks: *const CFArrayCallBacks,
+        ) -> CFArrayRef;
+        fn CFRelease(value: CFTypeRef);
+        static kCFTypeArrayCallBacks: CFArrayCallBacks;
+    }
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCreate(
+            alloc: *const c_void,
+            name: CFStringRef,
+            callout: SCDynamicStoreCallBack,
+            context: *const SCDynamicStoreContext,
+        ) -> SCDynamicStoreRef;
+        fn SCDynamicStoreSetNotificationKeys(
+            store: SCDynamicStoreRef,
+            keys: CFArrayRef,
+            patterns: CFArrayRef,
+        ) -> u8;
+        fn SCDynamicStoreSetDispatchQueue(store: SCDynamicStoreRef, queue: DispatchQueue) -> u8;
+    }
+
+    extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
+        fn dispatch_time(when: u64, delta: i64) -> u64;
+        fn dispatch_after_f(
+            when: u64,
+            queue: DispatchQueue,
+            context: *mut c_void,
+            work: DispatchFunction,
+        );
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+
+    fn cf_release(value: CFTypeRef) {
+        if !value.is_null() {
+            // SAFETY: `value` is a live CF object created by a create/copy rule.
+            unsafe { CFRelease(value) };
+        }
+    }
+
+    fn cf_string(text: &str) -> Option<CFStringRef> {
+        let text = CString::new(text).ok()?;
+        // SAFETY: valid NUL-terminated UTF-8 bytes; a created object is returned.
+        let string =
+            unsafe { CFStringCreateWithCString(ptr::null(), text.as_ptr(), UTF8_ENCODING) };
+        (!string.is_null()).then_some(string)
+    }
+
+    fn cf_array(items: &[&str]) -> Option<CFArrayRef> {
+        let mut strings = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(string) = cf_string(item) else {
+                for string in strings {
+                    cf_release(string);
+                }
+                return None;
+            };
+            strings.push(string);
+        }
+        let values: Vec<CFTypeRef> = strings.to_vec();
+        // SAFETY: `values` points to `len` live CF strings; the callbacks retain
+        // them for the array, and the static callbacks struct is valid.
+        let array = unsafe {
+            CFArrayCreate(
+                ptr::null(),
+                values.as_ptr(),
+                values.len() as CFIndex,
+                &kCFTypeArrayCallBacks,
+            )
+        };
+        for string in strings {
+            cf_release(string);
+        }
+        (!array.is_null()).then_some(array)
+    }
+
+    struct Watcher {
+        changed: Box<dyn Fn() + Send + Sync + 'static>,
+        queue: DispatchQueue,
+        generation: AtomicU64,
+    }
+
+    // SAFETY: the closure is Send + Sync and the dispatch queue is thread-safe;
+    // the raw queue pointer is only passed back to libdispatch.
+    unsafe impl Send for Watcher {}
+    // SAFETY: same as above; shared access only reads the Send + Sync closure
+    // and atomics and passes the thread-safe queue handle to libdispatch.
+    unsafe impl Sync for Watcher {}
+
+    struct Scheduled {
+        watcher: *const Watcher,
+        generation: u64,
+    }
+
+    extern "C" fn store_changed(
+        _store: SCDynamicStoreRef,
+        _changed_keys: CFArrayRef,
+        info: *mut c_void,
+    ) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if info.is_null() {
+                return;
+            }
+            // SAFETY: `info` is the leaked Box<Watcher> from `start`, alive for
+            // the life of the process.
+            let watcher = unsafe { &*(info as *const Watcher) };
+            let generation = watcher.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let scheduled = Box::into_raw(Box::new(Scheduled {
+                watcher: info as *const Watcher,
+                generation,
+            }));
+            // SAFETY: valid serial queue and owned context; `deliver` reclaims
+            // the Box exactly once and reads the leaked watcher.
+            unsafe {
+                let when = dispatch_time(0, DEBOUNCE_NANOS);
+                dispatch_after_f(when, watcher.queue, scheduled.cast(), deliver);
+            }
+        }));
+    }
+
+    extern "C" fn deliver(context: *mut c_void) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if context.is_null() {
+                return;
+            }
+            // SAFETY: `context` is the Box<Scheduled> passed by `store_changed`,
+            // delivered once by libdispatch.
+            let scheduled = unsafe { Box::from_raw(context.cast::<Scheduled>()) };
+            if scheduled.watcher.is_null() {
+                return;
+            }
+            // SAFETY: the watcher is leaked for the life of the process.
+            let watcher = unsafe { &*scheduled.watcher };
+            if should_deliver(
+                scheduled.generation,
+                watcher.generation.load(Ordering::SeqCst),
+            ) {
+                (watcher.changed)();
+            }
+        }));
+    }
+
+    pub(super) fn start(changed: Box<dyn Fn() + Send + Sync + 'static>) -> bool {
+        let Some(keys) = cf_array(&["State:/Network/Global/IPv4"]) else {
+            return false;
+        };
+        let Some(patterns) = cf_array(&["State:/Network/Interface/[^/]+/IPv4"]) else {
+            cf_release(keys);
+            return false;
+        };
+        let Some(name) = cf_string("dev.lanslice.gui.network-watch") else {
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        };
+        // SAFETY: label is NUL-terminated and attributes may be null for a
+        // default private serial queue.
+        let queue = unsafe {
+            dispatch_queue_create(c"dev.lanslice.gui.network-watch".as_ptr(), ptr::null())
+        };
+        if queue.is_null() {
+            cf_release(name);
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        }
+
+        let watcher = Box::into_raw(Box::new(Watcher {
+            changed,
+            queue,
+            generation: AtomicU64::new(0),
+        }));
+        let context = SCDynamicStoreContext {
+            version: 0,
+            info: watcher.cast(),
+            retain: None,
+            release: None,
+            copy_description: None,
+        };
+        // SAFETY: name is a live CF string, `store_changed` matches the callback
+        // ABI, and `context` is valid for the call.
+        let store = unsafe { SCDynamicStoreCreate(ptr::null(), name, store_changed, &context) };
+        cf_release(name);
+        if store.is_null() {
+            // SAFETY: the store never started, so the watcher was never shared.
+            unsafe { drop(Box::from_raw(watcher)) };
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        }
+        // SAFETY: store is live and keys/patterns are live CF arrays of strings.
+        let keys_set = unsafe { SCDynamicStoreSetNotificationKeys(store, keys, patterns) } != 0;
+        cf_release(patterns);
+        cf_release(keys);
+        if !keys_set {
+            cf_release(store);
+            // SAFETY: no dispatch queue is attached yet, so no callback can run.
+            unsafe { drop(Box::from_raw(watcher)) };
+            return false;
+        }
+        // SAFETY: store is live and queue is a valid libdispatch queue.
+        let queue_set = unsafe { SCDynamicStoreSetDispatchQueue(store, queue) } != 0;
+        if !queue_set {
+            cf_release(store);
+            // SAFETY: attaching the queue failed, so no callback was scheduled.
+            unsafe { drop(Box::from_raw(watcher)) };
+            return false;
+        }
+        // Store, queue and watcher intentionally live for the process lifetime.
+        true
+    }
+
+    pub(super) fn relieve_memory() {
+        // SAFETY: NULL selects all malloc zones; goal 0 asks for maximum relief.
+        unsafe {
+            malloc_zone_pressure_relief(ptr::null_mut(), 0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +906,54 @@ mod tests {
         );
         assert_eq!(read(""), ShareMenu::Unavailable);
         assert_eq!(share_menu_status(), ShareMenu::Unavailable);
+    }
+
+    #[test]
+    fn extension_paths_lists_every_copy_of_the_same_extension() {
+        let out = "+    a.control(0.2.0)\tUUID-1\t2026-12-26 00:00:00 +0000\t/Volumes/My Disk/A.app/Contents/PlugIns/C.appex\n\
+                        a.control(0.2.0)\tUUID-2\t2026-12-26 00:00:00 +0000\t/Applications/A.app/Contents/PlugIns/C.appex\n\
+                        a.control.other(1)\tUUID-3\tdate\t/Applications/B.app/Contents/PlugIns/C.appex\n (2 plug-ins)\n";
+        assert_eq!(
+            extension_paths(out, "a.control"),
+            [
+                PathBuf::from("/Volumes/My Disk/A.app/Contents/PlugIns/C.appex"),
+                PathBuf::from("/Applications/A.app/Contents/PlugIns/C.appex"),
+            ]
+        );
+    }
+
+    #[test]
+    fn control_tile_state_follows_pluginkit_marks_with_blank_on() {
+        let id = "dev.lanslice.gui.control";
+        let read = |out: &str| parse_extension_state(out, id, Extension::Control);
+        assert_eq!(
+            read("+    dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(
+            read("-    dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::Off
+        );
+        assert_eq!(
+            read("     dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(read("dev.lanslice.gui.control(0.2.0)\n"), ShareMenu::On);
+        assert_eq!(
+            read("+    dev.lanslice.gui.control.other(1)\n     dev.lanslice.gui.control(0.2.0)\n"),
+            ShareMenu::On
+        );
+        assert_eq!(read(""), ShareMenu::Unavailable);
+        assert_eq!(control_tile_status(), ShareMenu::Unavailable);
+        // Share keeps its blank = Off rule.
+        assert_eq!(
+            parse_extension_state(
+                "     dev.lanslice.gui.share(0.2.0)\n",
+                "dev.lanslice.gui.share",
+                Extension::Share
+            ),
+            ShareMenu::Off
+        );
     }
 
     #[test]
@@ -499,5 +1018,24 @@ mod tests {
         assert!(!reveal_files(&[dir.join("gone")]));
         assert!(reveal_files(&[a, b.clone()]));
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn debounce_delivers_only_latest_generation() {
+        assert!(should_deliver(3, 3));
+        assert!(!should_deliver(2, 3));
+        assert!(!should_deliver(1, 3));
+    }
+
+    #[test]
+    fn relieve_memory_returns() {
+        relieve_memory();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_watch_starts_once() {
+        assert!(watch_network(|| {}));
+        assert!(!watch_network(|| {}));
     }
 }

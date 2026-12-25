@@ -44,6 +44,23 @@ fn plural_files(n: usize) -> &'static str {
     }
 }
 
+/// Delay before each mDNS re-announcement after a receiver starts: 2 s for the
+/// first, then every 8 s while announcements still land within the first two
+/// minutes, then every 30 s for as long as the receiver keeps running.
+fn reannounce_delay(elapsed: Duration) -> Duration {
+    const FIRST: Duration = Duration::from_secs(2);
+    const FAST: Duration = Duration::from_secs(8);
+    const FAST_WINDOW: Duration = Duration::from_secs(120);
+    const SLOW: Duration = Duration::from_secs(30);
+    if elapsed.is_zero() {
+        FIRST
+    } else if elapsed.saturating_add(FAST) <= FAST_WINDOW {
+        FAST
+    } else {
+        SLOW
+    }
+}
+
 fn source_name(cm: &ChannelMessage) -> String {
     cm.meta
         .as_ref()
@@ -220,14 +237,16 @@ impl QuickReceiver {
         // Android Quick Share can miss an mDNS record that was announced before
         // it started browsing (rqs_lib documents this alongside its BLE-triggered
         // re-announce). The BLE listener is only a trigger when Bluetooth is
-        // available and permitted, so refresh the record periodically as well.
+        // available and permitted, so refresh the record periodically as well:
+        // soon after startup, often for the first couple of minutes while phones
+        // are still opening their browsers, then slowly while we stay running.
         let reannounce_service = Arc::downgrade(&service);
         let reannounce_task = tokio::spawn(async move {
-            let mut first = true;
+            let mut elapsed = Duration::ZERO;
             loop {
-                let delay = if first { 2 } else { 8 };
-                first = false;
-                tokio::time::sleep(Duration::from_secs(delay)).await;
+                let delay = reannounce_delay(elapsed);
+                tokio::time::sleep(delay).await;
+                elapsed = elapsed.saturating_add(delay);
                 let Some(svc) = reannounce_service.upgrade() else {
                     break;
                 };
@@ -432,6 +451,7 @@ pub struct QuickService {
     send_tx: mpsc::Sender<SendInfo>,
     msg_tx: broadcast::Sender<ChannelMessage>,
     state: StdMutex<QuickUiState>,
+    changes_tx: watch::Sender<u64>,
     stats: Option<Arc<Stats>>,
 }
 
@@ -472,24 +492,55 @@ fn with_transfer<R>(
     sid: &str,
     f: impl FnOnce(&mut TransferView) -> R,
 ) -> Option<R> {
-    let mut st = svc.state.lock().unwrap_or_else(|e| e.into_inner());
-    let t = st.transfer.as_mut()?;
-    if t.view.id != sid {
-        return None;
-    }
-    Some(f(&mut t.view))
+    svc.edit(|st| {
+        let t = st.transfer.as_mut()?;
+        if t.view.id != sid {
+            return None;
+        }
+        Some(f(&mut t.view))
+    })
 }
 
 impl QuickService {
     fn new(rqs: RQS, send_tx: mpsc::Sender<SendInfo>, stats: Option<Arc<Stats>>) -> Arc<Self> {
         let msg_tx = rqs.message_sender.clone();
+        let (changes_tx, _) = watch::channel(0u64);
         Arc::new(Self {
             rqs: AsyncMutex::new(rqs),
             send_tx,
             msg_tx,
             state: StdMutex::new(QuickUiState::default()),
+            changes_tx,
             stats,
         })
+    }
+
+    /// A receiver that wakes whenever [`snapshot`](Self::snapshot) can report
+    /// something different: devices appearing/disappearing, discovery and QR
+    /// changes, outgoing transfer progress/state/errors, and incoming requests.
+    ///
+    /// The watched number is a wrapping change counter; it is bumped after the
+    /// state lock is released, works outside a Tokio runtime and with no
+    /// receivers. It does not tick on its own: the transfer `speed_bps` (and
+    /// ETA) in the snapshot decays with time without mutations, so a UI showing
+    /// live speed/ETA keeps its own timer while a transfer is active.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes_tx.subscribe()
+    }
+
+    /// Lock the state for a caller that only reads it.
+    fn with_state<R>(&self, f: impl FnOnce(&mut QuickUiState) -> R) -> R {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut st)
+    }
+
+    /// Run a mutation under the state lock, then release the lock and bump the
+    /// change counter. Every state write goes through this so none can be
+    /// missed by watchers.
+    fn edit<R>(&self, f: impl FnOnce(&mut QuickUiState) -> R) -> R {
+        let out = self.with_state(f);
+        self.changes_tx.send_modify(|n| *n = n.wrapping_add(1));
+        out
     }
 
     fn add_incoming(&self, cm: &ChannelMessage) {
@@ -507,26 +558,26 @@ impl QuickService {
                 .map(|p| p.trim().to_string())
                 .filter(|p| !p.is_empty()),
         };
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = st.incoming.iter_mut().find(|r| r.id == request.id) {
-            *existing = request;
-        } else {
-            st.incoming.push(request);
-        }
+        self.edit(|st| {
+            if let Some(existing) = st.incoming.iter_mut().find(|r| r.id == request.id) {
+                *existing = request;
+            } else {
+                st.incoming.push(request);
+            }
+        });
     }
 
     fn clear_incoming(&self, id: &str) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.incoming.retain(|r| r.id != id);
+        self.edit(|st| st.incoming.retain(|r| r.id != id));
     }
 
     /// Approve an inbound transfer waiting in the GUI approval queue.
     pub fn accept_incoming(&self, id: &str) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let before = st.incoming.len();
-        st.incoming.retain(|r| r.id != id);
-        let found = st.incoming.len() != before;
-        drop(st);
+        let found = self.edit(|st| {
+            let before = st.incoming.len();
+            st.incoming.retain(|r| r.id != id);
+            st.incoming.len() != before
+        });
         if found {
             send_action(&self.msg_tx, id, ChannelAction::AcceptTransfer);
         }
@@ -535,11 +586,11 @@ impl QuickService {
 
     /// Decline an inbound transfer waiting in the GUI approval queue.
     pub fn reject_incoming(&self, id: &str) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let before = st.incoming.len();
-        st.incoming.retain(|r| r.id != id);
-        let found = st.incoming.len() != before;
-        drop(st);
+        let found = self.edit(|st| {
+            let before = st.incoming.len();
+            st.incoming.retain(|r| r.id != id);
+            st.incoming.len() != before
+        });
         if found {
             send_action(&self.msg_tx, id, ChannelAction::RejectTransfer);
         }
@@ -547,22 +598,23 @@ impl QuickService {
     }
 
     pub fn snapshot(&self) -> QuickStateView {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut devices: Vec<DeviceView> = st.devices.iter().map(|d| d.view.clone()).collect();
-        devices.sort_by(|a, b| {
-            let rank = |d: &DeviceView| if d.kind == "bluetooth" { 1 } else { 0 };
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-        });
-        QuickStateView {
-            available: true,
-            discovering: st.discovering,
-            qr_url: st.qr_url.clone(),
-            devices,
-            transfer: st.transfer.as_ref().map(|t| t.view.clone()),
-            incoming: st.incoming.clone(),
-        }
+        self.with_state(|st| {
+            let mut devices: Vec<DeviceView> = st.devices.iter().map(|d| d.view.clone()).collect();
+            devices.sort_by(|a, b| {
+                let rank = |d: &DeviceView| if d.kind == "bluetooth" { 1 } else { 0 };
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            });
+            QuickStateView {
+                available: true,
+                discovering: st.discovering,
+                qr_url: st.qr_url.clone(),
+                devices,
+                transfer: st.transfer.as_ref().map(|t| t.view.clone()),
+                incoming: st.incoming.clone(),
+            }
+        })
     }
 
     /// Start nearby discovery. Plain mDNS discovery lists devices already set
@@ -572,8 +624,7 @@ impl QuickService {
         self: &Arc<Self>,
         with_qr: bool,
     ) -> Result<QuickStateView, String> {
-        let gen = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let gen = self.edit(|st| {
             st.generation = st.generation.wrapping_add(1);
             st.discovering = true;
             st.qr_url = None;
@@ -582,7 +633,7 @@ impl QuickService {
                 st.transfer = None;
             }
             st.generation
-        };
+        });
 
         let (etx, erx) = broadcast::channel::<EndpointInfo>(64);
         let started = {
@@ -596,38 +647,35 @@ impl QuickService {
         };
         match started {
             Ok(qr_url) => {
-                {
-                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                self.edit(|st| {
                     if st.generation == gen {
                         st.qr_url = qr_url;
                     }
-                }
+                });
                 let weak = Arc::downgrade(self);
                 tokio::spawn(async move { collect_devices(weak, gen, erx).await });
                 Ok(self.snapshot())
             }
             Err(e) => {
-                {
-                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                self.edit(|st| {
                     if st.generation == gen {
                         st.discovering = false;
                         st.qr_url = None;
                         st.devices.clear();
                     }
-                }
+                });
                 Err(format!("Could not start Quick Share discovery: {e}"))
             }
         }
     }
 
     pub async fn stop_discovery(&self) -> QuickStateView {
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.edit(|st| {
             st.generation = st.generation.wrapping_add(1);
             st.discovering = false;
             st.qr_url = None;
             st.devices.clear();
-        }
+        });
         let mut rqs = self.rqs.lock().await;
         rqs.stop_discovery();
         drop(rqs);
@@ -636,12 +684,12 @@ impl QuickService {
 
     /// Render the active QR session as an SVG image.
     pub fn qr_svg(&self) -> Option<Result<String, String>> {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.discovering {
-            return None;
-        }
-        let url = st.qr_url.clone()?;
-        drop(st);
+        let url = self.with_state(|st| {
+            if !st.discovering {
+                return None;
+            }
+            st.qr_url.clone()
+        })?;
         Some(render_svg(&url))
     }
 
@@ -659,8 +707,7 @@ impl QuickService {
 
         let total: u64 = files.iter().map(|f| f.size).sum();
         let file_count = files.len() as u64;
-        let (device, target_name) = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (device, target_name) = self.edit(|st| -> Result<(DeviceEntry, String), QuickErr> {
             if st.transfer.as_ref().is_some_and(|t| !t.view.done) {
                 return Err(QuickErr::Conflict(
                     "A Quick Share transfer is already in progress".to_string(),
@@ -689,7 +736,7 @@ impl QuickService {
                 view: TransferView {
                     id: device.ei.id.clone(),
                     device_name: target_name.clone(),
-                    label: target_label.clone(),
+                    label: target_label,
                     state: "connecting",
                     done: false,
                     ok: false,
@@ -700,8 +747,8 @@ impl QuickService {
                     error: None,
                 },
             });
-            (device, target_name)
-        };
+            Ok((device, target_name))
+        })?;
 
         let sid = device.ei.id.clone();
         if let Some(stats) = &self.stats {
@@ -783,16 +830,13 @@ impl QuickService {
     /// Ask the engine to cancel the active outbound transfer. A short fallback
     /// timer marks it cancelled if the phone never answers the cancel request.
     pub fn cancel(self: &Arc<Self>) -> QuickStateView {
-        let sid = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match st.transfer.as_mut() {
-                Some(t) if !t.view.done && t.view.state != "cancelling" => {
-                    t.view.state = "cancelling";
-                    Some(t.view.id.clone())
-                }
-                _ => None,
+        let sid = self.edit(|st| match st.transfer.as_mut() {
+            Some(t) if !t.view.done && t.view.state != "cancelling" => {
+                t.view.state = "cancelling";
+                Some(t.view.id.clone())
             }
-        };
+            _ => None,
+        });
         if let Some(sid) = sid {
             send_action(&self.msg_tx, &sid, ChannelAction::CancelTransfer);
             let weak = Arc::downgrade(self);
@@ -820,16 +864,13 @@ impl QuickService {
     /// Mark the active outbound transfer cancelled and finalize its stats.
     /// Used when an engine is stopped or replaced while a send is in flight.
     pub fn cancel_active(&self) {
-        let sid = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match st.transfer.as_mut() {
-                Some(t) if !t.view.done => {
-                    finish_transfer(&mut t.view, "cancelled", false, None);
-                    Some(t.view.id.clone())
-                }
-                _ => None,
+        let sid = self.edit(|st| match st.transfer.as_mut() {
+            Some(t) if !t.view.done => {
+                finish_transfer(&mut t.view, "cancelled", false, None);
+                Some(t.view.id.clone())
             }
-        };
+            _ => None,
+        });
         if let Some(sid) = sid {
             send_action(&self.msg_tx, &sid, ChannelAction::CancelTransfer);
             if let Some(stats) = &self.stats {
@@ -862,23 +903,28 @@ async fn collect_devices(
         match erx.recv().await {
             Ok(ei) => {
                 let Some(svc) = weak.upgrade() else { break };
-                let mut st = svc.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.generation != gen || !st.discovering {
+                let keep_going = svc.edit(|st| {
+                    if st.generation != gen || !st.discovering {
+                        return false;
+                    }
+                    if ei.present == Some(false) {
+                        st.devices.retain(|d| d.ei.id != ei.id);
+                        return true;
+                    }
+                    if !valid_endpoint(&ei) {
+                        return true;
+                    }
+                    let view = device_view(&ei);
+                    if let Some(existing) = st.devices.iter_mut().find(|d| d.ei.id == ei.id) {
+                        existing.ei = ei;
+                        existing.view = view;
+                    } else {
+                        st.devices.push(DeviceEntry { ei, view });
+                    }
+                    true
+                });
+                if !keep_going {
                     break;
-                }
-                if ei.present == Some(false) {
-                    st.devices.retain(|d| d.ei.id != ei.id);
-                    continue;
-                }
-                if !valid_endpoint(&ei) {
-                    continue;
-                }
-                let view = device_view(&ei);
-                if let Some(existing) = st.devices.iter_mut().find(|d| d.ei.id == ei.id) {
-                    existing.ei = ei;
-                    existing.view = view;
-                } else {
-                    st.devices.push(DeviceEntry { ei, view });
                 }
             }
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -2445,14 +2491,13 @@ mod tests {
         let (send_tx, send_rx) = mpsc::channel::<SendInfo>(4);
         let svc = QuickService::new(rqs, send_tx, stats);
         let device = ep("192.168.1.5:4000", "Pixel 9", "192.168.1.5", "4000", false);
-        {
-            let mut st = svc.state.lock().unwrap();
+        svc.edit(|st| {
             st.discovering = true;
             st.devices.push(DeviceEntry {
                 view: device_view(&device),
                 ei: device,
             });
-        }
+        });
         (svc, send_rx)
     }
 
@@ -2737,5 +2782,153 @@ mod tests {
         assert_eq!(snap.history[0].kind, TransferKind::QuickSend);
         assert!(!snap.history[0].ok);
         assert!(snap.active.is_empty());
+    }
+
+    fn assert_bumped(changes: &mut tokio::sync::watch::Receiver<u64>, last: &mut u64, what: &str) {
+        assert!(changes.has_changed().unwrap(), "{what} should bump changes");
+        let now = *changes.borrow_and_update();
+        assert!(now > *last, "{what}: {now} should exceed {}", *last);
+        *last = now;
+    }
+
+    fn assert_not_bumped(changes: &mut tokio::sync::watch::Receiver<u64>, last: u64, what: &str) {
+        assert!(
+            !changes.has_changed().unwrap(),
+            "{what} should not bump changes"
+        );
+        assert_eq!(*changes.borrow(), last);
+    }
+
+    fn consent_cm(id: &str) -> ChannelMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "direction": "LibToFront",
+            "rtype": "Inbound",
+            "state": "WaitingForUserConsent",
+            "meta": {
+                "id": id,
+                "source": { "name": "Pixel 9", "device_type": "Phone" },
+                "pin_code": "4821",
+                "files": ["photo.jpg"],
+                "total_bytes": 4200,
+                "ack_bytes": 0
+            }
+        }))
+        .expect("consent message should deserialize")
+    }
+
+    #[test]
+    fn reannounce_schedule_is_2s_then_8s_for_2_minutes_then_30s() {
+        let mut elapsed = Duration::ZERO;
+        let mut delays = Vec::new();
+        for _ in 0..20 {
+            let delay = reannounce_delay(elapsed);
+            delays.push(delay.as_secs());
+            elapsed = elapsed.saturating_add(delay);
+        }
+        assert_eq!(delays[0], 2);
+        assert!(
+            delays[1..=14].iter().all(|&d| d == 8),
+            "expected 8 s for the first two minutes: {delays:?}"
+        );
+        assert!(
+            delays[15..].iter().all(|&d| d == 30),
+            "expected 30 s after the first two minutes: {delays:?}"
+        );
+        // Boundary: the last 8 s step lands at 2 + 14 * 8 = 114 s; the next
+        // would pass the two-minute mark, so it switches to 30 s.
+        assert_eq!(
+            reannounce_delay(Duration::from_secs(114)),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn service_changes_bump_on_queue_mutations_without_runtime() {
+        let (svc, _send_rx) = test_service_with_device();
+        let mut changes = svc.changes();
+        let mut last = *changes.borrow_and_update();
+        assert_eq!(last, 1, "setup mutation bumped before we subscribed");
+
+        // Creating a receiver and reading snapshots are not changes.
+        let _ = svc.changes();
+        let _ = svc.snapshot();
+        let _ = svc.qr_svg();
+        assert_not_bumped(&mut changes, last, "reads");
+
+        let cm = consent_cm("in-1");
+        svc.add_incoming(&cm);
+        assert_bumped(&mut changes, &mut last, "add_incoming");
+        svc.add_incoming(&cm);
+        assert_bumped(&mut changes, &mut last, "add_incoming update");
+        assert!(svc.accept_incoming("in-1"));
+        assert_bumped(&mut changes, &mut last, "accept_incoming");
+
+        svc.add_incoming(&cm);
+        assert_bumped(&mut changes, &mut last, "add_incoming");
+        assert!(svc.reject_incoming("in-1"));
+        assert_bumped(&mut changes, &mut last, "reject_incoming");
+
+        svc.clear_incoming("in-1");
+        assert_bumped(&mut changes, &mut last, "clear_incoming");
+        svc.cancel_active();
+        assert_bumped(&mut changes, &mut last, "cancel_active");
+        let _ = svc.cancel();
+        assert_bumped(&mut changes, &mut last, "cancel");
+    }
+
+    #[tokio::test]
+    async fn service_changes_bump_on_discovery_send_and_engine_mutations() {
+        // An unstarted engine fails discovery cleanly while still exercising
+        // the state writes and their bumps.
+        let rqs = RQS::new(Visibility::Invisible, None, None);
+        let (send_tx, _send_rx) = mpsc::channel::<SendInfo>(4);
+        let svc = QuickService::new(rqs, send_tx, None);
+        let mut changes = svc.changes();
+        let mut last = *changes.borrow_and_update();
+
+        svc.reannounce().await;
+        assert_not_bumped(&mut changes, last, "reannounce");
+        assert!(svc.start_discovery(false).await.is_err());
+        assert_bumped(&mut changes, &mut last, "start_discovery");
+        let _ = svc.stop_discovery().await;
+        assert_bumped(&mut changes, &mut last, "stop_discovery");
+        svc.stop_engine().await;
+        assert_bumped(&mut changes, &mut last, "stop_engine");
+
+        let (svc, mut send_rx) = test_service_with_device();
+        let mut changes = svc.changes();
+        let mut last = *changes.borrow_and_update();
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("a.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let specs = vec![SendFileSpec {
+            rel_path: "a.txt".into(),
+            name: "a.txt".into(),
+            size: 5,
+            abs_path: path,
+        }];
+        svc.send("192.168.1.5:4000", specs).await.unwrap();
+        assert_bumped(&mut changes, &mut last, "send");
+        let _ = send_rx.recv().await.unwrap();
+        svc.cancel();
+        assert_bumped(&mut changes, &mut last, "cancel");
+    }
+
+    #[test]
+    fn changes_work_without_receivers_before_subscribing() {
+        let rqs = RQS::new(Visibility::Invisible, None, None);
+        let (send_tx, _send_rx) = mpsc::channel::<SendInfo>(4);
+        let svc = QuickService::new(rqs, send_tx, None);
+        svc.add_incoming(&consent_cm("a"));
+        svc.add_incoming(&consent_cm("b"));
+        assert!(svc.accept_incoming("a"));
+
+        let mut changes = svc.changes();
+        let mut last = *changes.borrow_and_update();
+        assert_eq!(last, 3);
+        assert_eq!(svc.snapshot().incoming.len(), 1);
+        assert!(svc.reject_incoming("b"));
+        assert_bumped(&mut changes, &mut last, "reject after subscribe");
     }
 }

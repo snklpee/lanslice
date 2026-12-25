@@ -678,6 +678,74 @@ impl Deck {
             || self.browser.active_present
             || !self.browser.saved.is_empty()
     }
+
+    /// Whether another sync tick is needed to advance a rule counted in
+    /// syncs: zero-byte receives waiting for their second sync, or an absence
+    /// that has not reached [`MISS_SYNCS`] yet. A result that just became the
+    /// oldest, for example after a dismiss, also needs one to get its lifetime.
+    pub fn needs_followup(&self) -> bool {
+        let oldest_untimed = self.pending.is_empty()
+            && self
+                .results
+                .values()
+                .min_by_key(|r| r.order)
+                .is_some_and(|r| r.expires.is_none());
+        oldest_untimed
+            || self.active_syncs.values().any(|&count| count < 2)
+            || self
+                .answered
+                .values()
+                .any(|answered| answered.absence.misses > 0 && answered.absence.misses < MISS_SYNCS)
+            || self
+                .hidden
+                .values()
+                .any(|absence| absence.misses > 0 && absence.misses < MISS_SYNCS)
+            || self
+                .was_request
+                .values()
+                .any(|absence| absence.misses > 0 && absence.misses < MISS_SYNCS)
+    }
+
+    /// Earliest instant a time-based rule in the deck becomes due: result
+    /// lifetime, hover grace (stored on the result when hover ends), browser
+    /// idle, answer timeout, and the miss-time expiry of absent subjects.
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        let mut consider = |at: Instant| {
+            earliest = Some(earliest.map_or(at, |current: Instant| current.min(at)));
+        };
+        if !self.hovered {
+            for result in self.results.values() {
+                if let Some(expires) = result.expires {
+                    consider(expires);
+                }
+            }
+        }
+        if !self.browser.active_present && !self.browser.saved.is_empty() {
+            consider(self.browser.last_active.unwrap_or(now) + BROWSER_IDLE);
+        }
+        for (id, answered) in &self.answered {
+            if self.prev_incoming.contains(id) {
+                if answered.left_incoming {
+                    consider(now);
+                } else {
+                    consider(answered.listed_since.unwrap_or(now) + ANSWER_TIMEOUT);
+                }
+            } else if answered.absence.misses >= MISS_SYNCS {
+                if answered.accepted {
+                    consider(answered.absence.since.unwrap_or(now) + MISS_TIME);
+                } else {
+                    consider(now);
+                }
+            }
+        }
+        for absence in self.hidden.values().chain(self.was_request.values()) {
+            if absence.misses >= MISS_SYNCS {
+                consider(absence.since.unwrap_or(now) + MISS_TIME);
+            }
+        }
+        earliest
+    }
 }
 
 fn approval_content(request: &IncomingRequestView) -> Content {
@@ -2046,6 +2114,70 @@ mod tests {
     }
 
     #[test]
+    fn next_deadline_tracks_result_hover_browser_answer_and_miss() {
+        let now = base();
+        // Result lifetime, paused while hovered, with hover grace on leave.
+        let mut deck = Deck::default();
+        init(&mut deck, now);
+        let done = history(
+            "rx-1",
+            TransferKind::QuickReceive,
+            "Pixel 9",
+            1,
+            10,
+            true,
+            false,
+            10,
+            vec![],
+        );
+        deck.sync(&[], &stats(vec![], vec![done]), now);
+        assert_eq!(deck.next_deadline(now), Some(now + RESULT_LIFETIME));
+        deck.set_hovered(true, now);
+        assert_eq!(deck.next_deadline(now), None);
+        let unhover = now + Duration::from_secs(20);
+        deck.set_hovered(false, unhover);
+        assert_eq!(deck.next_deadline(unhover), Some(unhover + HOVER_GRACE));
+
+        // A request that stays listed times out its answer.
+        let mut deck = Deck::default();
+        let req = incoming("req-1");
+        deck.sync(std::slice::from_ref(&req), &stats(vec![], vec![]), now);
+        assert!(deck.answered("req-1", true));
+        deck.sync(std::slice::from_ref(&req), &stats(vec![], vec![]), now);
+        assert_eq!(deck.next_deadline(now), Some(now + ANSWER_TIMEOUT));
+
+        // Browser saved files wait for the idle deadline before becoming a result.
+        let mut deck = Deck::default();
+        init(&mut deck, now);
+        let upload = history(
+            "up-1",
+            TransferKind::BrowserUpload,
+            "a.jpg",
+            1,
+            10,
+            true,
+            false,
+            1,
+            vec![PathBuf::from("/tmp/a.jpg")],
+        );
+        deck.sync(&[], &stats(vec![], vec![upload]), now);
+        assert_eq!(deck.next_deadline(now), Some(now + BROWSER_IDLE));
+
+        // Accepted subject: three absent syncs are tick-counted, then miss time.
+        let mut deck = Deck::default();
+        init(&mut deck, now);
+        let req = incoming("req-1");
+        deck.sync(std::slice::from_ref(&req), &stats(vec![], vec![]), now);
+        assert!(deck.answered("req-1", true));
+        deck.sync(&[], &stats(vec![], vec![]), now);
+        assert!(deck.needs_followup());
+        deck.sync(&[], &stats(vec![], vec![]), now);
+        deck.sync(&[], &stats(vec![], vec![]), now);
+        assert!(!deck.needs_followup());
+        assert_eq!(deck.next_deadline(now), Some(now + MISS_TIME));
+    }
+
+    #[test]
     fn dismissing_approval_hides_while_in_incoming_then_new_request_shows() {
         let mut deck = Deck::default();
         let now = base();
@@ -2259,6 +2391,39 @@ mod tests {
         );
         assert!(deck.current().is_none());
         assert!(!deck.covers(BROWSER));
+    }
+
+    #[test]
+    fn dismissing_a_result_gives_the_next_one_a_lifetime() {
+        let mut deck = Deck::default();
+        let now = base();
+        init(&mut deck, now);
+        let done = |id: &str, at| {
+            history(
+                id,
+                TransferKind::QuickReceive,
+                "Pixel 9",
+                1,
+                10,
+                true,
+                false,
+                at,
+                vec![],
+            )
+        };
+        let snap = stats(vec![], vec![done("rx-2", 20), done("rx-1", 10)]);
+        deck.sync(&[], &snap, now);
+        assert!(!deck.needs_followup());
+        let first = deck.current().unwrap().0.subject().to_string();
+        deck.dismiss(&first);
+        assert!(deck.current().is_some());
+        assert!(deck.needs_followup());
+        deck.sync(&[], &snap, now + Duration::from_secs(1));
+        assert!(!deck.needs_followup());
+        assert_eq!(
+            deck.next_deadline(now + Duration::from_secs(1)),
+            Some(now + Duration::from_secs(1) + RESULT_LIFETIME)
+        );
     }
 
     #[test]

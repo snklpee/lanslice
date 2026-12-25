@@ -95,7 +95,7 @@ A small non-focusable overlay card in the top-right corner, below the menu bar, 
 - **Received:** who, what, and size with `Show in Finder`, which selects the saved files. Hides after 15 s unless the pointer is over it. **Failed** uses the same timeout; declined or cancelled transfers show nothing.
 - Browser uploads (one transfer per file) are grouped into one card. Sender and file names are sanitized (control/bidi characters removed, lengths capped) as in notifications.
 
-The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.2`); the UI still shows no version chip.
+The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.8`); the UI still shows no version chip.
 
 ## 4. Settings sheet
 
@@ -128,6 +128,8 @@ Centred modal sheet (600 wide, max-height window − 64, scrolling body, fixed h
 
 - Toggle `Keep running when closed` (`toggle-run-in-background`, default on) — `Closing the window leaves Lanslice in the menu bar, still receiving files.`
 - Toggle `Start at login` (`toggle-start-at-login`, off by default; the OS login item is the only source of truth) — `Open Lanslice in the menu bar at login, without a window.` When the login item requires approval, show `Allow Lanslice in System Settings → Login Items` with secondary `Open Login Items` (`open-login-settings`, tooltip `Open Login Items in System Settings`). When the app is not in Applications, show `Move Lanslice to the Applications folder to start at login.` Errors appear inline.
+- Toggle `Show in the Share menu` (`toggle-share-menu`, macOS app bundle only, off by default; the OS is the only source of truth) — `Right-click a file in Finder, then Share, to send it with Lanslice.`
+- Toggle `Offer a Control Center tile` (`toggle-control-tile`, macOS 26+ app bundle only, on by default; the OS is the only source of truth) — `Add it yourself in Control Center: Edit Controls, then search for Lanslice.`
 - Toggle `Notifications` (`toggle-notifications`, default on) — `When someone sends you a file.` When macOS notification permission is denied, show `Notifications are turned off for Lanslice in System Settings.` with secondary `Open Notifications` (`open-notification-settings`, tooltip `Open Notifications in System Settings`). When unavailable, show `Notifications need the installed Lanslice app.`
 - Toggle `Keep Mac awake while plugged in` (`toggle-keep-awake`, default off, macOS only) — `Stops idle sleep so nearby devices can find this Mac. The display can still turn off.`
 - Footer helper (`background-footer`): `A sleeping Mac, or one with its lid closed, is not visible to other devices.`
@@ -153,7 +155,7 @@ Centred card 560 wide with scrim. First launch shows it when `GuiSettings.onboar
 
 ## 6. Activity tab
 
-Analytics for the in-memory session since app launch or last reset. Stats come from real transfer events; the UI polls about every 350 ms, the chart aggregates into aligned 1-second buckets (newest 60), and history keeps the newest 50 rows. Nothing is persisted across launches.
+Analytics for the in-memory session since app launch or last reset. Stats come from real transfer events; the UI updates on change and does not poll while idle, the chart aggregates into aligned 1-second buckets (newest 60), and history keeps the newest 50 rows. Nothing is persisted across launches.
 
 - **Empty state (no completed/active transfer and no samples):** centred card `No activity yet`; body `Send files or start a share link to see live stats here.`; `Reset stats` disabled.
 - **Toolbar:** muted `This session`; right danger button `Reset stats`. First click changes it in place to `Confirm reset`; second click clears stats, history, chart, peak, and timing. Four seconds, `Esc`, or leaving the tab cancels the confirm. Reset does not cancel active transfers; measurement restarts from zero.

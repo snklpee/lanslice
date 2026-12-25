@@ -20,11 +20,11 @@ bash gui/scripts/bundle-macos.sh
 
 The bundle is written to `dist/Lanslice.app`; pass `--debug` for an unoptimized
 debug build or `--no-open` to only build it. Versions follow SemVer
-(`0.2.0-alpha.2` in `gui/Cargo.toml`). The bundle script derives numeric
+(`0.2.0-alpha.8` in `gui/Cargo.toml`). The bundle script derives numeric
 Info.plist values from the full version: `CFBundleShortVersionString` `0.2.0`,
 `CFBundleVersion` `0.2.0a1` (alpha.N → aN, beta.N → bN, rc.N → fcN), and
 `LansliceVersion` holds the full string. `package-macos.sh` names the DMG with
-the full version, e.g. `dist/Lanslice-0.2.0-alpha.2-arm64.dmg`. For quick development runs,
+the full version, e.g. `dist/Lanslice-0.2.0-alpha.8-arm64.dmg`. For quick development runs,
 `cargo run -p lanslice-gui` works, but a raw binary is unoptimized and macOS
 shows the generic `exec` icon/name in Cmd+Tab and the Dock. Dependency crates
 are optimized even in the dev profile so Quick Share crypto is not painfully
@@ -117,8 +117,9 @@ and phone must be on the same network; macOS asks for notification and local
 network permission; and because builds are ad-hoc signed, macOS may ask for
 those permissions again after an update.
 
-To upgrade: quit the running app from the menu bar (**Quit Lanslice**), then
-drag the new app from the DMG into **Applications**, replacing the old one.
+To upgrade: open the new DMG and double-click **Lanslice**. Confirm the update;
+the running copy quits and the new one opens. If the version installed is newer
+or the same, the dialog offers to open it or reinstall instead. No network is used.
 
 ### Send files
 
@@ -239,9 +240,10 @@ opens **Share link** directly. Tabs:
 - **Background:** **Keep running when closed** (`toggle-run-in-background`,
   closes the window while keeping Lanslice running), **Start at login**
   (`toggle-start-at-login`, OS login item), **Show in the Share menu**
-  (`toggle-share-menu`, macOS app bundle only), **Notifications**
-  (`toggle-notifications`), and **Keep Mac awake while plugged in**
-  (`toggle-keep-awake`, macOS only).
+  (`toggle-share-menu`, macOS app bundle only), **Offer a Control Center tile**
+  (`toggle-control-tile`, macOS 26+ app bundle only, on by default; add the tile
+  yourself in Control Center), **Notifications** (`toggle-notifications`), and
+  **Keep Mac awake while plugged in** (`toggle-keep-awake`, macOS only).
 - **Advanced:** browser/QR share-link server limits: **Port** (blank = random
   free port; placeholder `Auto`) and **Upload limit per file** (blank =
   unlimited; placeholder `Unlimited`), with tooltips and the blank-field
@@ -402,7 +404,8 @@ plans are in [`../ROADMAP.md`](../ROADMAP.md).
 - Headless snapshots render deterministic scenes in memory and do not exercise
   a real window, native file/folder dialogs, drag-and-drop from Finder, or live
   network activity.
-- `bash gui/scripts/package-macos.sh` builds a drag-to-Applications DMG.
+- `bash gui/scripts/package-macos.sh` builds an install-and-update DMG: open it
+  and double-click **Lanslice** to install or update the copy in Applications.
   The app is ad-hoc signed. Downloaded builds may be blocked by Gatekeeper, and
   macOS may ask for notification and local network permission again after an
   update.

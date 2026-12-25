@@ -2,7 +2,18 @@
 
 ## Current outcome
 
-- Version `0.2.0-alpha.2` adds a macOS Share menu entry, a Quick Share switch in
+- Version `0.2.0-alpha.8` hardens saved settings across updates
+  ([decision 0007](decisions/0007-settings-across-versions.md)).
+- Version `0.2.0-alpha.7` updates itself when opened from its DMG
+  ([decision 0006](decisions/0006-update-from-dmg.md)) and makes the Settings
+  switch really hide the Control Center tile.
+- Version `0.2.0-alpha.6` sized the tile symbol so it stays centred.
+- Version `0.2.0-alpha.5` drew the tile with a one-colour Quick Share mark.
+- Version `0.2.0-alpha.4` added an optional Control Center tile
+  ([decision 0005](decisions/0005-control-center-tile.md)).
+- Version `0.2.0-alpha.3` made the idle desktop app event-driven: about a tenth
+  of the CPU time and energy, same memory when fresh ([decision 0004](decisions/0004-event-driven-idle.md)).
+- Version `0.2.0-alpha.2` added a macOS Share menu entry, a Quick Share switch in
   the header, a smaller Settings button and the system's window buttons.
 - Since `0.2.0-alpha.1`: desktop background mode (menu bar icon, notifications
   with Accept/Decline and PIN, start at login, AC-only keep awake, Dock icon
@@ -16,6 +27,27 @@
   and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
+
+2026-12-26, alpha.8: all checks; the installed alpha.7 updated from an alpha.8 DMG
+under a test ID kept every setting (all changed from their defaults), and a change
+made just before quitting was saved. A stand-in app's login item stayed enabled
+when a different ad-hoc build replaced it.
+
+2026-12-26, alpha.7: all checks; live update from a DMG with a test app under its
+own ID (old copy closed, swapped, reopened, DMG ejected; unwritable folder left
+the old version in place); saved tile choice lists and unlists the extension.
+Not verified: pressing Cancel in the update prompt (simulated input does not
+reach it), and whether macOS asks for App Management in the real /Applications.
+
+2026-12-25, alpha.4: all checks; ad-hoc tile added and pressed by the user with
+a stand-in app; the release build under a test ID answered simulated tile
+requests (off, on, cold start without a window, Read-only refusal, quit).
+Not yet seen together: the real tile driving the installed app.
+
+2026-12-25 on macOS 27.3 (arm64), branch `feat/idle-and-control-center`:
+format, clippy, all tests, `verify.sh`, independent review with fixes, the
+side-by-side measurements in decision 0004, and live loopback receives (card
+timing, trusted auto-accept, identical file).
 
 2026-12-22 on macOS 27.3 (arm64), before the merge to `main`:
 
@@ -35,6 +67,11 @@
 
 ## Known gaps
 
+- For alpha.3, not exercised: a phone finding the Mac after it was idle for
+  minutes (announcements are now 30 s apart), and a real Wi-Fi change reaching
+  the new network watcher.
+- The release workflow has not been checked for an Xcode with a macOS 26 SDK;
+  without one its DMG has no Control Center tile (the script only warns).
 - Receiving from and sending to a physical Android phone works; not exercised: a
   real logout/login or reboot, real
   sleep/wake and Wi-Fi changes, and upgrade over an earlier installed build.
@@ -59,6 +96,7 @@
 
 ## Next action
 
+- User installs alpha.4, adds the tile and tests it against the real app.
 - Speed work is paused at the user's request. To resume: repeat a phone transfer
   with the Mac on Ethernet to see whether the router to
   Mac Wi-Fi leg causes the loss. Then decide on parallel browser uploads.

@@ -670,7 +670,7 @@ fn quick_share_transfer_running(s: &State) -> bool {
             .any(|a| matches!(a.kind, TransferKind::QuickSend | TransferKind::QuickReceive))
 }
 
-fn header_switch_disabled_reason(s: &State) -> Option<&'static str> {
+pub(crate) fn header_switch_disabled_reason(s: &State) -> Option<&'static str> {
     if s.read_only {
         Some("Off while Read-only is on")
     } else if s.sharing.is_some() {

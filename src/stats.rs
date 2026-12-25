@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tokio::sync::watch;
 
 const HISTORY_CAP: usize = 50;
 const SERIES_SECONDS: usize = 60;
@@ -304,6 +305,7 @@ impl Inner {
 
 pub struct Stats {
     inner: Mutex<Inner>,
+    changes_tx: watch::Sender<u64>,
 }
 
 impl Default for Stats {
@@ -314,100 +316,135 @@ impl Default for Stats {
 
 impl Stats {
     pub fn new() -> Self {
+        let (changes_tx, _) = watch::channel(0u64);
         Self {
             inner: Mutex::new(Inner::new()),
+            changes_tx,
         }
     }
 
-    pub fn snapshot(&self) -> StatsSnapshot {
+    /// A receiver that wakes whenever [`snapshot`](Self::snapshot) can report
+    /// something different because of a mutation (`begin`, progress,
+    /// `finish`/`finish_saved`/`cancel`, `reset`).
+    ///
+    /// The watched number is a wrapping change counter; it is bumped after the
+    /// state lock is released, works outside a Tokio runtime and with no
+    /// receivers. It does not tick on its own: `elapsed_secs` and `series`
+    /// advance with wall time and `current_bps`/`speed_bps`/`eta_secs` decay as
+    /// samples age, so a UI showing live rates keeps its own timer while
+    /// transfers are active.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes_tx.subscribe()
+    }
+
+    /// Lock the inner state for a caller that needs access under the lock.
+    /// Everything that changes observable state must go through [`edit`].
+    ///
+    /// [`edit`]: Self::edit
+    fn with_inner<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        inner.advance_buckets(now);
+        f(&mut inner)
+    }
 
-        let elapsed_secs = now.saturating_duration_since(inner.start).as_secs_f64();
-        let active_secs = inner.active_accum.as_secs_f64();
+    /// Run a mutation under the lock, then release the lock and bump the
+    /// change counter. All mutators use this so no write can go unnoticed.
+    fn edit<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+        let out = self.with_inner(f);
+        self.changes_tx.send_modify(|n| *n = n.wrapping_add(1));
+        out
+    }
 
-        let directions = TransferKind::ALL
-            .iter()
-            .map(|&kind| {
-                let counts = inner.directions[kind.index()];
-                DirectionStats {
-                    kind,
-                    files: counts.files,
-                    bytes: counts.bytes,
-                }
-            })
-            .collect();
+    pub fn snapshot(&self) -> StatsSnapshot {
+        // A read API: it lazily advances the time-based buckets while holding
+        // the lock, but must not bump the change counter (polling stays idle).
+        self.with_inner(|inner| {
+            let now = Instant::now();
+            inner.advance_buckets(now);
 
-        let mut current_bps = 0.0;
-        let active: Vec<ActiveTransferView> = inner
-            .active
-            .iter()
-            .map(|a| {
-                let speed_bps = a.speed_at(now);
-                current_bps += speed_bps;
-                let elapsed = now.saturating_duration_since(a.began).as_secs_f64();
-                let (eta_secs, percent) = match a.total_bytes {
-                    Some(total) => {
-                        let percent = if total > 0 {
-                            Some((a.done_bytes as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
-                        } else {
-                            Some(100.0)
-                        };
-                        let eta = if speed_bps > 0.0 {
-                            Some(total.saturating_sub(a.done_bytes) as f64 / speed_bps)
-                        } else {
-                            None
-                        };
-                        (eta, percent)
+            let elapsed_secs = now.saturating_duration_since(inner.start).as_secs_f64();
+            let active_secs = inner.active_accum.as_secs_f64();
+
+            let directions = TransferKind::ALL
+                .iter()
+                .map(|&kind| {
+                    let counts = inner.directions[kind.index()];
+                    DirectionStats {
+                        kind,
+                        files: counts.files,
+                        bytes: counts.bytes,
                     }
-                    None => (None, None),
-                };
-                ActiveTransferView {
-                    id: a.id.clone(),
-                    kind: a.kind,
-                    name: a.name.clone(),
-                    files: a.files,
-                    done_bytes: a.done_bytes,
-                    total_bytes: a.total_bytes,
-                    speed_bps,
-                    eta_secs,
-                    percent,
-                    elapsed_secs: elapsed,
-                }
-            })
-            .collect();
+                })
+                .collect();
 
-        let history = inner.history.iter().cloned().collect();
-        let series = inner.buckets.iter().map(|&b| b as f64).collect();
+            let mut current_bps = 0.0;
+            let active: Vec<ActiveTransferView> = inner
+                .active
+                .iter()
+                .map(|a| {
+                    let speed_bps = a.speed_at(now);
+                    current_bps += speed_bps;
+                    let elapsed = now.saturating_duration_since(a.began).as_secs_f64();
+                    let (eta_secs, percent) = match a.total_bytes {
+                        Some(total) => {
+                            let percent = if total > 0 {
+                                Some((a.done_bytes as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
+                            } else {
+                                Some(100.0)
+                            };
+                            let eta = if speed_bps > 0.0 {
+                                Some(total.saturating_sub(a.done_bytes) as f64 / speed_bps)
+                            } else {
+                                None
+                            };
+                            (eta, percent)
+                        }
+                        None => (None, None),
+                    };
+                    ActiveTransferView {
+                        id: a.id.clone(),
+                        kind: a.kind,
+                        name: a.name.clone(),
+                        files: a.files,
+                        done_bytes: a.done_bytes,
+                        total_bytes: a.total_bytes,
+                        speed_bps,
+                        eta_secs,
+                        percent,
+                        elapsed_secs: elapsed,
+                    }
+                })
+                .collect();
 
-        StatsSnapshot {
-            elapsed_secs,
-            total_files: inner.total_files,
-            total_bytes: inner.total_bytes,
-            files_per_sec: if active_secs > 0.0 {
-                inner.total_files as f64 / active_secs
-            } else {
-                0.0
-            },
-            current_bps,
-            average_bps: if active_secs > 0.0 {
-                inner.total_bytes as f64 / active_secs
-            } else {
-                0.0
-            },
-            peak_bps: inner.peak_bucket as f64,
-            directions,
-            active,
-            history,
-            series,
-        }
+            let history = inner.history.iter().cloned().collect();
+            let series = inner.buckets.iter().map(|&b| b as f64).collect();
+
+            StatsSnapshot {
+                elapsed_secs,
+                total_files: inner.total_files,
+                total_bytes: inner.total_bytes,
+                files_per_sec: if active_secs > 0.0 {
+                    inner.total_files as f64 / active_secs
+                } else {
+                    0.0
+                },
+                current_bps,
+                average_bps: if active_secs > 0.0 {
+                    inner.total_bytes as f64 / active_secs
+                } else {
+                    0.0
+                },
+                peak_bps: inner.peak_bucket as f64,
+                directions,
+                active,
+                history,
+                series,
+            }
+        })
     }
 
     pub fn reset(&self) {
         let now = Instant::now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.reset(now);
+        self.edit(|inner| inner.reset(now));
     }
 
     pub fn begin(
@@ -421,23 +458,24 @@ impl Stats {
         let id = id.into();
         let name = name.into();
         let now = Instant::now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let transfer = ActiveTransfer {
-            id: id.clone(),
-            kind,
-            name,
-            files,
-            done_bytes: 0,
-            total_bytes,
-            began: now,
-            baseline_bytes: 0,
-            samples: VecDeque::new(),
-        };
-        if let Some(existing) = inner.active.iter_mut().find(|a| a.id == id) {
-            *existing = transfer;
-        } else {
-            inner.active.push(transfer);
-        }
+        self.edit(|inner| {
+            let transfer = ActiveTransfer {
+                id: id.clone(),
+                kind,
+                name,
+                files,
+                done_bytes: 0,
+                total_bytes,
+                began: now,
+                baseline_bytes: 0,
+                samples: VecDeque::new(),
+            };
+            if let Some(existing) = inner.active.iter_mut().find(|a| a.id == id) {
+                *existing = transfer;
+            } else {
+                inner.active.push(transfer);
+            }
+        });
     }
 
     pub fn add_bytes(&self, id: &str, delta: u64) {
@@ -445,33 +483,35 @@ impl Stats {
             return;
         }
         let now = Instant::now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
-            return;
-        };
-        inner.record_bucket_bytes(now, delta);
-        inner.touch_active(now);
-        let active = &mut inner.active[idx];
-        active.done_bytes = active.done_bytes.saturating_add(delta);
-        active.record_sample(now);
+        self.edit(|inner| {
+            let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+                return;
+            };
+            inner.record_bucket_bytes(now, delta);
+            inner.touch_active(now);
+            let active = &mut inner.active[idx];
+            active.done_bytes = active.done_bytes.saturating_add(delta);
+            active.record_sample(now);
+        });
     }
 
     pub fn set_done(&self, id: &str, done_bytes: u64) {
         let now = Instant::now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
-            return;
-        };
-        let old = inner.active[idx].done_bytes;
-        if done_bytes <= old {
-            return;
-        }
-        let delta = done_bytes - old;
-        inner.record_bucket_bytes(now, delta);
-        inner.touch_active(now);
-        let active = &mut inner.active[idx];
-        active.done_bytes = done_bytes;
-        active.record_sample(now);
+        self.edit(|inner| {
+            let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+                return;
+            };
+            let old = inner.active[idx].done_bytes;
+            if done_bytes <= old {
+                return;
+            }
+            let delta = done_bytes - old;
+            inner.record_bucket_bytes(now, delta);
+            inner.touch_active(now);
+            let active = &mut inner.active[idx];
+            active.done_bytes = done_bytes;
+            active.record_sample(now);
+        });
     }
 
     pub fn finish(&self, id: &str, ok: bool) {
@@ -493,51 +533,52 @@ impl Stats {
     fn finish_with(&self, id: &str, ok: bool, cancelled: bool, paths: Vec<PathBuf>) {
         let paths = if ok { paths } else { Vec::new() };
         let now = Instant::now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
-            return;
-        };
-        let transfer = inner.active.remove(idx);
-        let duration_secs = now.saturating_duration_since(transfer.began).as_secs_f64();
-        let speed_denom = if duration_secs > 0.0 {
-            duration_secs
-        } else {
-            f64::EPSILON
-        };
-        let speed_bps = if transfer.done_bytes > 0 {
-            transfer.done_bytes as f64 / speed_denom
-        } else {
-            0.0
-        };
-        inner.close_active_gap(now);
-        let bytes = transfer.done_bytes.saturating_sub(transfer.baseline_bytes);
-        if ok {
-            inner.total_files = inner.total_files.saturating_add(transfer.files);
-            inner.total_bytes = inner.total_bytes.saturating_add(bytes);
-            let direction = &mut inner.directions[transfer.kind.index()];
-            direction.files = direction.files.saturating_add(transfer.files);
-            direction.bytes = direction.bytes.saturating_add(bytes);
-        }
-        let finished_unix_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        inner.history.push_front(HistoryEntryView {
-            id: transfer.id,
-            kind: transfer.kind,
-            name: transfer.name,
-            files: transfer.files,
-            bytes,
-            duration_secs,
-            speed_bps,
-            ok,
-            cancelled: cancelled && !ok,
-            finished_unix_ms,
-            paths,
+        self.edit(|inner| {
+            let Some(idx) = inner.active.iter().position(|a| a.id == id) else {
+                return;
+            };
+            let transfer = inner.active.remove(idx);
+            let duration_secs = now.saturating_duration_since(transfer.began).as_secs_f64();
+            let speed_denom = if duration_secs > 0.0 {
+                duration_secs
+            } else {
+                f64::EPSILON
+            };
+            let speed_bps = if transfer.done_bytes > 0 {
+                transfer.done_bytes as f64 / speed_denom
+            } else {
+                0.0
+            };
+            inner.close_active_gap(now);
+            let bytes = transfer.done_bytes.saturating_sub(transfer.baseline_bytes);
+            if ok {
+                inner.total_files = inner.total_files.saturating_add(transfer.files);
+                inner.total_bytes = inner.total_bytes.saturating_add(bytes);
+                let direction = &mut inner.directions[transfer.kind.index()];
+                direction.files = direction.files.saturating_add(transfer.files);
+                direction.bytes = direction.bytes.saturating_add(bytes);
+            }
+            let finished_unix_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            inner.history.push_front(HistoryEntryView {
+                id: transfer.id,
+                kind: transfer.kind,
+                name: transfer.name,
+                files: transfer.files,
+                bytes,
+                duration_secs,
+                speed_bps,
+                ok,
+                cancelled: cancelled && !ok,
+                finished_unix_ms,
+                paths,
+            });
+            while inner.history.len() > HISTORY_CAP {
+                inner.history.pop_back();
+            }
         });
-        while inner.history.len() > HISTORY_CAP {
-            inner.history.pop_back();
-        }
     }
 }
 
@@ -867,14 +908,14 @@ mod tests {
         stats.set_done("s", 10);
         std::thread::sleep(Duration::from_millis(3));
         stats.set_done("s", 20);
-        let mut inner = stats.inner.lock().unwrap();
-        let old = Duration::from_secs(10);
-        for a in &mut inner.active {
-            for (t, _) in &mut a.samples {
-                *t = t.checked_sub(old).unwrap_or(*t);
+        stats.edit(|inner| {
+            let old = Duration::from_secs(10);
+            for a in &mut inner.active {
+                for (t, _) in &mut a.samples {
+                    *t = t.checked_sub(old).unwrap_or(*t);
+                }
             }
-        }
-        drop(inner);
+        });
         let snap = stats.snapshot();
         assert_eq!(snap.current_bps, 0.0);
         assert!(snap.active[0].speed_bps == 0.0);
@@ -974,5 +1015,71 @@ mod tests {
         assert_eq!(done.total_files, 1);
         assert_eq!(done.total_bytes, 6);
         assert_eq!(done.history[0].bytes, 6);
+    }
+
+    fn assert_bumped(changes: &mut tokio::sync::watch::Receiver<u64>, last: &mut u64, what: &str) {
+        assert!(changes.has_changed().unwrap(), "{what} should bump changes");
+        let now = *changes.borrow_and_update();
+        assert!(now > *last, "{what}: {now} should exceed {}", *last);
+        *last = now;
+    }
+
+    fn assert_not_bumped(changes: &mut tokio::sync::watch::Receiver<u64>, last: u64, what: &str) {
+        assert!(
+            !changes.has_changed().unwrap(),
+            "{what} should not bump changes"
+        );
+        assert_eq!(*changes.borrow(), last);
+    }
+
+    #[test]
+    fn changes_bump_on_every_mutation_and_not_on_reads() {
+        // These tests run outside a Tokio runtime.
+        let stats = Stats::new();
+        let mut changes = stats.changes();
+        let mut last = *changes.borrow_and_update();
+
+        let _ = stats.snapshot();
+        let _ = stats.changes();
+        assert_not_bumped(&mut changes, last, "snapshot/changes");
+
+        stats.begin("t", TransferKind::BrowserUpload, "a", 1, Some(10));
+        assert_bumped(&mut changes, &mut last, "begin");
+        stats.add_bytes("t", 4);
+        assert_bumped(&mut changes, &mut last, "add_bytes");
+        stats.set_done("t", 9);
+        assert_bumped(&mut changes, &mut last, "set_done");
+        stats.finish_saved("t", vec![PathBuf::from("/private/a")]);
+        assert_bumped(&mut changes, &mut last, "finish_saved");
+
+        stats.begin("u", TransferKind::QuickSend, "b", 1, Some(5));
+        assert_bumped(&mut changes, &mut last, "begin");
+        stats.cancel("u");
+        assert_bumped(&mut changes, &mut last, "cancel");
+
+        stats.begin("v", TransferKind::BrowserDownload, "c", 1, None);
+        assert_bumped(&mut changes, &mut last, "begin");
+        stats.finish("v", false);
+        assert_bumped(&mut changes, &mut last, "finish");
+
+        stats.reset();
+        assert_bumped(&mut changes, &mut last, "reset");
+
+        let _ = stats.snapshot();
+        assert_not_bumped(&mut changes, last, "snapshot");
+    }
+
+    #[test]
+    fn changes_work_without_receivers_and_report_latest_count() {
+        let stats = Stats::new();
+        stats.begin("t", TransferKind::QuickSend, "Pixel", 1, Some(10));
+        stats.add_bytes("t", 10);
+        stats.finish("t", true);
+
+        let mut changes = stats.changes();
+        let mut last = *changes.borrow_and_update();
+        assert_eq!(last, 3);
+        stats.begin("later", TransferKind::QuickSend, "Pixel", 1, Some(1));
+        assert_bumped(&mut changes, &mut last, "mutation after subscribe");
     }
 }

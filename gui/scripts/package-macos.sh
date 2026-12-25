@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Package dist/Lanslice.app as a compressed drag-to-Applications DMG.
+# Package dist/Lanslice.app as a DMG that installs or updates when double-clicked.
 # Usage: bash gui/scripts/package-macos.sh [--skip-build]
 #
 # By default this builds a release bundle through bundle-macos.sh (without
-# opening it), then stages only Lanslice.app plus an /Applications symlink,
-# verifies the signature and image, and writes
-# dist/Lanslice-<full-semver>-<arch>.dmg (for example
-# dist/Lanslice-0.2.0-alpha.2-arm64.dmg), reading LansliceVersion from
+# opening it), then stages only Lanslice.app, verifies the signature and image,
+# and writes dist/Lanslice-<full-semver>-<arch>.dmg (for example
+# dist/Lanslice-0.2.0-alpha.8-arm64.dmg), reading LansliceVersion from
 # Info.plist. --skip-build reuses an existing dist/Lanslice.app as-is.
 set -euo pipefail
 
@@ -53,16 +52,16 @@ DMG="dist/Lanslice-${VERSION}-${ARCH}.dmg"
 echo "Verifying $APP signature…"
 codesign --verify --deep --strict "$APP"
 
-# Stage only what Finder needs for drag-to-Applications; hdiutil copies this
-# directory into the image, so no other dist/ artifacts end up inside.
+# Stage only what Finder needs: the app itself. Double-clicking it offers to
+# install or update the copy in Applications. hdiutil copies this directory
+# into the image, so no other dist/ artifacts end up inside.
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/lanslice-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Lanslice.app"
 codesign --verify --deep --strict "$STAGE/Lanslice.app"
-ln -s /Applications "$STAGE/Applications"
 
-if [[ ! -L "$STAGE/Applications" || "$(readlink "$STAGE/Applications")" != "/Applications" ]]; then
-  echo "failed to stage Applications symlink" >&2
+if [[ "$(ls -A "$STAGE")" != "Lanslice.app" ]]; then
+  echo "unexpected contents in staged DMG folder" >&2
   exit 1
 fi
 
