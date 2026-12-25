@@ -9,7 +9,7 @@ Share** sheet, so they can push files straight in without opening a browser.
 
 No cloud. No account. No app on the phone. Nothing leaves your local network.
 
-> Status: pre-release, `0.2.0-alpha.7` (SemVer: patch fixes, minor compatible
+> Status: pre-release, `0.2.0-alpha.8` (SemVer: patch fixes, minor compatible
 > features; pre-releases use `-alpha.N`, `-beta.N`, `-rc.N`).
 > The browser path is built and tested on macOS.
 > The Quick Share engine is integrated and its discovery has been verified on this
@@ -62,7 +62,7 @@ To make the DMG from this checkout with Rust, Xcode command line tools and
 `protoc` installed, run `bash gui/scripts/package-macos.sh`. Find it in `dist/`.
 The app is ad-hoc signed. Gatekeeper may block downloaded copies because
 these builds are not notarized. Prerelease DMGs include the full version in their
-name, for example `Lanslice-0.2.0-alpha.7-arm64.dmg`. See the
+name, for example `Lanslice-0.2.0-alpha.8-arm64.dmg`. See the
 [packaging guide](gui/PACKAGING.md).
 
 ### Windows and Linux

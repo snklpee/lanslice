@@ -5,7 +5,7 @@
 # By default this builds a release bundle through bundle-macos.sh (without
 # opening it), then stages only Lanslice.app, verifies the signature and image,
 # and writes dist/Lanslice-<full-semver>-<arch>.dmg (for example
-# dist/Lanslice-0.2.0-alpha.7-arm64.dmg), reading LansliceVersion from
+# dist/Lanslice-0.2.0-alpha.8-arm64.dmg), reading LansliceVersion from
 # Info.plist. --skip-build reuses an existing dist/Lanslice.app as-is.
 set -euo pipefail
 

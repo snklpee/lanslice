@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "lanslice"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "lanslice-gui"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "block2",
  "lanslice",

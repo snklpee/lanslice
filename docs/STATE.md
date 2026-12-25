@@ -2,6 +2,8 @@
 
 ## Current outcome
 
+- Version `0.2.0-alpha.8` hardens saved settings across updates
+  ([decision 0007](decisions/0007-settings-across-versions.md)).
 - Version `0.2.0-alpha.7` updates itself when opened from its DMG
   ([decision 0006](decisions/0006-update-from-dmg.md)) and makes the Settings
   switch really hide the Control Center tile.
@@ -25,6 +27,11 @@
   and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
+
+2026-12-26, alpha.8: all checks; the installed alpha.7 updated from an alpha.8 DMG
+under a test ID kept every setting (all changed from their defaults), and a change
+made just before quitting was saved. A stand-in app's login item stayed enabled
+when a different ad-hoc build replaced it.
 
 2026-12-26, alpha.7: all checks; live update from a DMG with a test app under its
 own ID (old copy closed, swapped, reopened, DMG ejected; unwritable folder left

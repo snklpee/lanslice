@@ -726,14 +726,22 @@ fn has_modal(s: &State) -> bool {
 // Actions called from view handlers
 // ---------------------------------------------------------------------------
 
+fn save_settings(s: &mut State) {
+    s.dirty = false;
+    if cfg!(test) || rune::is_headless() {
+        return;
+    }
+    if let Err(e) = s.current_settings().save() {
+        s.banner = Some(Banner::error(e));
+    }
+}
+
 pub fn start_share(s: &mut State, _tx: &mut Tx) {
     if s.busy != Busy::Idle || s.sharing.is_some() {
         return;
     }
     let settings = s.current_settings();
-    if !rune::is_headless() {
-        settings.save();
-    }
+    save_settings(s);
     if let Err(e) = settings.ensure_folder() {
         s.banner = Some(Banner::error(e));
         return;
@@ -2695,10 +2703,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     }
 
     if s.dirty {
-        s.dirty = false;
-        if !rune::is_headless() {
-            s.current_settings().save();
-        }
+        save_settings(s);
     }
 
     // Match native menus/dialogs/window chrome to the selected appearance
@@ -3489,7 +3494,13 @@ fn main() {
         .on_reopen(reopened)
         .on_power(power_changed)
         .on_visibility(window_visibility)
-        .on_quit(|_s, _tx| control_tile::clear());
+        .on_quit(|s, _tx| {
+            // A change made just before quitting, such as for an update.
+            if s.dirty {
+                save_settings(s);
+            }
+            control_tile::clear();
+        });
     let handle = app.handle();
     let initial_state = State::default();
     let actions = handle.clone();

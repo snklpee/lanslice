@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.7","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.8","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -234,6 +234,9 @@ definitions):
   (`~/Library/Application Support/lanslice/gui-settings.json` on macOS,
   `$XDG_CONFIG_HOME/lanslice/gui-settings.json` on Linux,
   `%APPDATA%\lanslice\gui-settings.json` on Windows). Appearance updates immediately. Receive changes apply when Settings closes.
+  Settings carry over between versions: a value that cannot be read falls back to
+  its own default with a warning and a backup of the file, settings written by a
+  newer version are kept, and changes are saved before quitting.
   Link changes apply the next time sharing starts. The folder shortcut opens Share link directly.
 - **Onboarding**: first-run four-step guided overlay when persisted
   `GuiSettings.onboarded` is `false` (default `false`); step 2 can choose the
