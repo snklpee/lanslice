@@ -51,6 +51,16 @@ const POLL_HIDDEN_MS: u64 = 1000;
 /// While the card shows progress or a result about to time out.
 const POLL_CARD_MS: u64 = 250;
 const NETWORK_CHECK: Duration = Duration::from_secs(5);
+/// Idle keep-alive tick while receiving is on.
+const SAFETY_TICK: Duration = Duration::from_secs(60);
+/// Folder listing refresh interval while a link share is visible.
+const FOLDER_REFRESH: Duration = Duration::from_millis(800);
+/// Keep refreshing decaying values/snapshots this long after a transfer ends.
+/// The speed chart has one bar per second.
+const CHART_REFRESH: Duration = Duration::from_secs(1);
+const SETTLE_DURATION: Duration = Duration::from_secs(5);
+/// Release memory this long after the last transfer ends.
+const RELIEVE_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -220,6 +230,8 @@ pub struct State {
     pub banner: Option<Banner>,
     pub copy_status: Option<String>,
 
+    /// The window is on screen and uncovered (not hidden, minimized or covered).
+    pub window_shown: bool,
     // Private internals
     backend: Option<Backend>,
     cache: Option<ImageCache>,
@@ -250,8 +262,26 @@ pub struct State {
     card_shown: Option<(card::Content, usize)>,
     card_palettes: Option<(theme::Palette, theme::Palette)>,
     keep_awake_hold: platform::KeepAwake,
+    keep_awake_applied: Option<bool>,
     networks: Option<Vec<String>>,
     network_checked: Instant,
+    network_watch: bool,
+    last_safety_tick: Instant,
+    notifications_applied: bool,
+    /// Local state changed where snapshots/deck/tracker need one refresh.
+    sync_dirty: bool,
+    /// When the single poll timer is due (if one is armed).
+    wake_at: Option<Instant>,
+    /// The armed timer is a relative work cadence (not an absolute deadline).
+    wake_work: bool,
+    /// Ticks continue at the work cadence until this instant after a transfer.
+    settle_until: Option<Instant>,
+    /// Last stats sync, for scrolling the chart after a transfer.
+    chart_synced: Option<Instant>,
+    /// One memory-relief pass is due at this instant after the last transfer.
+    relieve_at: Option<Instant>,
+    /// Force the next poll to refresh snapshots, deck and tracker (visibility/power).
+    force_sync: bool,
     /// Text of the last failed-receiver banner, to clear it on recovery.
     receiver_banner: Option<String>,
 }
@@ -353,9 +383,21 @@ impl Default for State {
             card_shown: None,
             card_palettes: None,
             keep_awake_hold: platform::KeepAwake::default(),
+            keep_awake_applied: None,
             networks: None,
             network_checked: Instant::now(),
+            network_watch: true,
+            last_safety_tick: Instant::now(),
+            notifications_applied: settings.notifications,
+            sync_dirty: false,
+            wake_at: None,
+            wake_work: false,
+            settle_until: None,
+            chart_synced: None,
+            relieve_at: None,
+            force_sync: false,
             receiver_banner: None,
+            window_shown: false,
         };
         state.refresh_folder();
         state
@@ -372,7 +414,7 @@ impl State {
     }
 
     fn window_hidden(&self) -> bool {
-        self.app_handle().is_some_and(|h| !h.is_visible())
+        !self.window_shown
     }
 
     /// The first-run guide is on screen. Closing the window on it, or starting
@@ -842,6 +884,7 @@ fn window_closed(s: &mut State, tx: &mut Tx) {
         return;
     }
     if !s.run_in_background || s.tray.is_none() {
+        spawn_relieve_memory();
         tx.quit();
         return;
     }
@@ -854,6 +897,9 @@ fn window_closed(s: &mut State, tx: &mut Tx) {
     if let Some(handle) = s.app_handle() {
         handle.set_dock_icon(false);
     }
+    s.window_shown = false;
+    spawn_relieve_memory();
+    schedule_wake(s, tx, Instant::now());
 }
 
 fn reopened(s: &mut State, _visible: bool, _tx: &mut Tx) -> bool {
@@ -861,10 +907,67 @@ fn reopened(s: &mut State, _visible: bool, _tx: &mut Tx) -> bool {
     true
 }
 
-fn power_changed(s: &mut State, event: rune::PowerEvent, _tx: &mut Tx) {
-    if matches!(event, rune::PowerEvent::DidWake { user: true }) {
+fn power_changed(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
+    if let rune::PowerEvent::DidWake { user } = event {
+        let network_changed = refresh_network_cache(s);
+        if user || network_changed {
+            refresh_receiver(s);
+        }
+        if !rune::is_headless() {
+            sync_menu(s);
+            sync_tray(s);
+        }
+        // Refresh snapshots/deck and timers at once after sleep.
+        s.force_sync = true;
+        let now = Instant::now();
+        s.wake_at = Some(now);
+        tx.wake_after_key(WAKE_POLL, Duration::ZERO);
+    }
+}
+
+fn window_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
+    let became_visible = visible && !s.window_shown;
+    s.window_shown = visible;
+    if became_visible {
+        // Show nothing stale: poll at once (Rune also wakes poll on visibility).
+        s.force_sync = true;
+        s.wake_at = Some(Instant::now());
+        tx.wake_after_key(WAKE_POLL, Duration::ZERO);
+    } else if !visible && !rune::is_headless() {
+        schedule_wake(s, tx, Instant::now());
+    }
+}
+
+/// Re-read the cached IPv4 networks used by menus. Returns whether a receiver
+/// refresh is needed (a different usable network appeared).
+fn refresh_network_cache(s: &mut State) -> bool {
+    s.network_checked = Instant::now();
+    let networks = lanslice::net::current_subnet_cidrs();
+    let changed = network_needs_refresh(s.networks.as_deref(), &networks);
+    s.networks = Some(networks);
+    changed
+}
+
+/// Network watch callback lands on the UI thread through `AppHandle::update`.
+fn network_watch_triggered(s: &mut State, tx: &mut Tx) {
+    let changed = refresh_network_cache(s);
+    if changed {
         refresh_receiver(s);
     }
+    sync_menu(s);
+    if !rune::is_headless() {
+        sync_tray(s);
+    }
+    schedule_wake(s, tx, Instant::now());
+}
+
+fn spawn_relieve_memory() {
+    if cfg!(test) || rune::is_headless() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("lanslice-gui relieve".to_string())
+        .spawn(platform::relieve_memory);
 }
 
 fn refresh_receiver(s: &State) {
@@ -958,7 +1061,7 @@ fn card_action(s: &mut State, action: CardAction, tx: &mut Tx) {
         }
     }
     sync_card(s);
-    tx.wake_after_key(WAKE_POLL, Duration::from_millis(POLL_CARD_MS));
+    schedule_wake(s, tx, Instant::now());
 }
 
 /// The card can be drawn on this system, as far as is known.
@@ -1034,11 +1137,10 @@ fn sync_tray(s: &mut State) {
     }
 }
 
-/// Notifications, card, tray, keep-awake and network tracking. Runs on every poll,
-/// also while the window is closed.
-fn sync_background(s: &mut State) {
-    s.deck
-        .sync(&s.quick_state.incoming, &s.stats_snapshot, Instant::now());
+/// Notifications and card for the current snapshots. Call when snapshots
+/// changed or a tick/deadline is due, not on every unrelated frame.
+fn sync_live_ui(s: &mut State, now: Instant) {
+    s.deck.sync(&s.quick_state.incoming, &s.stats_snapshot, now);
     let mut ops = s
         .notify_tracker
         .diff(&s.quick_state.incoming, &s.stats_snapshot);
@@ -1048,8 +1150,10 @@ fn sync_background(s: &mut State) {
     let card_usable = card_usable(s);
     notify::apply(&ops, |subject| card_usable && s.deck.covers(subject));
     sync_card(s);
+}
 
-    // Ask before the first transfer, but not on top of the first-run guide.
+/// Ask before the first transfer, but not on top of the first-run guide.
+fn ask_notify_permission(s: &mut State) {
     if s.notifications && !s.notify_asked && !s.guide_showing() {
         s.notify_asked = true;
         if let Some(handle) = s.app_handle() {
@@ -1058,20 +1162,137 @@ fn sync_background(s: &mut State) {
             });
         }
     }
+}
 
-    s.keep_awake_hold
-        .set(s.keep_awake && s.quick_share && !s.read_only);
+fn receiver_on(s: &State) -> bool {
+    !rune::is_headless() && s.quick_share && !s.read_only
+}
 
-    if s.network_checked.elapsed() >= NETWORK_CHECK {
-        s.network_checked = Instant::now();
-        let networks = lanslice::net::current_subnet_cidrs();
-        if network_needs_refresh(s.networks.as_deref(), &networks) {
-            refresh_receiver(s);
-        }
-        s.networks = Some(networks);
+/// A Quick Share transfer/receive or a browser transfer is in flight.
+fn transfer_running(s: &State) -> bool {
+    s.active_transfer().is_some_and(|transfer| !transfer.done)
+        || s.quick_state
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| !transfer.done)
+        || !s.stats_snapshot.active.is_empty()
+}
+
+/// Work that still needs periodic ticks: transfers/receives, discovery,
+/// folder scans, sync-counted follow-ups, queued opened files and the short
+/// decay tail after a transfer.
+fn work_in_progress(s: &State, now: Instant) -> bool {
+    transfer_running(s)
+        || s.quick_pending.is_some()
+        || s.quick_state.discovering
+        || s.folder_scan_inflight
+        || s.deck.needs_followup()
+        || s.notify_tracker.needs_followup()
+        || s.opened_discover
+        || !s.pending_opened.is_empty()
+        || s.settle_until.is_some_and(|until| now < until)
+}
+
+/// The visible speed chart still has bars to scroll out of its 60 s window.
+fn chart_scrolling(s: &State) -> bool {
+    s.window_shown
+        && s.tab == Tab::Activity
+        && s.stats.is_some()
+        && s.stats_snapshot.series.iter().any(|&bytes| bytes > 0.0)
+}
+
+fn poll_cadence(s: &State) -> Duration {
+    if s.deck.busy() && s.card_shown.is_some() {
+        Duration::from_millis(POLL_CARD_MS)
+    } else if !s.window_shown {
+        Duration::from_millis(POLL_HIDDEN_MS)
+    } else {
+        Duration::from_millis(POLL_MS)
     }
+}
 
-    sync_tray(s);
+/// Upcoming wall-clock deadlines (not work cadence).
+fn earliest_deadline(s: &State, now: Instant) -> Option<Instant> {
+    let mut earliest: Option<Instant> = None;
+    let mut consider = |at: Instant| {
+        earliest = Some(earliest.map_or(at, |current: Instant| current.min(at)));
+    };
+    for at in [
+        s.notice_until,
+        s.copy_until,
+        s.reset_until,
+        s.relieve_at,
+        s.deck.next_deadline(now),
+        s.notify_tracker.next_deadline(now),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        consider(at);
+    }
+    if s.sharing.is_some() && !s.frozen_listing && s.window_shown && !s.folder_scan_inflight {
+        consider(s.last_folder_scan.unwrap_or(now) + FOLDER_REFRESH);
+    }
+    if chart_scrolling(s) {
+        consider(s.chart_synced.unwrap_or(now) + CHART_REFRESH);
+    }
+    // The menu shows the current network, so a visible window needs it too.
+    if !s.network_watch && (receiver_on(s) || s.window_shown) {
+        consider(s.network_checked + NETWORK_CHECK);
+    }
+    if receiver_on(s) {
+        consider(s.last_safety_tick + SAFETY_TICK);
+    }
+    earliest
+}
+
+/// Whether a state or card deadline is due now (requires a sync tick).
+fn deadline_due(s: &State, now: Instant) -> bool {
+    s.notice_until.is_some_and(|until| now >= until)
+        || s.copy_until.is_some_and(|until| now >= until)
+        || s.reset_until.is_some_and(|until| now >= until)
+        || s.deck
+            .next_deadline(now)
+            .is_some_and(|deadline| now >= deadline)
+        || s.notify_tracker
+            .next_deadline(now)
+            .is_some_and(|deadline| now >= deadline)
+        || (chart_scrolling(s) && s.chart_synced.is_none_or(|at| now >= at + CHART_REFRESH))
+}
+
+/// The single WAKE_POLL interval: work cadence, else the earliest pending
+/// deadline, else a slow safety tick while receiving is on, else no timer.
+fn next_wake(s: &State, now: Instant) -> Option<Duration> {
+    if work_in_progress(s, now) {
+        return Some(poll_cadence(s));
+    }
+    earliest_deadline(s, now).map(|deadline| deadline.saturating_duration_since(now))
+}
+
+fn schedule_wake(s: &mut State, tx: &mut Tx, now: Instant) {
+    if work_in_progress(s, now) {
+        let duration = poll_cadence(s);
+        let target = now + duration;
+        // An unrelated frame poll must not push an already armed work timer back.
+        if s.wake_work && s.wake_at.is_some_and(|at| at > now && at <= target) {
+            return;
+        }
+        s.wake_at = Some(target);
+        s.wake_work = true;
+        tx.wake_after_key(WAKE_POLL, duration);
+        return;
+    }
+    s.wake_work = false;
+    match next_wake(s, now) {
+        Some(duration) => {
+            s.wake_at = Some(now + duration);
+            tx.wake_after_key(WAKE_POLL, duration);
+        }
+        None => {
+            s.wake_at = None;
+            tx.cancel_wake(WAKE_POLL);
+        }
+    }
 }
 
 /// A different, usable network needs a fresh advertisement. The first reading is
@@ -1117,7 +1338,19 @@ pub fn use_custom_theme_file(s: &mut State) {
 
 /// Trust the current IPv4 subnet so incoming files from it are auto-accepted.
 pub fn add_current_network(s: &mut State) {
-    let Some(cidr) = lanslice::net::current_subnet_cidrs().into_iter().next() else {
+    let networks = lanslice::net::current_subnet_cidrs();
+    let shown = s.networks.as_ref().and_then(|n| n.first());
+    if shown.is_some() && shown != networks.first() {
+        // Never trust a network other than the one the user was shown.
+        if refresh_network_cache(s) {
+            refresh_receiver(s);
+        }
+        s.banner = Some(Banner::error(
+            "The network just changed. Check it and add it again.",
+        ));
+        return;
+    }
+    let Some(cidr) = networks.into_iter().next() else {
         s.banner = Some(Banner::error(
             "No Wi-Fi or Ethernet network was found to trust.",
         ));
@@ -1152,6 +1385,7 @@ pub fn accept_incoming(s: &mut State, id: &str) {
     }
     s.quick_state.incoming.retain(|r| r.id != id);
     s.quick_fp = 0;
+    s.sync_dirty = true;
     sync_card(s);
 }
 
@@ -1165,6 +1399,7 @@ pub fn reject_incoming(s: &mut State, id: &str) {
     }
     s.quick_state.incoming.retain(|r| r.id != id);
     s.quick_fp = 0;
+    s.sync_dirty = true;
     sync_card(s);
 }
 
@@ -1248,7 +1483,11 @@ fn menu_items_for_state(s: &State) -> Vec<rune::MenuItem<State>> {
                 .enabled(!s.read_only),
         ];
 
-        let current = lanslice::net::current_subnet_cidrs().into_iter().next();
+        let current = s
+            .networks
+            .as_deref()
+            .and_then(|networks| networks.first())
+            .cloned();
         let current_trusted = current.as_ref().is_some_and(|cur| {
             s.trusted_networks.iter().any(|saved| {
                 lanslice::net::normalize_ipv4_cidr(saved).ok().as_deref()
@@ -1319,7 +1558,7 @@ fn menu_fingerprint(s: &State) -> u64 {
         .map(|r| r.id.as_str())
         .collect();
     pending.hash(&mut h);
-    lanslice::net::current_subnet_cidrs().hash(&mut h);
+    s.networks.hash(&mut h);
     h.finish()
 }
 
@@ -2197,6 +2436,7 @@ fn handle_event(s: &mut State, ev: Event) {
             s.stats_snapshot = StatsSnapshot::default();
             s.stats_fp = 0;
         }
+        Event::Changed => {}
     }
 }
 
@@ -2222,11 +2462,26 @@ pub fn setup(s: &mut State, waker: Waker) {
         s.folder_tx = Some(tx);
         s.folder_rx = Some(rx);
     }
+    if !rune::is_headless() {
+        s.network_checked = Instant::now();
+        s.last_safety_tick = Instant::now();
+        let networks = lanslice::net::current_subnet_cidrs();
+        s.networks = Some(networks);
+        s.network_watch = match s.app_handle() {
+            Some(handle) => platform::watch_network(move || {
+                let handle = handle.clone();
+                handle.update(move |s: &mut State, tx: &mut Tx| {
+                    network_watch_triggered(s, tx);
+                });
+            }),
+            None => false,
+        };
+        refresh_login_item(s);
+        refresh_share_menu(s);
+    }
     s.menu_fp = 0;
     sync_menu(s);
     if !rune::is_headless() {
-        refresh_login_item(s);
-        refresh_share_menu(s);
         sync_tray(s);
     }
 }
@@ -2263,6 +2518,17 @@ fn apply_folder_scan(s: &mut State, scan: FolderScan) -> bool {
 
 pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let now = Instant::now();
+    let mut data_changed = false;
+
+    // Rune reports real visibility (hidden, minimised and covered count as
+    // hidden) through the same runtime flag; on_visibility keeps it between polls.
+    let visible = tx.window_visible();
+    if visible && !s.window_shown {
+        s.force_sync = true;
+    }
+    s.window_shown = visible;
+    let due_tick = s.wake_at.is_some_and(|at| now >= at);
 
     let mut backend_dead = false;
     let events: Vec<Event> = match &s.backend {
@@ -2285,6 +2551,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
     for ev in events {
         handle_event(s, ev);
         changed = true;
+        data_changed = true;
     }
     if backend_dead {
         s.backend = None;
@@ -2297,6 +2564,7 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
             ));
         }
         changed = true;
+        data_changed = true;
     }
 
     // Add files handed over while a transfer was running once it finishes.
@@ -2409,79 +2677,151 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // Poll the Quick Share engine, whether it belongs to a link share or a
-    // send-only session.
-    if let Some(quick) = s.quick.clone() {
-        let snapshot = quick.snapshot();
-        let fp = quick_fingerprint(&snapshot);
-        if fp != s.quick_fp {
-            s.quick_fp = fp;
-            s.quick_state = snapshot;
-            changed = true;
-        }
-        if let Some(selected) = s.send_selected.clone() {
-            let listed = s.quick_state.devices.iter().any(|d| d.id == selected);
-            if !listed {
-                let transient = s.quick_state.discovering || s.quick_pending.is_some();
-                if !(transient && s.quick_state.devices.is_empty()) {
-                    s.send_selected = None;
-                    changed = true;
+    // Skip snapshot, fingerprint, deck and tracker work unless data changed,
+    // a deadline is due, a work tick is due, visibility/power forced a refresh,
+    // or a local setting that drives notifications changed.
+    let notifications_changed = s.notifications != s.notifications_applied;
+    if notifications_changed {
+        s.notifications_applied = s.notifications;
+    }
+    let force_sync = std::mem::take(&mut s.force_sync) || std::mem::take(&mut s.sync_dirty);
+    let heavy_run = data_changed
+        || deadline_due(s, now)
+        || (due_tick && work_in_progress(s, now))
+        || force_sync
+        || notifications_changed;
+
+    let was_running = transfer_running(s);
+    let history_before = s
+        .stats_snapshot
+        .history
+        .first()
+        .map(|entry| (entry.id.clone(), entry.finished_unix_ms));
+
+    if heavy_run {
+        // Poll the Quick Share engine, whether it belongs to a link share or a
+        // send-only session.
+        if let Some(quick) = s.quick.clone() {
+            let snapshot = quick.snapshot();
+            let fp = quick_fingerprint(&snapshot);
+            if fp != s.quick_fp {
+                s.quick_fp = fp;
+                s.quick_state = snapshot;
+                changed = true;
+            }
+            if let Some(selected) = s.send_selected.clone() {
+                let listed = s.quick_state.devices.iter().any(|d| d.id == selected);
+                if !listed {
+                    let transient = s.quick_state.discovering || s.quick_pending.is_some();
+                    if !(transient && s.quick_state.devices.is_empty()) {
+                        s.send_selected = None;
+                        changed = true;
+                    }
                 }
             }
-        }
-        match s.quick_state.qr_url.clone() {
-            Some(url) => {
-                if s.quick_qr_url.as_deref() != Some(url.as_str()) {
-                    s.quick_qr_url = Some(url.clone());
-                    s.quick_qr_image = None;
-                    s.quick_qr_settled = false;
-                    if let (Some(cache), Ok(svg)) = (&s.cache, render_svg(&url)) {
-                        s.quick_qr_image = Some(cache.load(svg.into_bytes()));
-                    }
-                    changed = true;
-                }
-                if !s.quick_qr_settled {
-                    if let Some(img) = &s.quick_qr_image {
-                        if img.size().is_some() || img.error().is_some() {
-                            s.quick_qr_settled = true;
-                            changed = true;
+            match s.quick_state.qr_url.clone() {
+                Some(url) => {
+                    if s.quick_qr_url.as_deref() != Some(url.as_str()) {
+                        s.quick_qr_url = Some(url.clone());
+                        s.quick_qr_image = None;
+                        s.quick_qr_settled = false;
+                        if let (Some(cache), Ok(svg)) = (&s.cache, render_svg(&url)) {
+                            s.quick_qr_image = Some(cache.load(svg.into_bytes()));
                         }
+                        changed = true;
+                    }
+                }
+                None => {
+                    if s.quick_qr_url.is_some() {
+                        s.quick_qr_url = None;
+                        s.quick_qr_image = None;
+                        s.quick_qr_settled = false;
+                        changed = true;
                     }
                 }
             }
-            None => {
-                if s.quick_qr_url.is_some() {
-                    s.quick_qr_url = None;
-                    s.quick_qr_image = None;
-                    s.quick_qr_settled = false;
-                    changed = true;
-                }
+        }
+
+        s.chart_synced = Some(now);
+        // Poll session stats while an engine is attached.
+        if let Some(stats) = s.stats.clone() {
+            let snapshot = stats.snapshot();
+            let fp = stats_fingerprint(&snapshot);
+            if fp != s.stats_fp {
+                s.stats_fp = fp;
+                s.stats_snapshot = snapshot;
+                changed = true;
+            }
+        }
+
+        // Clear timed notices and confirmations.
+        if s.notice_until.is_some_and(|until| now >= until) {
+            s.notice_until = None;
+            if s.send_notice.take().is_some() {
+                changed = true;
+            }
+        }
+        if s.copy_until.is_some_and(|until| now >= until) {
+            s.copy_until = None;
+            if s.copy_status.take().is_some() {
+                changed = true;
+            }
+        }
+        if s.reset_until.is_some_and(|until| now >= until) {
+            s.reset_until = None;
+            if s.reset_confirm {
+                s.reset_confirm = false;
+                changed = true;
+            }
+        }
+
+        // Speed/ETA and the activity chart keep settling for a few seconds after
+        // the last transfer; schedule one memory relief pass after it ends.
+        let running = transfer_running(s);
+        let history_after = s
+            .stats_snapshot
+            .history
+            .first()
+            .map(|entry| (entry.id.clone(), entry.finished_unix_ms));
+        let history_added = match (&history_before, &history_after) {
+            (Some(before), Some(after)) => before != after,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if running {
+            s.settle_until = Some(now + SETTLE_DURATION);
+        } else if was_running || history_added {
+            s.settle_until = Some(now + SETTLE_DURATION);
+            s.relieve_at = Some(now + RELIEVE_DELAY);
+        }
+
+        if !rune::is_headless() {
+            sync_live_ui(s, now);
+        }
+    } // heavy_run
+
+    // A card/QR image loaded off-thread settles on a waker poll; this is
+    // cheap and not snapshot/fingerprint work.
+    if !s.quick_qr_settled {
+        if let Some(img) = &s.quick_qr_image {
+            if img.size().is_some() || img.error().is_some() {
+                s.quick_qr_settled = true;
+                changed = true;
             }
         }
     }
 
-    // Poll session stats while an engine is attached.
-    if let Some(stats) = s.stats.clone() {
-        let snapshot = stats.snapshot();
-        let fp = stats_fingerprint(&snapshot);
-        if fp != s.stats_fp {
-            s.stats_fp = fp;
-            s.stats_snapshot = snapshot;
-            changed = true;
-        }
-    }
-
-    // Auto-refresh the folder listing while a share link is active.
-    if s.sharing.is_some() && !s.frozen_listing && !s.folder_scan_inflight {
+    // Auto-refresh the folder listing while a share link is visible.
+    if s.sharing.is_some() && s.window_shown && !s.frozen_listing && !s.folder_scan_inflight {
         let due = s
             .last_folder_scan
-            .is_none_or(|at| at.elapsed() >= Duration::from_millis(800));
+            .is_none_or(|at| now.saturating_duration_since(at) >= FOLDER_REFRESH);
         if due {
             if let (Some(folder_tx), Some(waker)) = (s.folder_tx.clone(), s.waker.clone()) {
                 let root = s.active_root();
                 let include_hidden = s.active_include_hidden();
                 s.folder_scan_inflight = true;
-                s.last_folder_scan = Some(Instant::now());
+                s.last_folder_scan = Some(now);
                 let send_tx = folder_tx.clone();
                 let scan_root = root.clone();
                 let spawned = rune::task::spawn("lanslice-gui list folder", move || {
@@ -2509,62 +2849,56 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
                         changed = true;
                     }
                 }
-            } else if s.refresh_folder() {
-                changed = true;
+            } else {
+                s.last_folder_scan = Some(now);
+                if s.refresh_folder() {
+                    changed = true;
+                }
             }
         }
     }
 
-    // Clear timed notices and confirmations.
-    let now = Instant::now();
-    if s.notice_until.is_some_and(|until| now >= until) {
-        s.notice_until = None;
-        if s.send_notice.take().is_some() {
-            changed = true;
-        }
+    // One memory-relief pass about 5 s after the last transfer ends.
+    if s.relieve_at.is_some_and(|at| now >= at) {
+        s.relieve_at = None;
+        spawn_relieve_memory();
     }
-    if s.copy_until.is_some_and(|until| now >= until) {
-        s.copy_until = None;
-        if s.copy_status.take().is_some() {
-            changed = true;
+
+    // Safety tick and the slow network fallback when no OS watcher exists.
+    let safety_due =
+        receiver_on(s) && now.saturating_duration_since(s.last_safety_tick) >= SAFETY_TICK;
+    let network_fallback_due = !s.network_watch
+        && (receiver_on(s) || s.window_shown)
+        && now.saturating_duration_since(s.network_checked) >= NETWORK_CHECK;
+    if safety_due || network_fallback_due {
+        if safety_due {
+            s.last_safety_tick = now;
         }
-    }
-    if s.reset_until.is_some_and(|until| now >= until) {
-        s.reset_until = None;
-        if s.reset_confirm {
-            s.reset_confirm = false;
-            changed = true;
+        let networks_changed = refresh_network_cache(s);
+        if networks_changed {
+            refresh_receiver(s);
         }
     }
 
+    // Keep-awake helper: only call when the wanted value changes, plus on the
+    // safety tick so a dead helper is restarted.
+    if !rune::is_headless() {
+        let wanted = s.keep_awake && s.quick_share && !s.read_only;
+        if s.keep_awake_applied != Some(wanted) || safety_due {
+            s.keep_awake_hold.set(wanted);
+            s.keep_awake_applied = Some(wanted);
+        }
+    }
+
+    if !rune::is_headless() {
+        ask_notify_permission(s);
+    }
     sync_menu(s);
     if !rune::is_headless() {
-        sync_background(s);
+        sync_tray(s);
     }
 
-    let timers_pending =
-        s.notice_until.is_some() || s.copy_until.is_some() || s.reset_until.is_some();
-    // A receiver that failed to start still needs network and tray updates.
-    let receiver_wanted = !rune::is_headless() && s.quick_share && !s.read_only;
-    if s.sharing.is_some()
-        || s.quick.is_some()
-        || timers_pending
-        || !s.pending_opened.is_empty()
-        || s.opened_discover
-        || s.folder_scan_inflight
-        || receiver_wanted
-    {
-        let ms = if s.deck.busy() && s.card_shown.is_some() {
-            POLL_CARD_MS
-        } else if s.window_hidden() {
-            POLL_HIDDEN_MS
-        } else {
-            POLL_MS
-        };
-        tx.wake_after_key(WAKE_POLL, Duration::from_millis(ms));
-    } else {
-        tx.cancel_wake(WAKE_POLL);
-    }
+    schedule_wake(s, tx, Instant::now());
 
     changed
 }
@@ -2886,6 +3220,18 @@ fn scene_idle(s: &mut State) {
     s.reset_until = None;
     s.transfer_dismissed = false;
     s.receiver_key_sent = None;
+    s.window_shown = false;
+    s.network_watch = true;
+    s.network_checked = Instant::now();
+    s.last_safety_tick = Instant::now();
+    s.keep_awake_applied = None;
+    s.notifications_applied = s.notifications;
+    s.sync_dirty = false;
+    s.wake_at = None;
+    s.wake_work = false;
+    s.settle_until = None;
+    s.relieve_at = None;
+    s.force_sync = false;
 }
 
 fn scene_onboarding(s: &mut State) {
@@ -3023,9 +3369,11 @@ fn main() {
         // `platform::on_launch`.
         .windowless()
         .release_gpu_when_closed()
+        .release_gpu_when_minimized(Duration::from_secs(30))
         .on_close(window_closed)
         .on_reopen(reopened)
-        .on_power(power_changed);
+        .on_power(power_changed)
+        .on_visibility(window_visibility);
     let handle = app.handle();
     let initial_state = State::default();
     let actions = handle.clone();
@@ -3041,7 +3389,10 @@ fn main() {
                 actions.update(move |s: &mut State, tx| card_action(s, action, tx));
             }),
             Arc::new(move |inside| {
-                hovers.update(move |s: &mut State, _| s.deck.set_hovered(inside, Instant::now()));
+                hovers.update(move |s: &mut State, tx: &mut Tx| {
+                    s.deck.set_hovered(inside, Instant::now());
+                    schedule_wake(s, tx, Instant::now());
+                });
             }),
         ),
     );
@@ -3803,6 +4154,225 @@ mod tests {
         s.opened_discover = true;
         assert!(!take_opened_discover(&mut s, true));
         assert!(!s.opened_discover);
+    }
+
+    fn next_wake_state(now: Instant) -> State {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        s.window_shown = true;
+        s.quick_share = true;
+        s.read_only = false;
+        s.network_watch = true;
+        s.network_checked = now;
+        s.last_safety_tick = now;
+        s
+    }
+
+    fn demo_history_entry_for_result() -> HistoryEntryView {
+        HistoryEntryView {
+            id: "recv-result".into(),
+            kind: TransferKind::QuickReceive,
+            name: "Pixel 9".into(),
+            files: 2,
+            bytes: 4096,
+            duration_secs: 1.0,
+            speed_bps: 4096.0,
+            ok: true,
+            cancelled: false,
+            finished_unix_ms: 1_797_430_000_000,
+            paths: vec![PathBuf::from("/tmp/photo.jpg")],
+        }
+    }
+
+    #[test]
+    fn next_wake_idle_receiving_and_quick_share_off() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        assert_eq!(next_wake(&s, now), Some(SAFETY_TICK));
+
+        // Receiving off: nothing is armed, not even the safety tick.
+        s.quick_share = false;
+        assert_eq!(next_wake(&s, now), None);
+        s.quick_share = true;
+        s.read_only = true;
+        assert_eq!(next_wake(&s, now), None);
+    }
+
+    #[test]
+    fn next_wake_notice_deadline() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.notice_until = Some(now + Duration::from_secs(4));
+        assert_eq!(next_wake(&s, now), Some(Duration::from_secs(4)));
+        // A second deadline wins when earlier.
+        s.reset_confirm = true;
+        s.reset_until = Some(now + Duration::from_secs(2));
+        assert_eq!(next_wake(&s, now), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn next_wake_card_result_and_approval_waiting() {
+        let now = Instant::now();
+        let empty = StatsSnapshot::default();
+
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        let mut deck = card::Deck::default();
+        deck.sync(&[], &empty, now);
+        let with_history = StatsSnapshot {
+            history: vec![demo_history_entry_for_result()],
+            ..Default::default()
+        };
+        deck.sync(&[], &with_history, now);
+        s.deck = deck;
+        let wait = next_wake(&s, now).expect("result card deadline");
+        assert_eq!(wait, Duration::from_secs(15));
+
+        // An approval waiting needs no fast timer (events wake poll).
+        let mut deck = card::Deck::default();
+        let request = IncomingRequestView {
+            id: "req-wait".into(),
+            from: "Pixel 9".into(),
+            files: vec!["photo.jpg".into()],
+            total_bytes: 1024,
+            pin: Some("4821".into()),
+        };
+        deck.sync(std::slice::from_ref(&request), &empty, now);
+        assert!(matches!(
+            deck.current().map(|(content, _)| content),
+            Some(card::Content::Approval { .. })
+        ));
+        s.deck = deck;
+        assert_eq!(next_wake(&s, now), None);
+        s.quick_share = true;
+        s.last_safety_tick = now;
+        assert_eq!(next_wake(&s, now), Some(SAFETY_TICK));
+    }
+
+    #[test]
+    fn next_wake_transfer_running_and_just_finished() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_state.transfer = Some(test_transfer(false));
+        assert_eq!(next_wake(&s, now), Some(Duration::from_millis(POLL_MS)));
+        s.window_shown = false;
+        assert_eq!(
+            next_wake(&s, now),
+            Some(Duration::from_millis(POLL_HIDDEN_MS))
+        );
+
+        // After the last transfer ends, decaying values keep fast ticks for a
+        // few seconds, then only real deadlines remain.
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.settle_until = Some(now + SETTLE_DURATION);
+        assert_eq!(next_wake(&s, now), Some(Duration::from_millis(POLL_MS)));
+        assert_eq!(
+            next_wake(&s, now + SETTLE_DURATION + Duration::from_secs(1)),
+            None
+        );
+        s.settle_until = None;
+        s.relieve_at = Some(now + Duration::from_secs(3));
+        assert_eq!(next_wake(&s, now), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn next_wake_scrolls_the_visible_chart_until_empty() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.stats = Some(lanslice::stats::Stats::new().into());
+        s.tab = Tab::Activity;
+        s.chart_synced = Some(now);
+        s.stats_snapshot.series = vec![0.0, 5.0];
+        assert_eq!(next_wake(&s, now), Some(CHART_REFRESH));
+        assert!(!deadline_due(&s, now));
+        assert!(deadline_due(&s, now + CHART_REFRESH));
+        s.window_shown = false;
+        assert_eq!(next_wake(&s, now), None);
+        s.window_shown = true;
+        s.stats_snapshot.series = vec![0.0, 0.0];
+        assert_eq!(next_wake(&s, now), None);
+    }
+
+    #[test]
+    fn next_wake_checks_the_network_without_a_watcher() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.network_watch = false;
+        assert_eq!(next_wake(&s, now), Some(NETWORK_CHECK));
+        s.window_shown = false;
+        assert_eq!(next_wake(&s, now), None);
+    }
+
+    #[test]
+    fn next_wake_link_share_refreshes_only_while_visible() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.sharing = Some(demo_share(true));
+        s.frozen_listing = false;
+        s.folder_scan_inflight = false;
+        s.last_folder_scan = Some(now);
+        s.window_shown = true;
+        assert_eq!(next_wake(&s, now), Some(FOLDER_REFRESH));
+        s.window_shown = false;
+        assert_eq!(next_wake(&s, now), None);
+        // Receiving on keeps only the safety tick while hidden.
+        s.quick_share = true;
+        s.last_safety_tick = now;
+        assert_eq!(next_wake(&s, now), Some(SAFETY_TICK));
+    }
+
+    #[test]
+    fn next_wake_discovery_uses_visible_cadence() {
+        let now = Instant::now();
+        let mut s = next_wake_state(now);
+        s.quick_share = false;
+        s.quick_state.discovering = true;
+        assert_eq!(next_wake(&s, now), Some(Duration::from_millis(POLL_MS)));
+        s.window_shown = false;
+        assert_eq!(
+            next_wake(&s, now),
+            Some(Duration::from_millis(POLL_HIDDEN_MS))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_reads_only_the_cached_network_list() {
+        let mut s = State::default();
+        scene_idle(&mut s);
+        let add_current_enabled = |state: &State| -> bool {
+            let items = menu_items_for_state(state);
+            items
+                .iter()
+                .find(|item| item.item_id() == "receiving-trusted")
+                .expect("trusted network submenu")
+                .children()
+                .expect("submenu items")[0]
+                .is_enabled()
+        };
+        let cached = vec!["203.0.113.0/24".to_string()];
+
+        // A cached network marks the menu item available even on another host.
+        s.trusted_networks.clear();
+        s.networks = Some(cached.clone());
+        let fp_cached = menu_fingerprint(&s);
+        assert!(add_current_enabled(&s));
+
+        // Trusting that cached network disables adding it.
+        s.trusted_networks = cached.clone();
+        assert!(!add_current_enabled(&s));
+
+        // An empty cache offers no current network; the fingerprint follows it.
+        s.trusted_networks.clear();
+        s.networks = Some(Vec::new());
+        let fp_empty = menu_fingerprint(&s);
+        assert!(!add_current_enabled(&s));
+        assert_ne!(fp_cached, fp_empty);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use lanslice::quick::IncomingRequestView;
 use lanslice::stats::{ActiveTransferView, HistoryEntryView, StatsSnapshot, TransferKind};
@@ -116,6 +117,20 @@ impl Tracker {
             .find(|(k, _)| k == key)
             .map(|(_, paths)| paths.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether another diff tick is needed to finish a rule counted in polls:
+    /// a zero-byte auto-accept candidate, or an abandoned queued id waiting
+    /// to be pruned.
+    pub fn needs_followup(&self) -> bool {
+        !self.active_candidates.is_empty()
+            || self.ever_queued.values().any(|memory| memory.misses > 0)
+    }
+
+    /// Notifications have no wall-clock deadlines; sync-counted follow-ups
+    /// are reported by [`Self::needs_followup`].
+    pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
+        None
     }
 
     fn remember_paths(&mut self, key: String, paths: Vec<PathBuf>) {

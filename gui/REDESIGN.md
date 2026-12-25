@@ -95,7 +95,7 @@ A small non-focusable overlay card in the top-right corner, below the menu bar, 
 - **Received:** who, what, and size with `Show in Finder`, which selects the saved files. Hides after 15 s unless the pointer is over it. **Failed** uses the same timeout; declined or cancelled transfers show nothing.
 - Browser uploads (one transfer per file) are grouped into one card. Sender and file names are sanitized (control/bidi characters removed, lengths capped) as in notifications.
 
-The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.2`); the UI still shows no version chip.
+The card cannot appear on the lock screen and does not honour Focus or Do Not Disturb. Release versions follow SemVer (`0.2.0-alpha.3`); the UI still shows no version chip.
 
 ## 4. Settings sheet
 
@@ -153,7 +153,7 @@ Centred card 560 wide with scrim. First launch shows it when `GuiSettings.onboar
 
 ## 6. Activity tab
 
-Analytics for the in-memory session since app launch or last reset. Stats come from real transfer events; the UI polls about every 350 ms, the chart aggregates into aligned 1-second buckets (newest 60), and history keeps the newest 50 rows. Nothing is persisted across launches.
+Analytics for the in-memory session since app launch or last reset. Stats come from real transfer events; the UI updates on change and does not poll while idle, the chart aggregates into aligned 1-second buckets (newest 60), and history keeps the newest 50 rows. Nothing is persisted across launches.
 
 - **Empty state (no completed/active transfer and no samples):** centred card `No activity yet`; body `Send files or start a share link to see live stats here.`; `Reset stats` disabled.
 - **Toolbar:** muted `This session`; right danger button `Reset stats`. First click changes it in place to `Confirm reset`; second click clears stats, history, chart, peak, and timing. Four seconds, `Esc`, or leaving the tab cancels the confirm. Reset does not cancel active transfers; measurement restarts from zero.

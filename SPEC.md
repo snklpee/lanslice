@@ -71,7 +71,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.2","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.3","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -184,7 +184,7 @@ definitions):
   `src/session.rs` (`start_share_with_stats`). Browser uploads and Quick Share
   receives are saved to this folder with the approval policy above.
 - **Activity**: in-memory session analytics backed by `src/stats.rs`
-  (`StatsSnapshot`): UI polls about every 350 ms; live aggregate speed is the
+  (`StatsSnapshot`): the UI redraws on change (at most every 100 ms) and does not poll while idle; live aggregate speed is the
   sum of per-transfer trailing-2 s window speeds (0 when stalled), combined ETA
   from remaining active bytes, completed file/byte totals (counted only on
   successful finish; failed/cancelled rows show moved bytes in history but are

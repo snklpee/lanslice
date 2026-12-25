@@ -16,6 +16,7 @@ use lanslice::session::{
 use lanslice::stats::{Stats, StatsSnapshot, TransferKind};
 use rune::Waker;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 pub enum Command {
@@ -64,6 +65,8 @@ pub enum Event {
     /// Result of a Quick Share action; `Ok(())` means the action was accepted.
     QuickResult(Result<(), String>),
     StatsReset,
+    /// A receiver or session changed its snapshot-visible state (coalesced).
+    Changed,
 }
 
 pub struct Backend {
@@ -78,6 +81,8 @@ impl Backend {
 }
 
 const BUSY_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+/// At most one `Changed` event per this interval after the first one.
+const CHANGE_COALESCE: Duration = Duration::from_millis(100);
 /// After a wake or network change, a transfer with no progress for this long is
 /// a dead connection.
 const REFRESH_STALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -215,6 +220,54 @@ async fn sleep_until_opt(at: Option<Instant>) {
     }
 }
 
+/// Wait for a change notification, or forever when this source is absent.
+async fn changed_or_pending(rx: Option<&mut watch::Receiver<u64>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Subscription to a change counter that is replaced when the underlying
+/// object is replaced and dropped when there is no object to watch.
+#[derive(Default)]
+struct ChangeWatch {
+    key: Option<usize>,
+    rx: Option<watch::Receiver<u64>>,
+}
+
+impl ChangeWatch {
+    fn sync(&mut self, key: Option<usize>, subscribe: impl FnOnce() -> watch::Receiver<u64>) {
+        if self.key != key {
+            self.key = key;
+            self.rx = key.map(|_| subscribe());
+        }
+    }
+
+    fn receiver(&mut self) -> Option<&mut watch::Receiver<u64>> {
+        self.rx.as_mut()
+    }
+
+    fn clear(&mut self) {
+        self.key = None;
+        self.rx = None;
+    }
+}
+
+/// Emit the first change at once, then at most one per `CHANGE_COALESCE`;
+/// later changes stay pending until the timer established by the last emit.
+fn note_change(last_emit: &mut Option<Instant>, pending: &mut bool, emit: &mut impl FnMut(Event)) {
+    let now = Instant::now();
+    let eager = last_emit.is_none_or(|at| now >= at + CHANGE_COALESCE);
+    if eager {
+        emit(Event::Changed);
+        *last_emit = Some(now);
+        *pending = false;
+    } else {
+        *pending = true;
+    }
+}
+
 struct ReceiverRuntime {
     idle: Option<(QuickReceiver, ReceiveSettings)>,
     desired: Option<ReceiveSettings>,
@@ -303,6 +356,8 @@ impl ReceiverRuntime {
         send_only_running: bool,
         stats: &Arc<Stats>,
         emit: &mut impl FnMut(Event),
+        quick_watch: &mut ChangeWatch,
+        stats_watch: &mut ChangeWatch,
     ) {
         if !force
             && self
@@ -349,6 +404,10 @@ impl ReceiverRuntime {
                 let quick = receiver.service();
                 self.idle = Some((receiver, cfg));
                 self.clear_retry();
+                // Subscribe before the event is visible: a receiver change
+                // triggered by the UI right after QuickReady must be caught.
+                quick_watch.sync(Some(Arc::as_ptr(&quick) as usize), || quick.changes());
+                stats_watch.sync(Some(Arc::as_ptr(stats) as usize), || stats.changes());
                 emit(Event::QuickReady {
                     quick,
                     stats: stats.clone(),
@@ -372,6 +431,8 @@ impl ReceiverRuntime {
         send_only: Option<&QuickSender>,
         stats: &Arc<Stats>,
         emit: &mut impl FnMut(Event),
+        quick_watch: &mut ChangeWatch,
+        stats_watch: &mut ChangeWatch,
     ) {
         let now = Instant::now();
 
@@ -380,7 +441,8 @@ impl ReceiverRuntime {
             match refresh_decision(handle_active, self.desired.is_some(), busy) {
                 RefreshDecision::Now => {
                     self.clear_refresh();
-                    self.sync(true, false, stats, emit).await;
+                    self.sync(true, false, stats, emit, quick_watch, stats_watch)
+                        .await;
                 }
                 RefreshDecision::Defer => {
                     let progress = self.current_progress(send_only, stats);
@@ -408,7 +470,8 @@ impl ReceiverRuntime {
                     if stalled && send_only.is_none() {
                         self.clear_refresh();
                         cancel_active_quick_transfers(stats);
-                        self.sync(true, false, stats, emit).await;
+                        self.sync(true, false, stats, emit, quick_watch, stats_watch)
+                            .await;
                     } else {
                         self.refresh_check_at = Some(now + BUSY_CHECK_INTERVAL);
                     }
@@ -426,7 +489,8 @@ impl ReceiverRuntime {
                 self.retry_at = Some(now + BUSY_CHECK_INTERVAL);
             } else {
                 self.retry_at = None;
-                self.sync(false, false, stats, emit).await;
+                self.sync(false, false, stats, emit, quick_watch, stats_watch)
+                    .await;
             }
         }
     }
@@ -464,22 +528,107 @@ pub fn spawn(waker: Waker) -> Backend {
                 let mut receiver = ReceiverRuntime::new();
                 let mut send_only: Option<QuickSender> = None;
                 let mut send_only_name: Option<String> = None;
+                let mut quick_watch = ChangeWatch::default();
+                let mut stats_watch = ChangeWatch::default();
+                let mut last_changed_emit: Option<Instant> = None;
+                let mut changed_pending = false;
                 loop {
-                    let wake_at = next_wake(receiver.retry_at, receiver.refresh_check_at);
-                    let cmd = tokio::select! {
-                        cmd = cmd_rx.recv() => cmd,
-                        _ = sleep_until_opt(wake_at) => {
-                            receiver
-                                .release_idle_sender(handle.is_some(), &mut send_only, &stats)
-                                .await;
-                            receiver
-                                .on_tick(handle.is_some(), send_only.as_ref(), &stats, &mut emit)
-                                .await;
-                            continue;
+                    let current_quick = handle
+                        .as_ref()
+                        .and_then(|h| h.quick())
+                        .or_else(|| receiver.idle.as_ref().map(|(q, _)| q.service()))
+                        .or_else(|| send_only.as_ref().map(|q| q.service()));
+                    let session_or_receiver =
+                        handle.is_some() || receiver.idle.is_some() || send_only.is_some();
+                    quick_watch.sync(
+                        current_quick.as_ref().map(|q| Arc::as_ptr(q) as usize),
+                        || {
+                            current_quick
+                                .as_ref()
+                                .expect("key implies a service")
+                                .changes()
+                        },
+                    );
+                    stats_watch.sync(
+                        session_or_receiver.then_some(Arc::as_ptr(&stats) as usize),
+                        || stats.changes(),
+                    );
+
+                    let now = Instant::now();
+                    if changed_pending
+                        && last_changed_emit.is_some_and(|at| now >= at + CHANGE_COALESCE)
+                    {
+                        emit(Event::Changed);
+                        changed_pending = false;
+                        last_changed_emit = Some(now);
+                    }
+                    let receiver_wake = next_wake(receiver.retry_at, receiver.refresh_check_at);
+                    let coalesce_at = if changed_pending {
+                        last_changed_emit.map(|at| at + CHANGE_COALESCE)
+                    } else {
+                        None
+                    };
+                    let wake_at = match (receiver_wake, coalesce_at) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    enum Wait {
+                        Command(Option<Command>),
+                        Timer,
+                        QuickChanged(bool),
+                        StatsChanged(bool),
+                    }
+                    let waited = {
+                        let mut timer = std::pin::pin!(sleep_until_opt(wake_at));
+                        let quick_fut = changed_or_pending(quick_watch.receiver());
+                        let stats_fut = changed_or_pending(stats_watch.receiver());
+                        tokio::pin!(quick_fut);
+                        tokio::pin!(stats_fut);
+                        tokio::select! {
+                            cmd = cmd_rx.recv() => Wait::Command(cmd),
+                            _ = &mut timer => Wait::Timer,
+                            ok = &mut quick_fut => Wait::QuickChanged(ok),
+                            ok = &mut stats_fut => Wait::StatsChanged(ok),
                         }
                     };
-                    let Some(cmd) = cmd else {
-                        break;
+                    let cmd = match waited {
+                        Wait::Command(None) => break,
+                        Wait::Command(Some(cmd)) => cmd,
+                        Wait::Timer => {
+                            let now = Instant::now();
+                            if receiver_wake.is_some_and(|at| at <= now) {
+                                receiver
+                                    .release_idle_sender(
+                                        handle.is_some(),
+                                        &mut send_only,
+                                        &stats,
+                                    )
+                                    .await;
+                                receiver
+                                    .on_tick(
+                                        handle.is_some(),
+                                        send_only.as_ref(),
+                                        &stats,
+                                        &mut emit,
+                                        &mut quick_watch,
+                                        &mut stats_watch,
+                                    )
+                                    .await;
+                            }
+                            continue;
+                        }
+                        Wait::QuickChanged(true) | Wait::StatsChanged(true) => {
+                            note_change(&mut last_changed_emit, &mut changed_pending, &mut emit);
+                            continue;
+                        }
+                        Wait::QuickChanged(false) => {
+                            quick_watch.clear();
+                            continue;
+                        }
+                        Wait::StatsChanged(false) => {
+                            stats_watch.clear();
+                            continue;
+                        }
                     };
                     match cmd {
                         Command::Start(settings) => {
@@ -500,6 +649,16 @@ pub fn spawn(waker: Waker) -> Backend {
                                 Ok(new_handle) => {
                                     let info = new_handle.info().clone();
                                     let quick = new_handle.quick();
+                                    // Subscribe before Started is visible so a
+                                    // change racing the UI event is not missed.
+                                    quick_watch.sync(
+                                        quick.as_ref().map(|q| Arc::as_ptr(q) as usize),
+                                        || quick.as_ref().expect("key implies service").changes(),
+                                    );
+                                    stats_watch.sync(
+                                        Some(Arc::as_ptr(&stats) as usize),
+                                        || stats.changes(),
+                                    );
                                     handle = Some(new_handle);
                                     emit(Event::Started {
                                         info: Box::new(info),
@@ -511,7 +670,16 @@ pub fn spawn(waker: Waker) -> Backend {
                                     emit(Event::StartFailed(format!("{e:#}")));
                                     // Browser sharing failed; keep the always-on
                                     // Quick Share receiver available.
-                                    receiver.sync(false, false, &stats, &mut emit).await;
+                                    receiver
+                                        .sync(
+                                            false,
+                                            false,
+                                            &stats,
+                                            &mut emit,
+                                            &mut quick_watch,
+                                            &mut stats_watch,
+                                        )
+                                        .await;
                                 }
                             }
                         }
@@ -527,7 +695,14 @@ pub fn spawn(waker: Waker) -> Backend {
                             }
                             emit(Event::Stopped);
                             receiver
-                                .sync(false, send_only.is_some(), &stats, &mut emit)
+                                .sync(
+                                    false,
+                                    send_only.is_some(),
+                                    &stats,
+                                    &mut emit,
+                                    &mut quick_watch,
+                                    &mut stats_watch,
+                                )
                                 .await;
                         }
                         Command::ConfigureReceiver(cfg) => {
@@ -544,7 +719,16 @@ pub fn spawn(waker: Waker) -> Backend {
                                     cancel_active_quick_transfers(&stats);
                                 }
                                 send_only_name = None;
-                                receiver.sync(false, false, &stats, &mut emit).await;
+                                receiver
+                                    .sync(
+                                        false,
+                                        false,
+                                        &stats,
+                                        &mut emit,
+                                        &mut quick_watch,
+                                        &mut stats_watch,
+                                    )
+                                    .await;
                             }
                         }
                         Command::RefreshReceiver => {
@@ -575,7 +759,16 @@ pub fn spawn(waker: Waker) -> Backend {
                                     }
                                     RefreshDecision::Now => {
                                         receiver.clear_refresh();
-                                        receiver.sync(true, false, &stats, &mut emit).await;
+                                        receiver
+                                            .sync(
+                                                true,
+                                                false,
+                                                &stats,
+                                                &mut emit,
+                                                &mut quick_watch,
+                                                &mut stats_watch,
+                                            )
+                                            .await;
                                     }
                                 }
                             }
@@ -633,6 +826,14 @@ pub fn spawn(waker: Waker) -> Backend {
                                             let svc = q.service();
                                             send_only = Some(q);
                                             send_only_name = device_name.clone();
+                                            quick_watch.sync(
+                                                Some(Arc::as_ptr(&svc) as usize),
+                                                || svc.changes(),
+                                            );
+                                            stats_watch.sync(
+                                                Some(Arc::as_ptr(&stats) as usize),
+                                                || stats.changes(),
+                                            );
                                             emit(Event::QuickReady {
                                                 quick: svc.clone(),
                                                 stats: stats.clone(),
@@ -797,6 +998,31 @@ mod tests {
         path
     }
 
+    fn read_only_settings(dir: &std::path::Path) -> ShareSettings {
+        ShareSettings {
+            dir: dir.to_path_buf(),
+            device_name: Some("lanslice (Changed Test)".into()),
+            read_only: true,
+            include_hidden: false,
+            max_upload: None,
+            port: 0,
+            host: None,
+            quick_share: false,
+            trusted_networks: Vec::new(),
+        }
+    }
+
+    fn recv_ignoring_changed(backend: &Backend, timeout: Duration) -> Event {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match backend.events.recv_timeout(left).expect("backend event") {
+                Event::Changed => continue,
+                other => return other,
+            }
+        }
+    }
+
     #[test]
     fn build_specs_validates_and_fills_metadata() {
         let dir = tempfile::tempdir().unwrap();
@@ -838,10 +1064,7 @@ mod tests {
             quick_share: false,
             trusted_networks: Vec::new(),
         }));
-        let started = backend
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .expect("backend should report Started");
+        let started = recv_ignoring_changed(&backend, Duration::from_secs(10));
         let stats = match started {
             Event::Started { info, quick, stats } => {
                 assert!(info.url.contains("/s/"));
@@ -861,11 +1084,7 @@ mod tests {
         };
 
         backend.send(Command::ResetStats);
-        match backend
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        {
+        match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
             Event::StatsReset => {}
             _ => panic!("expected StatsReset event"),
         }
@@ -880,17 +1099,13 @@ mod tests {
             device_id: "missing".into(),
             paths: vec![dir.path().join("shared.txt")],
         });
-        match backend.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+        match recv_ignoring_changed(&backend, Duration::from_secs(5)) {
             Event::QuickResult(Err(msg)) => assert!(msg.contains("Find nearby devices")),
             _ => panic!("expected a QuickResult error"),
         }
 
         backend.send(Command::Stop);
-        match backend
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        {
+        match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
             Event::Stopped => {}
             _ => panic!("expected Stopped event"),
         }
@@ -907,14 +1122,143 @@ mod tests {
             quick_share: false,
             trusted_networks: Vec::new(),
         }));
-        match backend
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        {
+        match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
             Event::StartFailed(msg) => assert!(msg.contains("Directory not found")),
             _ => panic!("expected StartFailed event"),
         }
+    }
+
+    #[test]
+    fn changed_events_emit_first_at_once_coalesce_bursts_and_keep_last() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a.txt");
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        backend.send(Command::Start(read_only_settings(dir.path())));
+        let stats = match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
+            Event::Started { stats, .. } => stats,
+            _ => panic!("expected Started"),
+        };
+
+        // The first change is emitted immediately, without the 100 ms window.
+        let first_started = Instant::now();
+        stats.reset();
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(80))
+            .expect("first change should be immediate")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed"),
+        }
+        assert!(first_started.elapsed() < Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(120));
+
+        // A burst within the 100 ms window collapses into one follow-up event.
+        stats.reset();
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(80))
+            .expect("first change of burst immediate")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed"),
+        }
+        let burst_started = Instant::now();
+        for _ in 0..20 {
+            stats.reset();
+        }
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .expect("coalesced burst event")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed"),
+        }
+        assert!(
+            burst_started.elapsed() >= Duration::from_millis(60),
+            "burst must be coalesced to at most one event per 100 ms"
+        );
+        assert!(
+            backend
+                .events
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "the last change in the burst must not be lost or duplicated"
+        );
+
+        // A later change after the window is sent at once again (never lost).
+        std::thread::sleep(Duration::from_millis(120));
+        let later = Instant::now();
+        stats.reset();
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(80))
+            .expect("later change immediate")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed"),
+        }
+        assert!(later.elapsed() < Duration::from_millis(80));
+        backend.send(Command::Stop);
+        let _ = recv_ignoring_changed(&backend, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn changed_watch_stops_on_stop_and_resubscribes_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a.txt");
+        let waker: rune::Waker = std::sync::Arc::new(|| {});
+        let backend = spawn(waker);
+        let settings = read_only_settings(dir.path());
+        backend.send(Command::Start(settings.clone()));
+        let stats = match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
+            Event::Started { stats, .. } => stats,
+            _ => panic!("expected Started"),
+        };
+        stats.reset();
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .expect("change while sharing")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed"),
+        }
+
+        backend.send(Command::Stop);
+        match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
+            Event::Stopped => {}
+            _ => panic!("expected Stopped"),
+        }
+        // Let the backend loop drop the subscription for the stopped session.
+        std::thread::sleep(Duration::from_millis(50));
+        stats.reset();
+        assert!(
+            backend
+                .events
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "no Changed event should be emitted after stop"
+        );
+
+        backend.send(Command::Start(settings));
+        let stats2 = match recv_ignoring_changed(&backend, Duration::from_secs(10)) {
+            Event::Started { stats, .. } => stats,
+            _ => panic!("expected Started after restart"),
+        };
+        stats2.reset();
+        match backend
+            .events
+            .recv_timeout(Duration::from_millis(300))
+            .expect("change after restart")
+        {
+            Event::Changed => {}
+            _ => panic!("expected Changed after restart"),
+        }
+        backend.send(Command::Stop);
+        let _ = recv_ignoring_changed(&backend, Duration::from_secs(10));
     }
 
     #[test]

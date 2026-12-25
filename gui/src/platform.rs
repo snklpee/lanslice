@@ -1,7 +1,15 @@
 //! OS integration: launch at login, login-launch detection, App Nap, keep awake.
 
 use std::cell::Cell;
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_void, CString};
+#[cfg(target_os = "macos")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::ptr;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rune::login_item::{self, LoginItemError, LoginItemOptions, LoginItemStatus};
 
@@ -401,6 +409,303 @@ pub fn chime() {
     }
 }
 
+/// Trailing-edge debounce check: a scheduled delivery fires only if no newer
+/// network change arrived while it was waiting.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_deliver(scheduled_generation: u64, current_generation: u64) -> bool {
+    scheduled_generation == current_generation
+}
+
+/// Call `changed` after network IPv4 configuration changes settle. The closure
+/// may run on a background serial queue. Returns false on failure or on a
+/// second call, so the caller keeps its slow fallback check.
+pub fn watch_network(changed: impl Fn() + Send + Sync + 'static) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        mac_network::start(Box::new(changed))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = changed;
+        false
+    }
+}
+
+/// Ask the allocator to return free memory to the OS. Can take milliseconds;
+/// call off the UI thread.
+pub fn relieve_memory() {
+    #[cfg(target_os = "macos")]
+    mac_network::relieve_memory();
+}
+
+#[cfg(target_os = "macos")]
+mod mac_network {
+    use super::*;
+
+    type CFTypeRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFArrayRef = *const c_void;
+    type CFIndex = isize;
+    type SCDynamicStoreRef = *mut c_void;
+    type DispatchQueue = *mut c_void;
+    type DispatchFunction = extern "C" fn(*mut c_void);
+
+    const DEBOUNCE_NANOS: i64 = 300_000_000;
+    const UTF8_ENCODING: u32 = 0x0800_0100;
+
+    #[repr(C)]
+    struct CFArrayCallBacks {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct SCDynamicStoreContext {
+        version: CFIndex,
+        info: *mut c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
+        copy_description: Option<extern "C" fn(*const c_void) -> *const c_void>,
+    }
+
+    type SCDynamicStoreCallBack =
+        extern "C" fn(store: SCDynamicStoreRef, changed_keys: CFArrayRef, info: *mut c_void);
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFArrayCreate(
+            alloc: *const c_void,
+            values: *const CFTypeRef,
+            num_values: CFIndex,
+            callbacks: *const CFArrayCallBacks,
+        ) -> CFArrayRef;
+        fn CFRelease(value: CFTypeRef);
+        static kCFTypeArrayCallBacks: CFArrayCallBacks;
+    }
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCreate(
+            alloc: *const c_void,
+            name: CFStringRef,
+            callout: SCDynamicStoreCallBack,
+            context: *const SCDynamicStoreContext,
+        ) -> SCDynamicStoreRef;
+        fn SCDynamicStoreSetNotificationKeys(
+            store: SCDynamicStoreRef,
+            keys: CFArrayRef,
+            patterns: CFArrayRef,
+        ) -> u8;
+        fn SCDynamicStoreSetDispatchQueue(store: SCDynamicStoreRef, queue: DispatchQueue) -> u8;
+    }
+
+    extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
+        fn dispatch_time(when: u64, delta: i64) -> u64;
+        fn dispatch_after_f(
+            when: u64,
+            queue: DispatchQueue,
+            context: *mut c_void,
+            work: DispatchFunction,
+        );
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    }
+
+    fn cf_release(value: CFTypeRef) {
+        if !value.is_null() {
+            // SAFETY: `value` is a live CF object created by a create/copy rule.
+            unsafe { CFRelease(value) };
+        }
+    }
+
+    fn cf_string(text: &str) -> Option<CFStringRef> {
+        let text = CString::new(text).ok()?;
+        // SAFETY: valid NUL-terminated UTF-8 bytes; a created object is returned.
+        let string =
+            unsafe { CFStringCreateWithCString(ptr::null(), text.as_ptr(), UTF8_ENCODING) };
+        (!string.is_null()).then_some(string)
+    }
+
+    fn cf_array(items: &[&str]) -> Option<CFArrayRef> {
+        let mut strings = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(string) = cf_string(item) else {
+                for string in strings {
+                    cf_release(string);
+                }
+                return None;
+            };
+            strings.push(string);
+        }
+        let values: Vec<CFTypeRef> = strings.to_vec();
+        // SAFETY: `values` points to `len` live CF strings; the callbacks retain
+        // them for the array, and the static callbacks struct is valid.
+        let array = unsafe {
+            CFArrayCreate(
+                ptr::null(),
+                values.as_ptr(),
+                values.len() as CFIndex,
+                &kCFTypeArrayCallBacks,
+            )
+        };
+        for string in strings {
+            cf_release(string);
+        }
+        (!array.is_null()).then_some(array)
+    }
+
+    struct Watcher {
+        changed: Box<dyn Fn() + Send + Sync + 'static>,
+        queue: DispatchQueue,
+        generation: AtomicU64,
+    }
+
+    // SAFETY: the closure is Send + Sync and the dispatch queue is thread-safe;
+    // the raw queue pointer is only passed back to libdispatch.
+    unsafe impl Send for Watcher {}
+    // SAFETY: same as above; shared access only reads the Send + Sync closure
+    // and atomics and passes the thread-safe queue handle to libdispatch.
+    unsafe impl Sync for Watcher {}
+
+    struct Scheduled {
+        watcher: *const Watcher,
+        generation: u64,
+    }
+
+    extern "C" fn store_changed(
+        _store: SCDynamicStoreRef,
+        _changed_keys: CFArrayRef,
+        info: *mut c_void,
+    ) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if info.is_null() {
+                return;
+            }
+            // SAFETY: `info` is the leaked Box<Watcher> from `start`, alive for
+            // the life of the process.
+            let watcher = unsafe { &*(info as *const Watcher) };
+            let generation = watcher.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let scheduled = Box::into_raw(Box::new(Scheduled {
+                watcher: info as *const Watcher,
+                generation,
+            }));
+            // SAFETY: valid serial queue and owned context; `deliver` reclaims
+            // the Box exactly once and reads the leaked watcher.
+            unsafe {
+                let when = dispatch_time(0, DEBOUNCE_NANOS);
+                dispatch_after_f(when, watcher.queue, scheduled.cast(), deliver);
+            }
+        }));
+    }
+
+    extern "C" fn deliver(context: *mut c_void) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if context.is_null() {
+                return;
+            }
+            // SAFETY: `context` is the Box<Scheduled> passed by `store_changed`,
+            // delivered once by libdispatch.
+            let scheduled = unsafe { Box::from_raw(context.cast::<Scheduled>()) };
+            if scheduled.watcher.is_null() {
+                return;
+            }
+            // SAFETY: the watcher is leaked for the life of the process.
+            let watcher = unsafe { &*scheduled.watcher };
+            if should_deliver(
+                scheduled.generation,
+                watcher.generation.load(Ordering::SeqCst),
+            ) {
+                (watcher.changed)();
+            }
+        }));
+    }
+
+    pub(super) fn start(changed: Box<dyn Fn() + Send + Sync + 'static>) -> bool {
+        let Some(keys) = cf_array(&["State:/Network/Global/IPv4"]) else {
+            return false;
+        };
+        let Some(patterns) = cf_array(&["State:/Network/Interface/[^/]+/IPv4"]) else {
+            cf_release(keys);
+            return false;
+        };
+        let Some(name) = cf_string("dev.lanslice.gui.network-watch") else {
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        };
+        // SAFETY: label is NUL-terminated and attributes may be null for a
+        // default private serial queue.
+        let queue = unsafe {
+            dispatch_queue_create(c"dev.lanslice.gui.network-watch".as_ptr(), ptr::null())
+        };
+        if queue.is_null() {
+            cf_release(name);
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        }
+
+        let watcher = Box::into_raw(Box::new(Watcher {
+            changed,
+            queue,
+            generation: AtomicU64::new(0),
+        }));
+        let context = SCDynamicStoreContext {
+            version: 0,
+            info: watcher.cast(),
+            retain: None,
+            release: None,
+            copy_description: None,
+        };
+        // SAFETY: name is a live CF string, `store_changed` matches the callback
+        // ABI, and `context` is valid for the call.
+        let store = unsafe { SCDynamicStoreCreate(ptr::null(), name, store_changed, &context) };
+        cf_release(name);
+        if store.is_null() {
+            // SAFETY: the store never started, so the watcher was never shared.
+            unsafe { drop(Box::from_raw(watcher)) };
+            cf_release(patterns);
+            cf_release(keys);
+            return false;
+        }
+        // SAFETY: store is live and keys/patterns are live CF arrays of strings.
+        let keys_set = unsafe { SCDynamicStoreSetNotificationKeys(store, keys, patterns) } != 0;
+        cf_release(patterns);
+        cf_release(keys);
+        if !keys_set {
+            cf_release(store);
+            // SAFETY: no dispatch queue is attached yet, so no callback can run.
+            unsafe { drop(Box::from_raw(watcher)) };
+            return false;
+        }
+        // SAFETY: store is live and queue is a valid libdispatch queue.
+        let queue_set = unsafe { SCDynamicStoreSetDispatchQueue(store, queue) } != 0;
+        if !queue_set {
+            cf_release(store);
+            // SAFETY: attaching the queue failed, so no callback was scheduled.
+            unsafe { drop(Box::from_raw(watcher)) };
+            return false;
+        }
+        // Store, queue and watcher intentionally live for the process lifetime.
+        true
+    }
+
+    pub(super) fn relieve_memory() {
+        // SAFETY: NULL selects all malloc zones; goal 0 asks for maximum relief.
+        unsafe {
+            malloc_zone_pressure_relief(ptr::null_mut(), 0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +804,24 @@ mod tests {
         assert!(!reveal_files(&[dir.join("gone")]));
         assert!(reveal_files(&[a, b.clone()]));
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn debounce_delivers_only_latest_generation() {
+        assert!(should_deliver(3, 3));
+        assert!(!should_deliver(2, 3));
+        assert!(!should_deliver(1, 3));
+    }
+
+    #[test]
+    fn relieve_memory_returns() {
+        relieve_memory();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_watch_starts_once() {
+        assert!(watch_network(|| {}));
+        assert!(!watch_network(|| {}));
     }
 }
