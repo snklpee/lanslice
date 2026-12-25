@@ -6,7 +6,7 @@
 # opening it), then stages only Lanslice.app plus an /Applications symlink,
 # verifies the signature and image, and writes
 # dist/Lanslice-<full-semver>-<arch>.dmg (for example
-# dist/Lanslice-0.2.0-alpha.5-arm64.dmg), reading LansliceVersion from
+# dist/Lanslice-0.2.0-alpha.6-arm64.dmg), reading LansliceVersion from
 # Info.plist. --skip-build reuses an existing dist/Lanslice.app as-is.
 set -euo pipefail
 

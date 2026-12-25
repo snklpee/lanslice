@@ -25,3 +25,6 @@ Status: accepted (2026-12-25). Product contract:
   redrawn as a custom symbol by `make-symbol.swift` because tiles accept only
   symbols. The mark belongs to its owner, not to this project: reconsider it
   before publishing.
+- **On a non-Retina display tile icons sit about 1 px low.** Apple's own tiles
+  do too (0.7-1.4 px in a user screenshot; ours was 1.4). The symbol size of 88
+  removes our share of the rounding; the rest is Control Center's.

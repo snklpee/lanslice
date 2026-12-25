@@ -51,7 +51,9 @@ func svg(centre: CGPoint, scale: CGFloat) -> String {
 // Positions follow Apple's template: small scale, capital letters 70.459 high.
 let baseline: CGFloat = 696
 let capline: CGFloat = 625.541
-let size: CGFloat = 99
+// Control Center draws tiles at 22 pt and rounds the symbol's height up to whole
+// points, which pushes it down. 88 fills its height, so it stays centred.
+let size: CGFloat = 88
 let columns: [(String, CGFloat)] = [("Ultralight", 559.711), ("Regular", 1449.84), ("Black", 2933.4)]
 var guides = ""
 var symbols = ""
