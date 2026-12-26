@@ -81,7 +81,7 @@ fi
 if [[ "$PROFILE" == "release" ]]; then
   BUILD_FLAGS=(--release --locked)
 else
-  BUILD_FLAGS=()
+  BUILD_FLAGS=(--locked)
 fi
 
 echo "Building lanslice-gui ($PROFILE)…"

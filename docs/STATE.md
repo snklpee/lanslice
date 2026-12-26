@@ -30,6 +30,11 @@
 
 ## Last verified
 
+2026-12-26, alpha.9: CI green on GitHub (macOS, Linux, Windows); release built by
+the tag workflow, checksums and attestations verified, Apple silicon CLI served a
+folder, and the app from the DMG started under a test ID. Not tried: first launch
+of a browser-downloaded DMG through Gatekeeper, Intel, Windows and Linux builds.
+
 2026-12-26, alpha.8: all checks; the installed alpha.7 updated from an alpha.8 DMG
 under a test ID kept every setting (all changed from their defaults), and a change
 made just before quitting was saved. A stand-in app's login item stayed enabled
