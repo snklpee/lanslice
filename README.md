@@ -6,7 +6,7 @@
   <a href="https://snklpee.github.io/lanslice/docs.html">Docs</a> ·
   <a href="https://github.com/snklpee/lanslice/releases">Download</a>
 </p>
-<p align="center"><a href="https://github.com/snklpee/lanslice/actions/workflows/ci.yml"><img src="https://github.com/snklpee/lanslice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a></p>
+<p align="center"><a href="https://github.com/snklpee/lanslice/actions/workflows/ci.yml?query=event%3Apull_request"><img src="https://github.com/snklpee/lanslice/actions/workflows/ci.yml/badge.svg?event=pull_request" alt="Pull request CI status"></a></p>
 
 ![The Share link tab with a QR code and the shared folder's contents](site/img/link.png)
 
