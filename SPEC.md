@@ -61,7 +61,18 @@ was not given, restart discovery with `discovery_with_qr`, draw the QR code and
 continue listing devices (including the phone that scans it). Interactive mode
 also accepts `r` at the prompt to show the QR code on demand.
 
+### Local automation
+
+The [control protocol](docs/CLI.md) runs over standard input and output. A GUI
+can own a child process and issue transfer commands without a network control
+port. Keep approval decisions local and bind them to the current request ID.
+
 ## Web API contract (v1)
+
+From alpha.10 both desktop and command-line browser links require HTTPS. Generate
+a fresh self-signed certificate per session, cover the advertised IP addresses
+and display its SHA-256 fingerprint locally. Never downgrade to plaintext.
+The link token remains mandatory. See [decision 0009](docs/decisions/0009-https.md).
 
 All routes are under `/s/{token}` where `token` is 22 base64url chars from 16 random bytes.
 Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/`.
@@ -71,7 +82,7 @@ Requests without the exact token get 404. `/s/{token}` redirects to `/s/{token}/
 - `GET /s/{token}/assets/fonts/{font}` → embedded local font files
 - `GET /s/{token}/api/info` →
   ```json
-  {"version":"0.2.0-alpha.9","folder":"camera-roll","readOnly":false,"maxUpload":null,
+  {"version":"0.2.0-alpha.10","folder":"camera-roll","readOnly":false,"maxUpload":null,
    "includeHidden":false,"quickShare":true,"deviceName":"lanslice (MacBook)","platform":"macos"}
   ```
 - `GET /s/{token}/api/list?path=<relative dir>` →
@@ -526,7 +537,7 @@ Using pinned git dependency `rqs_lib` from `asulwer/rquickshare` rev
   token gating, path traversal/symlink denial, list, upload incl. rename/limit/read-only, download
   incl. Range, headers, static assets).
 - Real CLI smoke test: start `lanslice --yes` on this Mac; verify mDNS advert via `dns-sd -B`,
-  HTTP via the advertised LAN IP (not only localhost), QR renders, upload/download work,
+  HTTPS via the advertised LAN IP (not only localhost), QR renders, upload/download work,
   process exits cleanly with Ctrl+C.
 - Browser E2E with preview tools at iPhone + desktop viewports: load, navigate, search, upload
   (file + folder), download, read-only, error states; screenshots inspected.

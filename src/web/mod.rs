@@ -8,7 +8,7 @@
 mod path;
 
 use std::collections::HashSet;
-use std::io::{self, SeekFrom};
+use std::io::{self, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -591,34 +591,56 @@ async fn commit_upload(dir: &Path, name: &str, temp: &Path) -> Result<(String, b
     ))
 }
 
+#[derive(Debug)]
 enum CopyError {
     Exists,
     Io(io::Error),
 }
 
 async fn copy_exclusive(temp: &Path, candidate: &Path) -> Result<(), CopyError> {
-    let mut out = match tokio::fs::OpenOptions::new()
+    let temp = temp.to_owned();
+    let candidate = candidate.to_owned();
+    // Keep open/copy/flush/cleanup in one blocking task. Dropping the awaiting
+    // future during shutdown then detaches this task instead of cancelling
+    // mid-copy, so a failure is cleaned up and a success is a complete file.
+    run_copy(move || {
+        let src = std::fs::File::open(&temp).map_err(CopyError::Io)?;
+        copy_exclusive_stream(src, &candidate)
+    })
+    .await
+}
+
+async fn run_copy(
+    copy: impl FnOnce() -> Result<(), CopyError> + Send + 'static,
+) -> Result<(), CopyError> {
+    match tokio::task::spawn_blocking(copy).await {
+        Ok(result) => result,
+        Err(e) => Err(CopyError::Io(io::Error::other(format!(
+            "upload fallback copy task failed: {e}"
+        )))),
+    }
+}
+
+fn copy_exclusive_stream<R: io::Read>(mut src: R, candidate: &Path) -> Result<(), CopyError> {
+    let mut out = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(candidate)
-        .await
     {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(CopyError::Exists),
         Err(e) => return Err(CopyError::Io(e)),
     };
-    let res: io::Result<()> = async {
-        let mut src = tokio::fs::File::open(temp).await?;
-        tokio::io::copy(&mut src, &mut out).await?;
-        out.flush().await?;
+    let res = (|| -> io::Result<()> {
+        io::copy(&mut src, &mut out)?;
+        out.flush()?;
         Ok(())
-    }
-    .await;
+    })();
     drop(out);
     match res {
         Ok(()) => Ok(()),
         Err(e) => {
-            let _ = tokio::fs::remove_file(candidate).await;
+            let _ = std::fs::remove_file(candidate);
             Err(CopyError::Io(e))
         }
     }
@@ -1090,5 +1112,125 @@ mod tests {
         assert!(!token_ok("abc", "abd"));
         assert!(!token_ok("ab", "abc"));
         assert!(!token_ok("", ""));
+    }
+
+    #[tokio::test]
+    async fn copy_exclusive_fallback_copies_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join(".lanslice-upload-test.part");
+        let candidate = dir.path().join("saved.txt");
+        std::fs::write(&temp, b"uploaded bytes").unwrap();
+
+        copy_exclusive(&temp, &candidate).await.unwrap();
+        assert_eq!(std::fs::read(&candidate).unwrap(), b"uploaded bytes");
+        assert!(temp.is_file(), "caller removes the temp file after commit");
+
+        // An existing destination is never overwritten.
+        std::fs::write(&candidate, b"keep me").unwrap();
+        std::fs::write(&temp, b"new bytes").unwrap();
+        assert!(matches!(
+            copy_exclusive(&temp, &candidate).await,
+            Err(CopyError::Exists)
+        ));
+        assert_eq!(std::fs::read(&candidate).unwrap(), b"keep me");
+
+        // Existing symlinks are collisions too.
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("outside.txt");
+            let link = dir.path().join("saved-link.txt");
+            std::fs::write(&target, b"outside").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(matches!(
+                copy_exclusive(&temp, &link).await,
+                Err(CopyError::Exists)
+            ));
+            assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+        }
+
+        // The source is opened before the destination is created, so a
+        // missing temp never leaves an empty final file behind.
+        let missing = dir.path().join("missing.part");
+        let untouched = dir.path().join("never-created.txt");
+        let err = copy_exclusive(&missing, &untouched).await.unwrap_err();
+        match err {
+            CopyError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
+            CopyError::Exists => panic!("missing source should not report Exists"),
+        }
+        assert!(!untouched.exists());
+    }
+
+    struct PartialThenFail {
+        wrote_partial: bool,
+    }
+
+    impl io::Read for PartialThenFail {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.wrote_partial {
+                self.wrote_partial = true;
+                buf[..7].copy_from_slice(b"partial");
+                return Ok(7);
+            }
+            Err(io::Error::other("simulated copy failure"))
+        }
+    }
+
+    #[test]
+    fn copy_exclusive_stream_removes_destination_on_copy_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = dir.path().join("partial.txt");
+        // A reader that fails on its second read exercises cleanup after some
+        // bytes have already reached the new file.
+        let mut reader = PartialThenFail {
+            wrote_partial: false,
+        };
+        let res = copy_exclusive_stream(&mut reader, &candidate);
+        assert!(matches!(res, Err(CopyError::Io(_))));
+        assert!(!candidate.exists(), "partial destination should be removed");
+    }
+
+    #[tokio::test]
+    async fn aborted_copy_exclusive_never_leaves_a_truncated_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        use std::io::Read;
+        use tokio::sync::oneshot;
+
+        struct PausedReader {
+            started: Option<oneshot::Sender<()>>,
+            resume: std::sync::mpsc::Receiver<()>,
+        }
+        impl Read for PausedReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if let Some(started) = self.started.take() {
+                    started.send(()).unwrap();
+                    self.resume
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                }
+                Ok(0)
+            }
+        }
+
+        let candidate = dir.path().join("final.bin");
+        let target = candidate.clone();
+        let (started, ready) = oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let (finished, done) = oneshot::channel();
+        let task = tokio::spawn(run_copy(move || {
+            let pause = PausedReader {
+                started: Some(started),
+                resume: wait,
+            };
+            let reader = Read::chain(b"first".as_slice(), pause).chain(b"last".as_slice());
+            copy_exclusive_stream(reader, &target)?;
+            finished.send(()).unwrap();
+            Ok(())
+        }));
+        ready.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        resume.send(()).unwrap();
+        done.await.unwrap();
+        assert_eq!(std::fs::read(candidate).unwrap(), b"firstlast");
     }
 }

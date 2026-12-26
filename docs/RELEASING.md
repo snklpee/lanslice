@@ -5,7 +5,10 @@ The repository owner releases. Version rules are in [AGENTS.md](../AGENTS.md#ver
 1. On a branch, change the version everywhere AGENTS.md lists (`scripts/version.sh
    --check` compares them) and add a `CHANGELOG.md` section. If dependencies
    changed, run `scripts/licenses.sh`.
-2. Merge to `main` and wait for **CI gate** to pass there.
+2. Merge the checked PR to `main`. CI runs automatically on pull requests only.
+   Before tagging, run `gh workflow run ci.yml --ref main` and wait for **CI gate**
+   to pass on the exact commit you will tag. If `main` moves, tag the verified
+   commit or run CI on the new one.
 3. Tag that commit and push the tag:
 
    ```sh

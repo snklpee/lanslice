@@ -3,7 +3,7 @@
 Compared on 2026-12-16; details may have changed since.
 | Project | Platform | Direction | Phone app | Transport | UI | Licence | Activity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **lanslice** | macOS/Linux/Windows | Send + receive | None | LAN HTTP + Quick Share mDNS/QR | CLI + web | GPL-3.0 | New |
+| **lanslice** | macOS/Linux/Windows | Send + receive | None | LAN HTTPS + Quick Share mDNS/QR | CLI + web | GPL-3.0 | New |
 | [NearDrop](https://github.com/grishka/NearDrop) | macOS | Receive + send (QR) | None | mDNS/TCP | GUI | Unlicense | Active, slow (v2.2.2, 2026-09-19) |
 | [open-quickshare](https://github.com/ignotusbucius/open-quickshare) | Linux | Send + receive | None | BLE, LAN, Wi-Fi Direct | GUI + D-Bus | GPL-3.0 | Very active, young (v0.21.0, 2026-12-15) |
 | [RQuickShare](https://github.com/Martichou/rquickshare) | Linux | Send + receive | None | LAN/mDNS | GUI | GPL-3.0 | Stale (v0.11.5, 2025-02-26) |

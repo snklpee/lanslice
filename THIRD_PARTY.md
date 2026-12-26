@@ -19,6 +19,12 @@ components. All are compatible with that licence.
 - Because this dependency is GPL-3.0, `lanslice` is distributed under
   GPL-3.0-only. The full licence text is in [`LICENSE`](LICENSE).
 
+## Browser transport
+
+Hyper and hyper-util serve HTTP over tokio-rustls and rustls with ring.
+rcgen creates the session certificate and RustCrypto sha2 computes the
+fingerprint. See [licence texts](THIRD_PARTY_LICENSES.txt).
+
 ## GUI toolkit
 
 **[Rune](https://github.com/anomalyco/rune)** — pinned to commit

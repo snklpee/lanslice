@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{bail, Context};
-use axum::serve::ListenerExt;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -20,6 +19,7 @@ use crate::net;
 use crate::qr::render_svg;
 use crate::quick::{QuickReceiver, QuickService, ReceivePolicy};
 use crate::stats::Stats;
+use crate::tls;
 use crate::util::random_token;
 use crate::web::{self, AppState, WebConfig};
 
@@ -59,6 +59,10 @@ pub struct ShareInfo {
     pub folder_name: String,
     pub token: String,
     pub url: String,
+    /// Lowercase hex SHA-256 of the ephemeral self-signed certificate.
+    pub fingerprint: String,
+    /// DER-encoded certificate for this session (memory only).
+    pub cert_der: Vec<u8>,
     pub port: u16,
     pub ip: IpAddr,
     pub iface: Option<String>,
@@ -194,6 +198,13 @@ pub async fn start_share_with_stats(
     let url = net::share_url(selection.primary, port, &token);
     let qr_svg = render_svg(&url).unwrap_or_default();
 
+    let advertised: Vec<Ipv4Addr> = std::iter::once(selection.primary)
+        .chain(selection.alternates.iter().map(|c| c.ip))
+        .collect();
+    let identity = tls::generate(&advertised).context("could not generate TLS certificate")?;
+    let fingerprint = identity.fingerprint.clone();
+    let cert_der = identity.cert_der.clone();
+
     // Mirror the CLI: a read-only share accepts no incoming Quick Share
     // transfers, so the engine is not started for it.
     let mut quick_warning: Option<String> = None;
@@ -240,15 +251,12 @@ pub async fn start_share_with_stats(
     });
     let app = web::router(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let acceptor = identity.acceptor;
     let mut server: JoinHandle<()> = tokio::spawn(async move {
-        let listener = listener.tap_io(|stream| {
-            let _ = stream.set_nodelay(true);
-        });
-        if let Err(e) = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            })
-            .await
+        if let Err(e) = tls::serve(listener, acceptor, app, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
         {
             eprintln!("lanslice web server error: {e}");
         }
@@ -273,6 +281,8 @@ pub async fn start_share_with_stats(
         folder_name,
         token,
         url,
+        fingerprint,
+        cert_der,
         port,
         ip: IpAddr::V4(selection.primary),
         iface: selection.primary_iface.clone(),

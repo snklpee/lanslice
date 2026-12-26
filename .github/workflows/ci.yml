@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  # Run manually on main before tagging a release (see docs/RELEASING.md).
   workflow_dispatch:
 
 permissions:

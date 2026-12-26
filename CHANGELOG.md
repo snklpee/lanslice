@@ -2,6 +2,13 @@
 
 Versions follow [SemVer](https://semver.org/). Pre-releases can still change.
 
+## 0.2.0-alpha.10 (unreleased)
+
+- Browser links now use HTTPS. Check the self-signed certificate fingerprint
+  against the sharing computer before opening a link.
+- Added local JSON Lines control for front ends and automation.
+- Expanded source build and installation instructions.
+
 ## 0.2.0-alpha.9 (2026-12-26)
 
 The first public release. Lanslice sends and receives files with Android's Quick

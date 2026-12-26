@@ -334,7 +334,7 @@ pub fn current_network_is_trusted(trusted: &[String]) -> bool {
 
 /// Build the browser URL shared in the QR code.
 pub fn share_url(host: Ipv4Addr, port: u16, token: &str) -> String {
-    format!("http://{host}:{port}/s/{token}/")
+    format!("https://{host}:{port}/s/{token}/")
 }
 
 #[cfg(test)]
@@ -429,7 +429,7 @@ mod tests {
     fn share_url_is_token_scoped() {
         assert_eq!(
             share_url("192.168.1.23".parse().unwrap(), 40000, "abc123"),
-            "http://192.168.1.23:40000/s/abc123/"
+            "https://192.168.1.23:40000/s/abc123/"
         );
     }
 

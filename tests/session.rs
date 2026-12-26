@@ -9,9 +9,14 @@ use std::time::Duration;
 
 use lanslice::session::{list_folder, start_share, ShareHandle, ShareInfo, ShareSettings};
 use lanslice::stats::TransferKind;
+use std::sync::Arc;
+
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::pki_types::{CertificateDer, IpAddr as TlsIpAddr, ServerName};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
 
 struct Fixture {
     _dir: TempDir,
@@ -129,7 +134,35 @@ fn parse_reply(raw: &[u8]) -> HttpReply {
     }
 }
 
+#[allow(deprecated)] // ring provider is the pinned crypto backend for this crate
+fn tls_client_config(cert_der: &[u8]) -> ClientConfig {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(cert_der.to_vec()))
+        .expect("session certificate should be valid DER");
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+async fn tls_connect(cert_der: &[u8], port: u16) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let config = tls_client_config(cert_der);
+    let connector = TlsConnector::from(Arc::new(config));
+    let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .expect("connect to share server");
+    let server_name = ServerName::IpAddress(TlsIpAddr::from(Ipv4Addr::LOCALHOST));
+    connector
+        .connect(server_name, tcp)
+        .await
+        .expect("TLS handshake with session certificate")
+}
+
 async fn http_request(
+    cert_der: &[u8],
     port: u16,
     method: &str,
     target: &str,
@@ -137,9 +170,7 @@ async fn http_request(
     body: &[u8],
 ) -> HttpReply {
     tokio::time::timeout(Duration::from_secs(5), async move {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-            .await
-            .expect("connect to share server");
+        let mut stream = tls_connect(cert_der, port).await;
         let mut req = format!(
             "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
         );
@@ -175,12 +206,13 @@ async fn http_request(
     .expect("HTTP request timed out")
 }
 
-async fn http_get(port: u16, target: &str) -> HttpReply {
-    http_request(port, "GET", target, &[], &[]).await
+async fn http_get(cert_der: &[u8], port: u16, target: &str) -> HttpReply {
+    http_request(cert_der, port, "GET", target, &[], &[]).await
 }
 
-async fn http_put(port: u16, target: &str, body: &[u8]) -> HttpReply {
+async fn http_put(cert_der: &[u8], port: u16, target: &str, body: &[u8]) -> HttpReply {
     http_request(
+        cert_der,
         port,
         "PUT",
         target,
@@ -194,8 +226,8 @@ async fn http_put(port: u16, target: &str, body: &[u8]) -> HttpReply {
 fn parse_share_url(info: &ShareInfo) -> (Ipv4Addr, u16, String) {
     let rest = info
         .url
-        .strip_prefix("http://")
-        .expect("url should be plain http");
+        .strip_prefix("https://")
+        .expect("url should use https");
     let (authority, path) = rest.split_once('/').expect("url should have a path");
     let (host, port) = authority.split_once(':').expect("url should have a port");
     let host: Ipv4Addr = host.parse().expect("url host should be an IPv4 address");
@@ -204,7 +236,7 @@ fn parse_share_url(info: &ShareInfo) -> (Ipv4Addr, u16, String) {
     assert_eq!(segments.len(), 2, "path was {path}");
     assert_eq!(segments[0], "s");
     let token = segments[1].to_string();
-    assert_eq!(info.url, format!("http://{host}:{port}/s/{token}/"));
+    assert_eq!(info.url, format!("https://{host}:{port}/s/{token}/"));
     (host, port, token)
 }
 
@@ -245,6 +277,23 @@ async fn start_share_returns_complete_info_with_valid_qr() {
     assert_eq!(info.quick_warning, None);
     assert!(handle.quick().is_none());
 
+    // Ephemeral certificate and fingerprint are exposed for trusted tests.
+    assert!(!info.cert_der.is_empty());
+    assert_eq!(info.fingerprint.len(), 64);
+    assert!(info
+        .fingerprint
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    let mut hasher = sha2::Sha256::new();
+    use sha2::Digest as _;
+    hasher.update(&info.cert_der);
+    let expected: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(info.fingerprint, expected);
+
     assert!(
         info.qr_svg.starts_with("<?xml"),
         "qr was {}",
@@ -269,7 +318,7 @@ async fn advertised_url_serves_info_list_download_and_upload() {
     assert_eq!(token, info.token);
 
     // API info.
-    let r = http_get(port, &format!("/s/{token}/api/info")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/info")).await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.header("content-type"), Some("application/json"));
     let j = r.json();
@@ -283,7 +332,7 @@ async fn advertised_url_serves_info_list_download_and_upload() {
     assert_eq!(j["platform"], std::env::consts::OS);
 
     // API list: dirs before files, dotfiles and symlinks hidden.
-    let r = http_get(port, &format!("/s/{token}/api/list")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/list")).await;
     assert_eq!(r.status, 200, "{}", r.text());
     let j = r.json();
     assert_eq!(j["path"], "");
@@ -303,20 +352,21 @@ async fn advertised_url_serves_info_list_download_and_upload() {
     assert_eq!(j["totalSize"], 5);
 
     // Root UI page is served too.
-    let r = http_get(port, &format!("/s/{token}/")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/")).await;
     assert_eq!(r.status, 200);
     assert!(r.header("content-type").unwrap().starts_with("text/html"));
 
     // Wrong token returns a bare 404.
-    let r = http_get(port, "/s/wrong-token/api/info").await;
+    let r = http_get(&info.cert_der, port, "/s/wrong-token/api/info").await;
     assert_eq!(r.status, 404);
     assert!(r.body.is_empty());
-    let r = http_get(port, &format!("/s/{token}x/api/list")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}x/api/list")).await;
     assert_eq!(r.status, 404);
 
     // Upload raw bytes over HTTP and verify they land on disk.
     let payload = b"uploaded over raw HTTP\n\x00\x01\xff".to_vec();
     let r = http_put(
+        &info.cert_der,
         port,
         &format!("/s/{token}/api/upload?path=up.bin"),
         &payload,
@@ -331,7 +381,12 @@ async fn advertised_url_serves_info_list_download_and_upload() {
     assert_eq!(std::fs::read(fx.root.join("up.bin")).unwrap(), payload);
 
     // And download it back through the API.
-    let r = http_get(port, &format!("/s/{token}/api/download?path=up.bin")).await;
+    let r = http_get(
+        &info.cert_der,
+        port,
+        &format!("/s/{token}/api/download?path=up.bin"),
+    )
+    .await;
     assert_eq!(r.status, 200);
     assert_eq!(r.body, payload);
 
@@ -351,14 +406,20 @@ async fn read_only_share_rejects_uploads_and_never_starts_quick_share() {
     assert!(!info.quick_ready);
     let (_, port, token) = parse_share_url(&info);
 
-    let r = http_get(port, &format!("/s/{token}/api/info")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/info")).await;
     assert_eq!(r.status, 200);
     let j = r.json();
     assert_eq!(j["readOnly"], true);
     assert_eq!(j["quickShare"], false);
     assert_eq!(j["deviceName"], "Desk");
 
-    let r = http_put(port, &format!("/s/{token}/api/upload?path=nope.txt"), b"x").await;
+    let r = http_put(
+        &info.cert_der,
+        port,
+        &format!("/s/{token}/api/upload?path=nope.txt"),
+        b"x",
+    )
+    .await;
     assert_eq!(r.status, 403);
     assert!(r.json()["error"].as_str().unwrap().contains("read-only"));
     assert!(!fx.root.join("nope.txt").exists());
@@ -375,15 +436,106 @@ async fn read_only_share_rejects_uploads_and_never_starts_quick_share() {
     assert!(!info.quick_ready);
     assert_eq!(info.quick_warning, None);
     assert!(handle.quick().is_none());
+
     let (_, port, token) = parse_share_url(info);
-    let r = http_get(port, &format!("/s/{token}/api/info")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/info")).await;
     assert_eq!(r.status, 200);
     assert_eq!(r.json()["readOnly"], true);
     assert_eq!(r.json()["quickShare"], false);
-    let r = http_get(port, &format!("/s/{token}/api/quick/state")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/quick/state")).await;
     assert_eq!(r.status, 200);
     assert_eq!(r.json()["available"], false);
     handle.stop().await;
+}
+
+#[tokio::test]
+async fn plaintext_requests_are_rejected_while_tls_still_serves() {
+    let fx = Fixture::new();
+    let handle = start_ok(fx.settings()).await;
+    let info = handle.info().clone();
+    let (_, port, token) = parse_share_url(&info);
+
+    let raw = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .expect("connect to plaintext attempt");
+        let req = format!(
+            "GET /s/{token}/api/info HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        let _ = tcp.write_all(req.as_bytes()).await;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match tcp.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        buf
+    })
+    .await
+    .expect("plaintext attempt should be closed promptly");
+    assert!(
+        !raw.windows(5).any(|w| w == b"HTTP/"),
+        "plaintext client must not receive an HTTP response: {:?}",
+        String::from_utf8_lossy(&raw)
+    );
+
+    // The TLS listener is unaffected.
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/info")).await;
+    assert_eq!(r.status, 200);
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn certificate_covers_advertised_ip_and_localhost() {
+    let fx = Fixture::new();
+    let handle = start_ok(fx.settings()).await;
+    let info = handle.info().clone();
+    let (_, port, token) = parse_share_url(&info);
+    let config = tls_client_config(&info.cert_der);
+    let connector = TlsConnector::from(Arc::new(config));
+    let names = [
+        ServerName::try_from("localhost").unwrap(),
+        ServerName::IpAddress(TlsIpAddr::from(info.ip)),
+    ];
+    for name in names {
+        // Connect on loopback, but verify the certificate against the
+        // advertised name/IP it claims to cover.
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let mut stream = tokio::time::timeout(Duration::from_secs(5), connector.connect(name, tcp))
+            .await
+            .expect("handshake timeout")
+            .expect("certificate should cover advertised IP and localhost");
+        let req = format!(
+            "GET /s/{token}/api/info HTTP/1.1\r\nHost: lanslice\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let reply = parse_reply(&raw);
+        assert_eq!(reply.status, 200);
+    }
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn each_session_gets_a_fresh_certificate_and_url() {
+    let fx = Fixture::new();
+    let first = start_ok(fx.settings()).await;
+    let a = first.info().clone();
+    let second = start_ok(fx.settings()).await;
+    let b = second.info().clone();
+    assert_ne!(a.token, b.token);
+    assert_ne!(a.cert_der, b.cert_der);
+    assert_ne!(a.fingerprint, b.fingerprint);
+    assert_eq!(a.fingerprint.len(), 64);
+    assert_eq!(b.fingerprint.len(), 64);
+    first.stop().await;
+    second.stop().await;
 }
 
 #[tokio::test]
@@ -392,7 +544,7 @@ async fn stop_shuts_down_the_listening_socket() {
     let handle = start_ok(fx.settings()).await;
     let info = handle.info().clone();
     let (_, port, token) = parse_share_url(&info);
-    let r = http_get(port, &format!("/s/{token}/api/info")).await;
+    let r = http_get(&info.cert_der, port, &format!("/s/{token}/api/info")).await;
     assert_eq!(r.status, 200);
 
     handle.stop().await;
@@ -526,6 +678,7 @@ async fn share_records_browser_upload_and_download_stats() {
 
     let payload = b"stats payload bytes".to_vec();
     let r = http_put(
+        &info.cert_der,
         port,
         &format!("/s/{token}/api/upload?path=stats.txt"),
         &payload,
@@ -533,7 +686,12 @@ async fn share_records_browser_upload_and_download_stats() {
     .await;
     assert_eq!(r.status, 201, "{}", r.text());
 
-    let r = http_get(port, &format!("/s/{token}/api/download?path=stats.txt")).await;
+    let r = http_get(
+        &info.cert_der,
+        port,
+        &format!("/s/{token}/api/download?path=stats.txt"),
+    )
+    .await;
     assert_eq!(r.status, 200);
     assert_eq!(r.body, payload);
 
@@ -562,5 +720,26 @@ async fn share_records_browser_upload_and_download_stats() {
         .iter()
         .any(|h| h.kind == TransferKind::BrowserDownload && h.ok && h.files == 1));
 
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn certificate_matches_advertised_ip_and_rejects_unrelated_ip() {
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    let advertised = Ipv4Addr::new(192, 0, 2, 17);
+    settings.host = Some(advertised);
+    let handle = start_ok(settings).await;
+    let info = handle.info();
+    let connector = TlsConnector::from(Arc::new(tls_client_config(&info.cert_der)));
+    for ip in [advertised, Ipv4Addr::new(192, 0, 2, 18)] {
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, info.port))
+            .await
+            .unwrap();
+        let result = connector
+            .connect(ServerName::IpAddress(TlsIpAddr::from(ip)), tcp)
+            .await;
+        assert_eq!(result.is_ok(), ip == advertised);
+    }
     handle.stop().await;
 }

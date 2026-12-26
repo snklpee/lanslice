@@ -343,6 +343,24 @@ fn qr_card(s: &State, info: &ShareInfo, t: &Palette) -> El {
     )
 }
 
+fn format_cert_fingerprint(raw: &str) -> String {
+    let hex: String = raw.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.is_empty() {
+        return raw.trim().to_string();
+    }
+    let chars: Vec<char> = hex.chars().collect();
+    chars
+        .chunks(32)
+        .map(|line| {
+            line.chunks(4)
+                .map(|group| group.iter().collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn link_status_card(info: &ShareInfo, t: &Palette) -> El {
     let mode_chip = if info.quick_ready {
         chip(
@@ -406,6 +424,33 @@ fn link_status_card(info: &ShareInfo, t: &Palette) -> El {
                     .wrap(),
             ),
     ];
+    children.push(
+        col()
+            .w_full()
+            .padding(10.0)
+            .gap(5.0)
+            .radius(10.0)
+            .fill(t.code_bg)
+            .border(1.0, t.card_border.alpha(0.7))
+            .child(
+                text("Certificate SHA-256")
+                    .font(sans(11.5, 650.0))
+                    .color(t.text),
+            )
+            .child(
+                text(format_cert_fingerprint(&info.fingerprint))
+                    .key("cert-fingerprint")
+                    .font(mono(11.0, 550.0))
+                    .color(t.text)
+                    .wrap(),
+            )
+            .child(
+                text("Each share has a new self-signed certificate. Compare this fingerprint with the one in your browser before continuing.")
+                    .font(sans(11.5, 500.0))
+                    .color(t.muted)
+                    .wrap(),
+            ),
+    );
     if info.fallback_loopback {
         children.push(callout(
             "No LAN address found. This link only works on this computer.",
