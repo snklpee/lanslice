@@ -51,7 +51,7 @@ bash gui/scripts/package-macos.sh          # release build + dist/Lanslice-<vers
 
 ## Security invariants (do not weaken)
 
-- Every web route lives under `/s/<token>/` (22 base64url chars from 16 random bytes). Requests without the exact token get 404; the QR/URL is effectively the password. Plain HTTP on a trusted LAN only — no TLS, no cloud/account, no external requests.
+- Every web route lives under `/s/<token>/` (22 base64url chars from 16 random bytes). Requests without the exact token get 404; the QR/URL is effectively the password. HTTPS on a trusted LAN only — no plaintext fallback, no cloud/account, no external requests.
 - Expose only the chosen directory. Server-side path validation must reject traversal, absolute paths, backslashes, control chars, invalid/Windows-reserved names, `.lanslice-*` reserved names, symlinks, and special files. Dotfiles stay hidden unless `--include-hidden`; symlinks and reserved names are never served even then.
 - Uploads are streamed raw-body `PUT`s and never overwrite: collisions become `name (1).ext`. Enforce upload size limits and read-only mode (`--read-only` disables browser uploads and Quick Share receive).
 - Keep response headers intact: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, `no-store`, and the strict self-only CSP. Web assets must stay inline-script/style free with zero external requests; never build DOM from server strings with `innerHTML`.

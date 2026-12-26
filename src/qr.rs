@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn terminal_qr_contains_no_raw_escape_leak_at_end() {
-        let out = render_terminal("http://192.168.1.23:40000/s/0123456789abcdef0123456789abcdef/")
+        let out = render_terminal("https://192.168.1.23:40000/s/0123456789abcdef0123456789abcdef/")
             .unwrap();
         assert!(out.ends_with(RESET) || out.ends_with('\n'));
         assert!(out.contains('█') || out.contains('▀') || out.contains('▄'));

@@ -2,6 +2,9 @@
 
 ## Current outcome
 
+- Alpha.10 in development. HTTPS replaces the original plaintext LAN contract
+  ([decision 0009](decisions/0009-https.md)). See [CLI control](CLI.md) and verification below. Alpha.9 remains the public build.
+
 - Version `0.2.0-alpha.9` is the first public release: repository, CI, website and
   draft-then-publish releases ([decision 0008](decisions/0008-public-repository.md)).
 - Version `0.2.0-alpha.8` hardens saved settings across updates
@@ -29,6 +32,13 @@
   and [decision 0003](decisions/0003-share-menu.md).
 
 ## Last verified
+
+2026-12-26, alpha.10 local macOS work on feat/https-control after merging
+dependency PRs 1–3 upstream. Workspace tests 284 passed, 2 ignored. Formatting,
+Clippy, licence check, GUI debug scenes, website build and ShellCheck passed.
+Live loopback CLI verified TLS rotation, fingerprint, plaintext rejection,
+token gating and transfers. Tested alpha.9 CLI installation in a temporary
+directory. CI runs on PRs and manual dispatch. Run it on main before tagging.
 
 2026-12-26, alpha.9: CI green on GitHub (macOS, Linux, Windows); release built by
 the tag workflow, checksums and attestations verified, Apple silicon CLI served a
@@ -100,7 +110,11 @@ timing, trusted auto-accept, identical file).
 
 ## Next action
 
-- Notarization: waits for the owner to join the Apple Developer Program
+- Verify alpha.10 with Android hardware and real browser certificate prompts.
+  Check the live installer and source docs after merge.
+  No alpha.10 release has been published.
+
+- Notarization deferred by the owner
   ([RELEASING.md](RELEASING.md#notarization)).
 - Speed work is paused at the user's request. To resume: repeat a phone transfer
   with the Mac on Ethernet to see whether the router to

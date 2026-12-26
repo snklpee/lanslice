@@ -1,9 +1,10 @@
 //! Command-line interface.
 
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 const EXAMPLES: &str = "\
 Examples:
@@ -12,112 +13,386 @@ Examples:
   lanslice --read-only --yes       Share read-only and auto-accept Quick Share
   lanslice --port 8080 ~/Public    Use a fixed web port
   lanslice send video.mp4          Send a file to an Android phone via Quick Share
+  lanslice control ~/Photos        Drive a share over JSON lines on stdin/stdout
 
 On the phone: scan the QR code with any camera, or open Quick Share and pick this device.";
 
+const ABOUT: &str = "Share a folder with every nearby screen: QR/browser transfers for any device, plus native Android Quick Share.";
+const USAGE: &str = "lanslice [OPTIONS] [DIR]\n       lanslice send [OPTIONS] <FILE>...\n       lanslice control [OPTIONS] [DIR]";
+
+/// Parsed command-line arguments.
+#[derive(Debug)]
+pub struct Cli {
+    /// Send files to an Android device using Quick Share, or run the JSON lines control protocol
+    pub command: Option<Command>,
+
+    /// Directory to share (default: current directory)
+    pub dir: PathBuf,
+
+    /// Quick Share device name shown on nearby phones (default: lanslice (<hostname>))
+    pub name: Option<String>,
+
+    /// Do not draw QR codes in the terminal
+    pub no_qr: bool,
+
+    /// Print engine debug logs
+    pub verbose: bool,
+
+    /// Auto-accept incoming Quick Share transfers (no terminal prompt)
+    pub yes: bool,
+
+    /// Do not accept uploads from browsers or Quick Share
+    pub read_only: bool,
+
+    /// Expose dotfiles in the browser and Quick Share discovery metadata
+    pub include_hidden: bool,
+
+    /// Maximum size per browser upload, e.g. 500MB or 4GiB (default: unlimited)
+    pub max_upload: Option<u64>,
+
+    /// Web server port (default: random free port)
+    pub port: u16,
+
+    /// IPv4 address to put in the QR link (default: auto-detected LAN address)
+    pub host: Option<Ipv4Addr>,
+
+    /// Browser/QR sharing only; do not advertise as a Quick Share device
+    pub no_quick_share: bool,
+
+    /// Print only the browser URL and serve (implies --no-qr and --no-quick-share)
+    pub url_only: bool,
+
+    /// With `control`: run the Quick Share receiver only, without the HTTPS web server
+    pub no_web: bool,
+}
+
+/// The derive macro cannot express the `control [DIR]` positional-after-
+/// subcommand form with a unit subcommand, so parse the same fields through a
+/// private helper and move `control` after its arguments before clap sees them.
 #[derive(Debug, Parser)]
 #[command(
     name = "lanslice",
     version,
-    about = "Share a folder with every nearby screen: QR/browser transfers for any device, plus native Android Quick Share.",
+    about = ABOUT,
     after_help = EXAMPLES,
-    override_usage = "lanslice [OPTIONS] [DIR]\n       lanslice send [OPTIONS] <FILE>...",
+    override_usage = USAGE,
     subcommand_negates_reqs = true,
     disable_help_subcommand = true
 )]
-pub struct Cli {
-    /// Send files to an Android device using Quick Share
+struct RawCli {
+    /// Send files to an Android device using Quick Share, or run the JSON lines control protocol
     #[command(subcommand)]
-    pub command: Option<Command>,
+    command: Option<Command>,
 
     /// Directory to share (default: current directory)
     #[arg(value_name = "DIR", default_value = ".")]
-    pub dir: PathBuf,
+    dir: PathBuf,
 
     /// Quick Share device name shown on nearby phones (default: lanslice (<hostname>))
     #[arg(long, global = true, value_name = "NAME")]
-    pub name: Option<String>,
+    name: Option<String>,
 
     /// Do not draw QR codes in the terminal
     #[arg(long, global = true)]
-    pub no_qr: bool,
+    no_qr: bool,
 
     /// Print engine debug logs
     #[arg(long, global = true)]
-    pub verbose: bool,
+    verbose: bool,
 
     /// Auto-accept incoming Quick Share transfers (no terminal prompt)
     #[arg(short = 'y', long)]
-    pub yes: bool,
+    yes: bool,
 
     /// Do not accept uploads from browsers or Quick Share
     #[arg(long)]
-    pub read_only: bool,
+    read_only: bool,
 
     /// Expose dotfiles in the browser and Quick Share discovery metadata
     #[arg(long)]
-    pub include_hidden: bool,
+    include_hidden: bool,
 
     /// Maximum size per browser upload, e.g. 500MB or 4GiB (default: unlimited)
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
-    pub max_upload: Option<u64>,
+    max_upload: Option<u64>,
 
     /// Web server port (default: random free port)
     #[arg(short = 'p', long, value_name = "PORT", default_value_t = 0)]
-    pub port: u16,
+    port: u16,
 
     /// IPv4 address to put in the QR link (default: auto-detected LAN address)
     #[arg(long, value_name = "IP")]
-    pub host: Option<Ipv4Addr>,
+    host: Option<Ipv4Addr>,
 
     /// Browser/QR sharing only; do not advertise as a Quick Share device
     #[arg(long)]
-    pub no_quick_share: bool,
+    no_quick_share: bool,
 
     /// Print only the browser URL and serve (implies --no-qr and --no-quick-share)
     #[arg(long)]
-    pub url_only: bool,
+    url_only: bool,
+
+    /// With `control`: run the Quick Share receiver only, without the HTTPS web server
+    #[arg(long, visible_aliases = ["receiver-only", "receive-only"])]
+    no_web: bool,
+}
+
+impl From<RawCli> for Cli {
+    fn from(raw: RawCli) -> Self {
+        Self {
+            command: raw.command,
+            dir: raw.dir,
+            name: raw.name,
+            no_qr: raw.no_qr,
+            verbose: raw.verbose,
+            yes: raw.yes,
+            read_only: raw.read_only,
+            include_hidden: raw.include_hidden,
+            max_upload: raw.max_upload,
+            port: raw.port,
+            host: raw.host,
+            no_quick_share: raw.no_quick_share,
+            url_only: raw.url_only,
+            no_web: raw.no_web,
+        }
+    }
+}
+
+impl CommandFactory for Cli {
+    fn command() -> clap::Command {
+        <RawCli as CommandFactory>::command()
+    }
+
+    fn command_for_update() -> clap::Command {
+        <RawCli as CommandFactory>::command_for_update()
+    }
+}
+
+impl FromArgMatches for Cli {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        RawCli::from_arg_matches(matches).map(Cli::from)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = RawCli::from_arg_matches(matches)?.into();
+        Ok(())
+    }
+}
+
+impl Parser for Cli {
+    fn parse() -> Self {
+        let args = preprocess_control_args(std::env::args_os());
+        match <RawCli as Parser>::try_parse_from(args) {
+            Ok(raw) => raw.into(),
+            Err(err) => err.exit(),
+        }
+    }
+
+    fn try_parse() -> Result<Self, clap::Error> {
+        let args = preprocess_control_args(std::env::args_os());
+        <RawCli as Parser>::try_parse_from(args).map(Cli::from)
+    }
+
+    fn parse_from<I, T>(itr: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let args = preprocess_control_args(itr);
+        match <RawCli as Parser>::try_parse_from(args) {
+            Ok(raw) => raw.into(),
+            Err(err) => err.exit(),
+        }
+    }
+
+    fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let args = preprocess_control_args(itr);
+        <RawCli as Parser>::try_parse_from(args).map(Cli::from)
+    }
+}
+
+fn option_takes_value(arg: &str) -> bool {
+    matches!(arg, "--name" | "--max-upload" | "--port" | "-p" | "--host")
+}
+
+/// Find a `--` separator in the arguments after `control`, ignoring tokens
+/// consumed as option values, and report whether a positional DIR appeared
+/// before it.
+fn scan_control_suffix(suffix: &[OsString]) -> (Option<usize>, bool) {
+    let mut j = 0;
+    let mut has_positional = false;
+    while j < suffix.len() {
+        let Some(token) = suffix[j].to_str() else {
+            has_positional = true;
+            j += 1;
+            continue;
+        };
+        if token == "--" {
+            return (Some(j), has_positional);
+        }
+        if token.starts_with('-') && token != "-" {
+            if option_takes_value(token) {
+                j += 2;
+            } else {
+                j += 1;
+            }
+            continue;
+        }
+        has_positional = true;
+        j += 1;
+    }
+    (None, has_positional)
+}
+
+/// Rewrite `lanslice control [OPTIONS] [DIR]` into the equivalent root
+/// invocation `lanslice [OPTIONS] [DIR] control` so the shared positional DIR
+/// and root options work before or after the subcommand.
+fn preprocess_control_args<I, T>(itr: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let mut args: Vec<OsString> = itr.into_iter().map(Into::into).collect();
+    let mut i = 1;
+    let mut saw_root_dir = false;
+    while i < args.len() {
+        let Some(arg) = args[i].to_str() else {
+            break;
+        };
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with('-') && arg != "-" {
+            // Root options that take a separate value consume the next token.
+            if option_takes_value(arg) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if arg == "control" {
+            let control = args.remove(i);
+            let (dashdash, has_positional) = scan_control_suffix(&args[i..]);
+            if let Some(dd) = dashdash {
+                let trailing_len = args.len() - (i + dd + 1);
+                if trailing_len <= 1 && !has_positional && !(saw_root_dir && trailing_len > 0) {
+                    let dir = if trailing_len == 1 {
+                        Some(args[i + dd + 1].clone())
+                    } else {
+                        None
+                    };
+                    args.truncate(i + dd);
+                    if let Some(dir) = dir {
+                        let dir = if dir.to_str().is_some_and(|s| s.starts_with('-')) {
+                            let mut prefixed = OsString::from("./");
+                            prefixed.push(dir);
+                            prefixed
+                        } else {
+                            dir
+                        };
+                        args.push(dir);
+                    }
+                    args.push(control);
+                    break;
+                }
+                // Invalid combination (for example two positionals after --):
+                // restore the original order so clap reports the error.
+                args.insert(i, control);
+                break;
+            }
+            args.push(control);
+            break;
+        }
+        if arg == "send" || saw_root_dir {
+            break;
+        }
+        // The root DIR may appear before the subcommand too.
+        saw_root_dir = true;
+        i += 1;
+    }
+    args
 }
 
 impl Cli {
-    /// Reject options that only make sense when sharing a folder when they
-    /// are combined with `send` (for example `lanslice --yes send file`).
+    /// Reject options that do not make sense with the chosen command.
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.command, Some(Command::Send(_))) {
-            return Ok(());
+        if self.no_web && !matches!(self.command, Some(Command::Control)) {
+            return Err("--no-web/--receiver-only can only be used with 'control'".to_string());
         }
-        let mut used: Vec<&str> = Vec::new();
-        if self.yes {
-            used.push("--yes");
-        }
-        if self.read_only {
-            used.push("--read-only");
-        }
-        if self.include_hidden {
-            used.push("--include-hidden");
-        }
-        if self.max_upload.is_some() {
-            used.push("--max-upload");
-        }
-        if self.port != 0 {
-            used.push("--port");
-        }
-        if self.host.is_some() {
-            used.push("--host");
-        }
-        if self.no_quick_share {
-            used.push("--no-quick-share");
-        }
-        if self.url_only {
-            used.push("--url-only");
-        }
-        if used.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "{} can only be used when sharing a folder, not with 'send'",
-                used.join(", ")
-            ))
+        match self.command {
+            Some(Command::Send(_)) => {
+                let mut used: Vec<&str> = Vec::new();
+                if self.yes {
+                    used.push("--yes");
+                }
+                if self.read_only {
+                    used.push("--read-only");
+                }
+                if self.include_hidden {
+                    used.push("--include-hidden");
+                }
+                if self.max_upload.is_some() {
+                    used.push("--max-upload");
+                }
+                if self.port != 0 {
+                    used.push("--port");
+                }
+                if self.host.is_some() {
+                    used.push("--host");
+                }
+                if self.no_quick_share {
+                    used.push("--no-quick-share");
+                }
+                if self.url_only {
+                    used.push("--url-only");
+                }
+                if used.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} can only be used when sharing a folder, not with 'send'",
+                        used.join(", ")
+                    ))
+                }
+            }
+            Some(Command::Control) => {
+                if self.yes {
+                    return Err(
+                        "--yes is not supported with 'control'; approve incoming transfers explicitly by id"
+                            .to_string(),
+                    );
+                }
+                if self.url_only {
+                    return Err(
+                        "--url-only cannot be used with 'control'; use the status or qr command"
+                            .to_string(),
+                    );
+                }
+                if self.no_web {
+                    if self.no_quick_share {
+                        return Err("--no-web cannot be combined with --no-quick-share".to_string());
+                    }
+                    if self.read_only {
+                        return Err("--no-web cannot be combined with --read-only".to_string());
+                    }
+                    if self.port != 0 {
+                        return Err("--port cannot be used with --no-web".to_string());
+                    }
+                    if self.host.is_some() {
+                        return Err("--host cannot be used with --no-web".to_string());
+                    }
+                    if self.max_upload.is_some() {
+                        return Err("--max-upload cannot be used with --no-web".to_string());
+                    }
+                }
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 }
@@ -126,6 +401,8 @@ impl Cli {
 pub enum Command {
     /// Send files to an Android device using its built-in Quick Share
     Send(SendArgs),
+    /// Drive a share session with JSON lines on stdin/stdout (see docs/CLI.md)
+    Control,
 }
 
 #[derive(Debug, Args)]
@@ -309,6 +586,97 @@ mod tests {
 
         let cli = Cli::try_parse_from(["lanslice", "--name", "Desk", "send", "a.txt"]).unwrap();
         assert_eq!(cli.name.as_deref(), Some("Desk"));
+    }
+
+    #[test]
+    fn parses_control_with_dir_and_receiver_only_aliases() {
+        let cli = Cli::try_parse_from(["lanslice", "control", "/tmp/share"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
+        assert!(!cli.no_web);
+        assert!(cli.validate().is_ok());
+
+        let cli = Cli::try_parse_from([
+            "lanslice",
+            "control",
+            "--no-web",
+            "--name",
+            "Desk",
+            "/tmp/share",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert!(cli.no_web);
+        assert_eq!(cli.name.as_deref(), Some("Desk"));
+        assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
+        assert!(cli.validate().is_ok());
+
+        let cli =
+            Cli::try_parse_from(["lanslice", "/tmp/share", "control", "--receiver-only"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert!(cli.no_web);
+        assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
+        assert!(cli.validate().is_ok());
+
+        let cli = Cli::try_parse_from(["lanslice", "control", "--receive-only"]).unwrap();
+        assert!(cli.no_web);
+        assert_eq!(cli.dir, PathBuf::from("."));
+    }
+
+    #[test]
+    fn parses_control_with_double_dash_before_dir() {
+        let cli = Cli::try_parse_from(["lanslice", "control", "--", "/tmp/share"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
+        assert!(cli.validate().is_ok());
+
+        let cli =
+            Cli::try_parse_from(["lanslice", "control", "--name", "Desk", "--", "/tmp/share"])
+                .unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert_eq!(cli.name.as_deref(), Some("Desk"));
+        assert_eq!(cli.dir, PathBuf::from("/tmp/share"));
+        assert!(cli.validate().is_ok());
+
+        let cli = Cli::try_parse_from(["lanslice", "control", "--"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert_eq!(cli.dir, PathBuf::from("."));
+
+        let cli = Cli::try_parse_from(["lanslice", "control", "--", "-weird"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Control)));
+        assert_eq!(cli.dir, PathBuf::from("./-weird"));
+
+        assert!(Cli::try_parse_from(["lanslice", "control", "--", "/tmp/a", "/tmp/b"]).is_err());
+    }
+
+    #[test]
+    fn control_rejects_incompatible_flags() {
+        let cli = Cli::try_parse_from(["lanslice", "control", "--yes", "/tmp"]).unwrap();
+        let err = cli.validate().unwrap_err();
+        assert!(err.contains("explicitly by id"), "{err}");
+
+        let cli = Cli::try_parse_from(["lanslice", "control", "--url-only", "/tmp"]).unwrap();
+        assert!(cli.validate().is_err());
+
+        let cli = Cli::try_parse_from(["lanslice", "--no-web", "/tmp"]).unwrap();
+        assert!(cli.validate().is_err());
+
+        let cli = Cli::try_parse_from([
+            "lanslice",
+            "control",
+            "--no-web",
+            "--no-quick-share",
+            "/tmp",
+        ])
+        .unwrap();
+        assert!(cli.validate().is_err());
+
+        let cli = Cli::try_parse_from(["lanslice", "control", "--no-web", "--read-only"]).unwrap();
+        assert!(cli.validate().is_err());
+
+        let cli =
+            Cli::try_parse_from(["lanslice", "control", "--no-web", "--port", "8080"]).unwrap();
+        assert!(cli.validate().is_err());
     }
 
     #[test]
