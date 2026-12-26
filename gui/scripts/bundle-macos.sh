@@ -12,7 +12,7 @@ derive_macos_versions() {
   local full="$1"
   local re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?$'
   if [[ ! "$full" =~ $re ]]; then
-    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.9)" >&2
+    echo "unsupported version '$full' (expected SemVer, e.g. 0.2.0-alpha.10)" >&2
     return 1
   fi
   MACOS_SHORT_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
@@ -111,7 +111,7 @@ if [[ ! -f "$ICON" || "$ICON_SVG" -nt "$ICON" ]]; then
 fi
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gui/Cargo.toml | head -1)"
-VERSION="${VERSION:-0.2.0-alpha.9}"
+VERSION="${VERSION:-0.2.0-alpha.10}"
 if ! derive_macos_versions "$VERSION"; then
   echo "cannot derive macOS bundle version from '$VERSION'" >&2
   exit 1

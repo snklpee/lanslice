@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
-use axum::serve::ListenerExt;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
@@ -17,6 +16,7 @@ use crate::net::{self, Selection};
 use crate::qr::render_terminal;
 use crate::quick::{self, QuickReceiver, QuickService, SendRequest};
 use crate::term::Term;
+use crate::tls;
 use crate::util::{human_size, random_token};
 use crate::web::{self, AppState, WebConfig};
 
@@ -29,6 +29,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let term = Term::stdout();
     let mut cli = cli;
     match cli.command.take() {
+        Some(Command::Control) => crate::control::run(cli).await,
         Some(Command::Send(args)) => run_send_command(cli, args, &term).await,
         None => run_receive_command(cli, &term).await,
     }
@@ -135,6 +136,13 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
     let port = listener.local_addr()?.port();
     let url = net::share_url(selection.primary, port, &token);
 
+    // --- ephemeral TLS certificate for this session -------------------------
+    let advertised: Vec<std::net::Ipv4Addr> = std::iter::once(selection.primary)
+        .chain(selection.alternates.iter().map(|c| c.ip))
+        .collect();
+    let identity = tls::generate(&advertised).context("could not generate TLS certificate")?;
+    let fingerprint = identity.fingerprint.clone();
+
     // --- start the Android Quick Share receiver -----------------------------
     let mut quick_receiver: Option<QuickReceiver> = None;
     let mut quick_service: Option<Arc<QuickService>> = None;
@@ -177,20 +185,19 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
     });
     let app = web::router(state);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let acceptor = identity.acceptor;
     let mut server = tokio::spawn(async move {
-        let listener = listener.tap_io(|stream| {
-            let _ = stream.set_nodelay(true);
-        });
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-            })
-            .await
+        tls::serve(listener, acceptor, app, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
     });
 
     if url_only {
         println!("{url}");
         let _ = std::io::stdout().flush();
+        eprintln!("TLS certificate SHA-256: {fingerprint}");
+        let _ = std::io::stderr().flush();
     } else {
         print_banner(
             term,
@@ -207,6 +214,8 @@ async fn run_receive_command(cli: Cli, term: &Term) -> anyhow::Result<()> {
             cli.max_upload,
             cli.no_qr,
         );
+        eprintln!("  {} {fingerprint}", term.dim("TLS certificate SHA-256:"));
+        let _ = std::io::stderr().flush();
     }
 
     // --- wait for Ctrl+C or a server failure --------------------------------

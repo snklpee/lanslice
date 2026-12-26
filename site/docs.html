@@ -33,21 +33,29 @@
     </ul></nav></aside>
     <main><article>
       <h1>Using Lanslice</h1>
-      <p>Your computer and the other device need to be on the same Wi-Fi or wired network.</p>
+      <p>Your computer and the other device need to be on the same Wi-Fi or wired network. Lanslice makes no internet requests and needs no account.</p>
 
       <h2 id="install">Install and update</h2>
-      <h3>Mac</h3>
+      <p>The latest published download is <code>@LABEL@</code>. For development versions, see <a href="#build">Build it yourself</a> to try it.</p>
+      <h3>Mac app</h3>
       <ol>
         <li>Download the disk image for <a href="@ARM@">Apple silicon</a> or <a href="@INTEL@">Intel</a>. You need macOS 13 or later.</li>
-        <li>Open it and double-click <strong>Lanslice</strong>. The app isn’t notarized by Apple yet, so macOS blocks it the first time.</li>
-        <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down to the message about Lanslice and choose <strong>Open Anyway</strong>.</li>
-        <li>Lanslice offers to put itself in Applications. Allow <strong>Local Network</strong> access when macOS asks, or no device can find it.</li>
+        <li>Open it and double-click <strong>Lanslice</strong>. It offers to install or update itself in Applications, then ejects the disk image.</li>
+        <li>Allow <strong>Local Network</strong> access when macOS asks, or no device can find it.</li>
       </ol>
-      <p>To update, open the newer disk image and double-click Lanslice again. It replaces the installed copy and keeps your settings. macOS may ask for its permissions again, because it treats each build as a new app until Lanslice is notarized.</p>
+      <p>The app isn’t notarized by Apple yet. If macOS blocks the first launch, open <strong>System Settings → Privacy &amp; Security</strong>, scroll down to the message about Lanslice and choose <strong>Open Anyway</strong>. Do not disable Gatekeeper. To update, open the newer disk image and double-click Lanslice again. The app replaces the installed copy and keeps your settings. macOS may ask for its permissions again, because it treats each build as a new app until Lanslice is notarized.</p>
+      <h3>Install with curl</h3>
+      <p>These commands install the newest published release. The installer downloads <code>SHA256SUMS</code> from that release and refuses to install if the chosen file is missing from it or its checksum does not match. It needs no administrator rights and never changes Gatekeeper or quarantine settings.</p>
+      <p><strong>Mac app:</strong></p>
+      <pre><code>installer="$(curl -fsSL https://raw.githubusercontent.com/snklpee/lanslice/main/scripts/install.sh)" &amp;&amp; bash -c "$installer" lanslice-install --app</code></pre>
+      <p>This downloads the right DMG, verifies it, mounts it and opens <strong>Lanslice</strong>. The app’s built-in installer offers to add or update it in Applications and ejects the disk image when finished; the script does not copy the app itself.</p>
+      <p><strong>Command line on macOS and Linux:</strong></p>
+      <pre><code>installer="$(curl -fsSL https://raw.githubusercontent.com/snklpee/lanslice/main/scripts/install.sh)" &amp;&amp; bash -c "$installer" lanslice-install --cli</code></pre>
+      <p>This installs <code>lanslice</code> into <code>~/.local/bin</code>; add that directory to your <code>PATH</code> if needed. Use <code>--dest DIR</code> for another directory or <code>--version VERSION</code> to install a specific published release. On Linux, <code>--app</code> extracts <code>lanslice-gui</code> into the destination directory instead.</p>
       <h3>Windows and Linux</h3>
-      <p>Download the archive from the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>, unpack it, and run <code>lanslice-gui</code> for the app or <code>lanslice</code> for the command line. Nobody has tested the desktop app on these systems yet, so reports are very welcome.</p>
+      <p>Download the latest published archive from the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>, unpack it, and run <code>lanslice-gui</code> for the app or <code>lanslice</code> for the command line. The Mac command line is a separate archive. Nobody has tested the desktop app on these systems yet, so reports are very welcome.</p>
       <h3>Check a download</h3>
-      <p>Every file is built by GitHub from the public source. With the GitHub command line tool you can confirm that:</p>
+      <p>The curl installer checks <code>SHA256SUMS</code> automatically. To verify by hand, download <code>SHA256SUMS</code> beside the files and run <code>shasum -a 256 -c SHA256SUMS</code> on macOS or <code>sha256sum -c SHA256SUMS</code> on Linux. Every release file also has a GitHub build attestation:</p>
       <pre><code>gh attestation verify Lanslice-*.dmg --repo snklpee/lanslice</code></pre>
 
       <h2 id="receive">Receive from Android</h2>
@@ -72,6 +80,7 @@
       <h2 id="link">Share a link</h2>
       <p>For iPhones, other computers and anything else with a browser. On the <strong>Share link</strong> tab press <strong>Start sharing</strong>, then scan the QR code or copy the address. People can browse the folder, download, and upload into it.</p>
       <p>The link stops working when you press <strong>Stop sharing</strong> or quit. To allow downloads only, turn on read-only in Settings.</p>
+      <p>Through alpha.9, the address starts with <code>http://</code>. The <code>0.2.0-alpha.10</code> source uses a fresh self-signed HTTPS certificate for every share and shows its SHA-256 fingerprint; verify it before proceeding (see <a href="#security">Security</a>).</p>
 
       <h2 id="background">In the background</h2>
       <p>Closing the window leaves Lanslice in the menu bar, still receiving. Quit from the menu bar icon or with <kbd>⌘Q</kbd>. These options are under <strong>Settings → Background</strong>:</p>
@@ -93,7 +102,7 @@
       </ul>
 
       <h2 id="command-line">Command line</h2>
-      <p>The <code>lanslice</code> program is a separate download on the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>.</p>
+      <p>The <code>lanslice</code> program is a separate download on the <a href="https://github.com/snklpee/lanslice/releases">releases page</a>, or install it with <code>curl</code> above on macOS and Linux.</p>
 <pre><code>lanslice                        <span class="c"># share the current folder</span>
 lanslice ~/Photos               <span class="c"># share another folder</span>
 lanslice --read-only ~/Public   <span class="c"># downloads only</span>
@@ -115,13 +124,16 @@ lanslice send --to pixel a.pdf  <span class="c"># pick the device by name</span>
         </tbody>
       </table></div>
       <p>When sending, <code>--wait SECONDS</code> sets how long to look for devices. The default is 45, and 0 waits until you stop it.</p>
+      <p>The <code>0.2.0-alpha.10</code> source also adds <code>lanslice control</code>, a local JSON Lines protocol over standard input and output for front ends and automation. It does not open a network control port. The protocol is documented in <a href="https://github.com/snklpee/lanslice/blob/main/docs/CLI.md"><code>docs/CLI.md</code></a>.</p>
 
       <h2 id="security">Security</h2>
       <ul>
         <li>A shared link contains a random 22-character code. Treat the link and QR code like a password: anyone who has it can open the folder while you’re sharing.</li>
-        <li>Browser traffic is plain HTTP. Don’t share private files on a network you don’t trust. Quick Share transfers are encrypted.</li>
+        <li>Browser links in alpha.9 and earlier are plain HTTP. Use them only on a network you trust. Quick Share transfers are encrypted.</li>
+        <li>The <code>0.2.0-alpha.10</code> source replaces plain HTTP with HTTPS using a fresh self-signed certificate for every share. Compare the SHA-256 fingerprint shown on the sharing computer with the browser before proceeding; verify it independently. If your browser cannot show it, use a client that can verify the certificate or use Quick Share. Never install a permanent trust exception. There is no plaintext fallback, and it is still only for a trusted LAN.</li>
         <li>Only the chosen folder is served. Symlinks, hidden files and paths outside it are refused.</li>
         <li>Lanslice makes no internet requests and collects nothing.</li>
+        <li><code>lanslice control</code> (in the <code>0.2.0-alpha.10</code> source) runs over local standard input and output, not a network port. Treat its output as secrets.</li>
       </ul>
       <p>Found a vulnerability? <a href="https://github.com/snklpee/lanslice/security/advisories/new">Report it privately</a>.</p>
 
@@ -139,14 +151,22 @@ lanslice send --to pixel a.pdf  <span class="c"># pick the device by name</span>
       <p>Android sends over a single connection, so one weak Wi-Fi leg slows everything. Moving closer to the router, using 5 GHz, or wiring the computer helps most.</p>
       <h3>The Control Center tile is missing</h3>
       <p>It needs macOS 26 or later and the app in Applications. Check that the option is on under Settings → Background, then look in <strong>Edit Controls</strong> again.</p>
+      <h3>The browser warns about the certificate</h3>
+      <p>In the <code>0.2.0-alpha.10</code> source, every browser share uses a fresh self-signed HTTPS certificate. Compare the SHA-256 fingerprint shown by Lanslice on the sharing computer with the certificate the browser shows before proceeding. If they differ, stop. Never install a permanent trust exception; if your browser cannot show the fingerprint, use a client that can verify the certificate or use Quick Share. Alpha.9 uses plain HTTP and shows no certificate warning; use it only on a trusted network.</p>
 
       <h2 id="build">Build it yourself</h2>
-      <p>You need Rust 1.99 or later (1.89 for the command line alone) and <code>protoc</code>. On Linux, also install <code>pkg-config</code> and <code>libdbus-1-dev</code>.</p>
+      <p>The source tree is <code>0.2.0-alpha.10</code>. It adds self-signed HTTPS browser shares with a fresh SHA-256 fingerprint per session and <code>lanslice control</code> JSON Lines over standard input and output (<a href="https://github.com/snklpee/lanslice/blob/main/docs/CLI.md"><code>docs/CLI.md</code></a>).</p>
 <pre><code>git clone https://github.com/snklpee/lanslice
-cd lanslice
-cargo build --release                  <span class="c"># command line</span>
-bash gui/scripts/package-macos.sh      <span class="c"># Mac disk image, in dist/</span></code></pre>
-      <p>The Control Center tile also needs Xcode 26. See the <a href="https://github.com/snklpee/lanslice/blob/main/CONTRIBUTING.md">contributing guide</a> to work on the code.</p>
+cd lanslice</code></pre>
+      <h3>Command line only</h3>
+      <p>You need Rust 1.89 or later and <code>protoc</code>. On Linux, also install <code>pkg-config</code> and <code>libdbus-1-dev</code>.</p>
+<pre><code>cargo build --release -p lanslice        <span class="c"># target/release/lanslice</span></code></pre>
+      <h3>Full desktop app</h3>
+      <p>You need Rust 1.99 or later and <code>protoc</code>. On Linux, also install <code>pkg-config</code> and <code>libdbus-1-dev</code>. On macOS, the Share extension also needs Xcode Command Line Tools; the Control Center tile needs Xcode 26 and is left out without it.</p>
+<pre><code>cargo build --release -p lanslice-gui        <span class="c"># target/release/lanslice-gui (Linux/Windows)</span>
+bash gui/scripts/bundle-macos.sh --no-open   <span class="c"># macOS app bundle in dist/</span>
+bash gui/scripts/package-macos.sh            <span class="c"># macOS disk image in dist/</span></code></pre>
+      <p>The macOS disk image installs or updates through the app’s built-in flow when opened. <code>cargo build --release</code> at the repository root builds only the CLI package; select the app with <code>-p lanslice-gui</code> or the packaging scripts. See the <a href="https://github.com/snklpee/lanslice/blob/main/CONTRIBUTING.md">contributing guide</a> to work on the code.</p>
     </article></main>
   </div>
 </div>

@@ -3020,7 +3020,9 @@ pub fn poll(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
 // Scenes for headless snapshots
 // ---------------------------------------------------------------------------
 
-const DEMO_URL: &str = "http://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/";
+const DEMO_URL: &str = "https://192.168.1.24:45120/s/7Hk2mQ9vR4xLpN8sT1wYzA/";
+
+const DEMO_FINGERPRINT: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 const DEMO_FOLDER: &str = "~/Downloads/Lanslice";
 
 fn demo_items() -> Vec<FolderItem> {
@@ -3078,6 +3080,8 @@ fn demo_share(quick_ready: bool) -> ShareInfo {
         quick_ready,
         quick_warning: None,
         qr_svg: render_svg(DEMO_URL).unwrap_or_default(),
+        fingerprint: DEMO_FINGERPRINT.into(),
+        cert_der: Vec::new(),
         read_only: false,
         include_hidden: false,
         max_upload: None,

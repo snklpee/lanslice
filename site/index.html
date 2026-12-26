@@ -27,12 +27,12 @@
   <div class="hero">
     <div>
       <h1>Your Mac, in your phone’s Quick Share list.</h1>
-      <p class="lead">Lanslice sends and receives files with Android’s built-in Quick Share. For everything else there’s a QR code that opens in any browser. Nothing to install on the phone, and files stay on your network.</p>
+      <p class="lead">Lanslice sends and receives files with Android’s built-in Quick Share. For everything else there’s a QR code that opens in any browser. Nothing to install on the phone, and files stay on your network. Your computer and the other device need to be on the same Wi-Fi or wired network.</p>
       <div class="actions">
         <a class="button primary" href="@ARM@">Download for Apple silicon</a>
         <a class="button" href="@INTEL@">Intel Mac</a>
       </div>
-      <p class="fine">Version @LABEL@. macOS 13 or later. Free and open source.<br><a href="docs.html#install">macOS will ask you to approve the first launch</a>, because the app isn’t notarized yet.</p>
+      <p class="fine">Latest published download: <strong>@LABEL@</strong>. macOS 13 or later. Free and open source. See <a href="docs.html#install">curl install</a> and <a href="docs.html#build">source builds</a>.<br><a href="docs.html#install">macOS will ask you to approve the first launch</a>, because the app isn’t notarized yet.</p>
     </div>
     <figure><img src="img/incoming.png" width="1030" height="741" alt="Approval dialog: Pixel 9 wants to send 3 files, with file names, a PIN to compare, and Decline and Accept buttons"></figure>
   </div>
@@ -77,7 +77,7 @@
       <div><dt>You approve every sender</dt><dd>Incoming Quick Share files wait for your click. You can choose to skip that on networks you mark as trusted.</dd></div>
       <div><dt>One folder, never the rest</dt><dd>A link exposes the folder you chose. Hidden files, symlinks and paths outside it are refused.</dd></div>
       <div><dt>No cloud, no account, no tracking</dt><dd>The app makes no requests to the internet. It works without an internet connection.</dd></div>
-      <div><dt>Browser links aren’t encrypted</dt><dd>They use plain HTTP on your local network, and anyone with the link can open the folder. Quick Share transfers are encrypted.</dd></div>
+      <div><dt>Browser security by version</dt><dd>Browser links in 0.2.0-alpha.9 and earlier are plain HTTP on your local network, so anyone with the link can open the folder. Version 0.2.0-alpha.10 adds self-signed HTTPS with a fresh SHA-256 fingerprint per share: verify the fingerprint before proceeding, use it only on a trusted LAN, and never install a permanent trust exception. Quick Share transfers are encrypted.</dd></div>
     </dl>
   </div>
 </section>
@@ -86,10 +86,14 @@
   <div class="wrap two">
     <div>
       <h2>Or skip the window entirely</h2>
-      <p>The same engine is a single command-line program for macOS, Linux and Windows. It prints a QR code in the terminal and stops sharing when you quit it.</p>
+      <p>The same engine is a single command-line program for macOS, Linux and Windows. It prints a QR code in the terminal and stops sharing when you quit it. On macOS and Linux, you can install the latest published release with curl, verified against SHA256SUMS, into <code>~/.local/bin</code>:</p>
       <p><a href="docs.html#command-line">Command-line guide</a></p>
+      <p>Version <code>0.2.0-alpha.10</code> adds <code>lanslice control</code> for local JSON Lines automation over standard input and output; see the <a href="https://github.com/snklpee/lanslice/blob/main/docs/CLI.md">CLI protocol</a>.</p>
     </div>
-<pre><code><span class="c"># share a folder with a QR code and Quick Share</span>
+<pre><code><span class="c"># install the latest published command-line tool</span>
+installer="$(curl -fsSL https://raw.githubusercontent.com/snklpee/lanslice/main/scripts/install.sh)" &amp;&amp; bash -c "$installer" lanslice-install --cli
+
+<span class="c"># share a folder with a QR code and Quick Share</span>
 lanslice ~/Photos
 
 <span class="c"># send a file to a phone</span>
